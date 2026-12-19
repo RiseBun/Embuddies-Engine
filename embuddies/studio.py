@@ -364,7 +364,7 @@ def create(root, endpoint="http://127.0.0.1:8000/v1", model="Qwen/Qwen3.8-27B-FP
             d.publish(s, None, "修改关节目标")
         elif op == "train":
             d.train(
-                p["mode"], int(p["updates"]), p.get("backend", "contacts" if d.native else "rust"), p.get("worlds")
+                p["mode"], int(p["updates"]), p.get("backend", "contacts" if d.native else "rust"), p.get("worlds"), p.get("curriculum",False)
             )
         elif op == "stop":
             if d.worker and d.worker[0].poll() is None:

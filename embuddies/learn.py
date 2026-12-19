@@ -33,6 +33,7 @@ def run(
     contacts=False,
     cuda_physics=False,
     host_exchange=False,
+    curriculum=False,
 ):
     from ._native import HAS_MUJOCO
     if host_exchange and not cuda_physics:
@@ -49,6 +50,8 @@ def run(
         contacts = True
     if contacts:
         independent = "cuda_contacts" if cuda_physics else "contacts"
+    if curriculum and (not independent or warp_worlds):
+        raise ValueError("curriculum requires native Rust physics")
     if independent and warp_worlds:
         raise ValueError("independent and warp are exclusive")
     if device == "auto":
@@ -77,11 +80,11 @@ def run(
                 worlds,
             )
     return _train(
-        out, dof, updates, seed, mode, device, train, test_xml, warp_worlds, worlds, independent, host_exchange
+        out, dof, updates, seed, mode, device, train, test_xml, warp_worlds, worlds, independent, host_exchange, curriculum
     )
 
 
-def _train(out, dof, updates, seed, mode, device, train, test_xml, warp_worlds, worlds, independent=False, host_exchange=False):
+def _train(out, dof, updates, seed, mode, device, train, test_xml, warp_worlds, worlds, independent=False, host_exchange=False, curriculum=False):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     torch.manual_seed(seed)
@@ -156,12 +159,24 @@ def _train(out, dof, updates, seed, mode, device, train, test_xml, warp_worlds, 
     optim = torch.optim.Adam([*pi.parameters(), *vf.parameters()], lr=0.003)
     targets = np.random.default_rng(seed + 10000).uniform(-0.7, 0.7, (n, dof))
 
+    course = None
+    history = []
+    if curriculum:
+        from ._native import ReachCurriculum
+        course = ReachCurriculum(n, dof, len(paths), seed)
+
+    def perturb(action, drive):
+        if drive is None:
+            return action
+        gain, bias = drive
+        return (action * gain + bias).clamp(-1, 1)
+
     @torch.no_grad()
-    def evaluate():
+    def evaluate(drive=None):
         x = test.reset(targets)
         ok = []
         for _ in range(T):
-            x, _, done = test.step(control(pi(tensor(x)).tanh()))
+            x, _, done = test.step(control(perturb(pi(tensor(x)).tanh(), drive)))
             ok.append(done)
         if warp_worlds or resident:
             ok = torch.stack(ok).cpu().numpy()
@@ -173,20 +188,39 @@ def _train(out, dof, updates, seed, mode, device, train, test_xml, warp_worlds, 
 
     try:
         before = evaluate()
+        if course:
+            _, gains, biases = course.stress()
+            stress = tensor(gains), tensor(biases)
+            stress_before = evaluate(stress)
         for k in range(updates):
-            x = env.reset(rng.uniform(-0.7, 0.7, (n, dof)))
+            drive = None
+            if course:
+                levels = course.levels
+                goals, gains, biases = course.begin()
+                x = env.reset(goals)
+                drive = tensor(gains), tensor(biases)
+                tail = []
+            else:
+                x = env.reset(rng.uniform(-0.7, 0.7, (n, dof)))
             buf = []
             optim.param_groups[0]["lr"] = 0.003 * (1 - 0.9 * k / updates)
             std = 0.32 * (1 - 0.85 * k / updates)
             with torch.no_grad():
-                for _ in range(T):
+                for step in range(T):
                     s = tensor(x)
                     dist = torch.distributions.Normal(pi(s), std)
                     z = dist.sample() if mode == "ppo" else torch.atanh(s[:, -dof:])
-                    x, r, _ = env.step(control(z.tanh()))
+                    x, r, hit = env.step(control(perturb(z.tanh(), drive)))
+                    if course and step >= T - 5:
+                        tail.append(hit)
                     buf.append(
                         (s, z, dist.log_prob(z).sum(-1), tensor(r), vf(s).flatten())
                     )
+                if course:
+                    masks = torch.stack(tail).cpu().numpy() if resident else np.stack(tail)
+                    wins = course.finish(masks.astype("u1", copy=False).tobytes())
+                    history.append(dict(round=k+1, levels=levels, held5=wins,
+                                        timeouts=n-sum(wins), next_levels=course.levels))
                 states, z, old, r, v = [torch.stack(col) for col in zip(*buf)]
                 adv = torch.zeros_like(r)
                 gae = nxt = torch.zeros_like(r[0])
@@ -253,12 +287,19 @@ def _train(out, dof, updates, seed, mode, device, train, test_xml, warp_worlds, 
             physics_device=getattr(env,"physics_device",None),
             physics="emb-cuda" if independent in ("cuda","cuda_contacts") else "emb-dynamics" if independent else "warp" if warp_worlds else "rust",
         )
+        if course:
+            result["curriculum"] = dict(groups=len(paths), worlds=n, horizon=T,
+                group_worlds=[len(range(i,n,len(paths))) for i in range(len(paths))],
+                levels=course.levels, history=history, stress_before=stress_before,
+                stress_after=evaluate(stress), drive_gain=[.9,1.1], drive_bias=[-.025,.025])
         if hashlib.sha256(Path(evaluation).read_bytes()).hexdigest() != eval_digest:
             raise ValueError("evaluation model changed during training")
         temp_report = out / "report.tmp"
         temp_report.write_text(json.dumps(result, indent=2, allow_nan=False))
         temp_report.replace(out / "report.json")
-        print(result)
+        print({k:v for k,v in result.items() if k!="curriculum"})
+        if course:
+            print("Curriculum levels",course.levels,"Stress",result["curriculum"]["stress_after"])
     finally:
         env.close()
         if test is not env:

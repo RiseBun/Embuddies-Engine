@@ -269,7 +269,9 @@ class Desk:
             **info,
         )
 
-    def train(self, mode, updates, backend="rust", worlds=None):
+    def train(self, mode, updates, backend="rust", worlds=None, curriculum=False):
+        if type(curriculum) is not bool or (curriculum and backend not in ("contacts","independent","cuda","cuda_contacts")):
+            raise ValueError("curriculum requires native physics")
         if backend in ("cuda","cuda_contacts"):
             if not self.native or not _native.HAS_CUDA_KERNEL:
                 raise ValueError("需要启用 CUDA 的原生工作台")
@@ -311,6 +313,8 @@ class Desk:
             "--test-xml",
             str(data),
         ]
+        if curriculum:
+            args.append("--curriculum")
         env = os.environ.copy()
         if backend == "warp":
             if not os.getenv("EMB_WARP_PATH"):

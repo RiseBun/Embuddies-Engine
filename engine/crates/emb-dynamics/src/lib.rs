@@ -8,6 +8,7 @@ pub mod convex;
 pub mod pick;
 pub mod session;
 include!("equations.rs");
+include!("tracking.rs");
 include!("device_link.rs");
 fn trig(q: f64) -> (f64, f64) {
     q.sin_cos()

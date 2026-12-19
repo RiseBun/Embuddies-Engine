@@ -104,9 +104,9 @@ pub unsafe extern "ptx-kernel" fn score_reach(
         let q = ((*state.add(j) - (lo + hi) * 0.5) / scale) as f32;
         let v = (*state.add(j + n) / scale * 0.1) as f32;
         let g = *goals.add(id);
-        let delta = q - g;
-        penalty += delta * delta + 0.02 * v * v;
-        ok = ok && delta.abs() < 0.1;
+        let (cost, hit) = crate::score_joint(q, v, g);
+        penalty += cost;
+        ok = ok && hit;
         *out.add(j) = q;
         *out.add(j + n) = v;
         *out.add(j + 2 * n) = g;

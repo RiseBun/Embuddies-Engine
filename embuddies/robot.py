@@ -125,6 +125,9 @@ class Reach:
         x = self.obs(
             self.batch.step((self.center + u * self.scale).tolist(), self.decimation)
         )
+        return self.score(x)
+
+    def score(self, x):
         q, v, g = np.split(x, 3, axis=1)
         reward = -np.mean((q - g) ** 2 + 0.02 * v * v, axis=1)
         return x, reward, np.max(abs(q - g), axis=1) < 0.10

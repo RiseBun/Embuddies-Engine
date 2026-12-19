@@ -41,6 +41,7 @@ def main():
     train.add_argument("--train", type=Path, nargs="+")
     train.add_argument("--test-xml", type=Path)
     train.add_argument("--warp-worlds", type=int, default=0)
+    train.add_argument("--curriculum",action="store_true",help="Rust adaptive goals and randomized drive calibration")
     train.add_argument("--host-exchange",action="store_true",help="force legacy host staging for CUDA training comparisons")
     train.add_argument("--cuda-physics",action="store_true",help="Rust CUDA joint tracking, combine with --contacts for rigid contact")
     train.add_argument("--independent", action="store_true", help="Rust articulated tracking from JSON, no contacts")

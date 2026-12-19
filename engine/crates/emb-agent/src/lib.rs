@@ -1,3 +1,4 @@
+pub mod curriculum;
 pub mod manipulation;
 pub mod metrics;
 use emb_core::Tick;

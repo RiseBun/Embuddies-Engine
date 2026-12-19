@@ -209,3 +209,5 @@ resets, changing streams, invalid input rollback and observation lifetimes.
 `python scripts/verify_resident_training.py learning.json` checks PPO and
 contact BC on synthetic tracking tasks, including checkpoint reload.
 Wall time includes startup. These are smoke tests, not transfer claims.
+
+See [adaptive reach training](curriculum.md) for Rust goal and drive randomization.

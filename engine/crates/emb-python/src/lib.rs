@@ -1,4 +1,5 @@
 use pyo3::{exceptions::PyValueError, prelude::*};
+mod curriculum;
 #[cfg(feature = "reference")]
 mod reference;
 use emb_dynamics::mimic::Pose;
@@ -173,6 +174,8 @@ mod articulations;
 mod cuda;
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<curriculum::ReachCurriculum>()?;
+    m.add_function(wrap_pyfunction!(curriculum::score_reach, m)?)?;
     m.add_function(wrap_pyfunction!(decode_mesh, m)?)?;
     m.add_function(wrap_pyfunction!(frame_quat, m)?)?;
     m.add_function(wrap_pyfunction!(encode_mesh, m)?)?;

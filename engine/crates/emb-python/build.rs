@@ -7,6 +7,7 @@ fn main() {
         "device.rs",
         "camera",
         "reach_device.rs",
+        "tracking.rs",
         "equations.rs",
         "device_link.rs",
         "contact.rs",

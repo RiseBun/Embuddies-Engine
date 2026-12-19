@@ -217,6 +217,7 @@ async function downloadTrajectory(){
 }
 $('download').onchange=e=>{const name=e.target.value;e.target.value='';if(name.startsWith('part.'))return downloadPart(name.slice(5));if(name==='trajectory.h5')return downloadTrajectory();if((name==='policy.pt'||name==='report.json')&&!S.trained)return message('当前版本没有策略');if(['warp.json','rust.json','paired.json'].includes(name)&&!S.paired)return message('当前版本还没有双后端复测');if(name==='trace.json'&&!S.trace)return message('请先执行一次仿真');if(name)location.href='/file/'+name+'?key='+S.key};
 $('backend').onchange=()=>{
+ $('curriculum').disabled=['rust','warp'].includes($('backend').value);
  const warp=$('backend').value==='warp';
  const cuda=$('backend').value.startsWith('cuda');
  $('worlds').max=cuda?4096:warp?1024:256;
@@ -224,7 +225,7 @@ $('backend').onchange=()=>{
  $('algo').onchange()
 };
 $('algo').onchange=()=>$('updates').value=$('algo').value==='bc'?20:($('backend').value==='warp'?60:240);
-$('start').onclick=()=>action('train',{backend:$('backend').value,worlds:+$('worlds').value,mode:$('algo').value,updates:+$('updates').value},'正在提交训练…');
+$('start').onclick=()=>action('train',{curriculum:!$('curriculum').disabled&&$('curriculum').value==='on',backend:$('backend').value,worlds:+$('worlds').value,mode:$('algo').value,updates:+$('updates').value},'正在提交训练…');
 $('stop').onclick=()=>action('stop');
 $('policy').onclick=()=>action('policy',{},'正在回放策略…');
 function job(j){
@@ -238,6 +239,7 @@ function job(j){
  area.append(el('p',tag+(j.done?'更新 '+j.done+' / '+j.total+' · 平均奖励 '+num(j.reward):'正在启动训练…')),bar)
  }else if(j.report){
  const r=j.report;if(r.physics==='emb-cuda')area.append(el('p','Rust CUDA · '+r.physics_device+(r.contacts?' · 接触':' · 无接触')+(r.exchange==='resident'?' · 显存交互':r.exchange==='host'?' · 主机交互':'')));area.append(el('p',tag+r.algorithm.toUpperCase()+' · '+r.after.held5+'/'+r.eval_worlds+' 达标 · MAE '+num(r.after.mae)));
+ if(r.curriculum){const c=r.curriculum;area.append(el('p','课程等级 '+c.levels.join(' / ')+'（最高 8）'),el('p','驱动扰动 · '+c.stress_after.held5+'/'+r.eval_worlds+' 达标 · MAE '+num(c.stress_after.mae)))}
  if(j.version===S.key)S.paired=!!r.paired;
  if(r.paired){
  const p=r.paired;

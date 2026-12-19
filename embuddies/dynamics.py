@@ -146,6 +146,11 @@ class IndependentReach(Reach):
         else:
             self.batch = Articulations([specs[p][1] for p in paths],workers)
 
+    def score(self, x):
+        from ._native import score_reach
+        reward, ok = score_reach(np.asarray(x, dtype="<f4").tobytes(), len(self.q))
+        return x, np.asarray(reward, dtype="f"), np.asarray(ok, dtype=bool)
+
     def obs(self, views):
         return super().obs([(tick,None,None,q,v) for tick,q,v in views])
 
@@ -175,6 +180,4 @@ class CudaReach(IndependentReach):
         state=np.frombuffer(data,"<f8").reshape(self.commands.shape)
         x=np.column_stack([(state[:,0]-self.center)/self.scale,
                            state[:,1]/self.scale*.1,self.goal]).astype("f")
-        q,v,g=np.split(x,3,axis=1)
-        reward=-np.mean((q-g)**2+.02*v*v,axis=1)
-        return x,reward,np.max(abs(q-g),axis=1)<.1
+        return self.score(x)

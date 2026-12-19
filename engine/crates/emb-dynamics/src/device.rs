@@ -3,6 +3,7 @@
 #![feature(abi_ptx, asm_experimental_arch)]
 use core::arch::asm;
 include!("equations.rs");
+include!("tracking.rs");
 include!("device_link.rs");
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
