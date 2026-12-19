@@ -37,10 +37,11 @@ def main():
     train.add_argument("--dof", type=int, default=3)
     train.add_argument("--seed", type=int, default=7)
     train.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto")
-    train.add_argument("--worlds", type=int, help="parallel Rust CPU worlds (1..256)")
+    train.add_argument("--worlds", type=int, help="parallel Rust worlds (CPU 1..256, CUDA 1..4096)")
     train.add_argument("--train", type=Path, nargs="+")
     train.add_argument("--test-xml", type=Path)
     train.add_argument("--warp-worlds", type=int, default=0)
+    train.add_argument("--cuda-physics",action="store_true",help="Rust CUDA articulated tracking, no contacts")
     train.add_argument("--independent", action="store_true", help="Rust articulated tracking from JSON, no contacts")
     train.add_argument("--contacts", action="store_true", help="Rust rigid contact tracking with Engine JSON")
     a = parser.parse_args()
@@ -49,7 +50,7 @@ def main():
         return generate_demo(a.out)
     if a.op == "doctor":
         from . import _native
-        print(json.dumps(dict(rust=True, reference_compiled=_native.HAS_MUJOCO,
+        print(json.dumps(dict(rust=True, cuda_compiled=_native.HAS_CUDA_KERNEL, reference_compiled=_native.HAS_MUJOCO,
                               module=_native.__file__)))
         return
     if a.op == "record":

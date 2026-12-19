@@ -31,8 +31,15 @@ def run(
     worlds=None,
     independent=False,
     contacts=False,
+    cuda_physics=False,
 ):
     from ._native import HAS_MUJOCO
+    if cuda_physics:
+        if independent or contacts or warp_worlds:
+            raise ValueError("select one physics backend")
+        independent="cuda"
+        if worlds is None:
+            worlds=1024
     if not HAS_MUJOCO and not warp_worlds and not independent and not contacts:
         if train and any(Path(p).suffix.lower() != ".json" for p in train):
             raise ValueError("native training expects Engine JSON, use the reference build for MJCF")
@@ -47,8 +54,9 @@ def run(
         raise ValueError(
             "CUDA Torch unavailable. Use --device cpu with the Rust backend."
         )
-    if worlds is not None and (warp_worlds or not 1 <= worlds <= 256):
-        raise ValueError("choose Rust --worlds 1..256 or --warp-worlds, never both")
+    maximum=4096 if cuda_physics else 256
+    if worlds is not None and (warp_worlds or not 1 <= worlds <= maximum):
+        raise ValueError(f"choose Rust --worlds 1..{maximum} or --warp-worlds, never both")
     if warp_worlds and (device != "cuda" or not 1 <= warp_worlds <= 1024):
         raise ValueError("Warp requires 1..1024 worlds and a CUDA PyTorch build")
     if warp_worlds:
@@ -112,6 +120,9 @@ def _train(out, dof, updates, seed, mode, device, train, test_xml, warp_worlds, 
         if independent:
             from .dynamics import IndependentReach
             backend = IndependentReach
+            if independent=="cuda":
+                from .dynamics import CudaReach
+                backend=CudaReach
             if independent == "contacts":
                 from .contact import ContactReach
                 backend = ContactReach
@@ -230,7 +241,8 @@ def _train(out, dof, updates, seed, mode, device, train, test_xml, warp_worlds, 
             updates=updates,
             steps=n * T * updates,
             eval_worlds=n,
-            physics="emb-dynamics" if independent else "warp" if warp_worlds else "rust",
+            physics_device=getattr(env,"physics_device",None),
+            physics="emb-cuda" if independent=="cuda" else "emb-dynamics" if independent else "warp" if warp_worlds else "rust",
         )
         if hashlib.sha256(Path(evaluation).read_bytes()).hexdigest() != eval_digest:
             raise ValueError("evaluation model changed during training")

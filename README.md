@@ -41,7 +41,14 @@ python -m embuddies compile runs/base/edited.json runs/recompiled
 
 保留零件 ID 和刚体父子关系。缩放请在零件层操作。增删零件请改 scene.json。回写的是求值后网格，原始参数树仍存放于 scene.json。暂不传递纹理节点或 Blender 刚体求解器设置。
 
-## GPU 与 Isaac Lab
+## Rust CUDA 并行关节动力学
+
+独立的 Rust NVPTX 后端与 CPU 共用关节方程，适用于无接触的关节跟踪训练。
+安装启用 CUDA 的原生包后，运行 `python -m embuddies train runs/gpu --cuda-physics --worlds 1024 --updates 10`。
+支持 PPO、行为克隆、耦合关节和前馈力矩。碰撞、自由物体与抓取仍使用 Rust CPU 接触后端。
+[构建与验证](docs/cuda.md)
+
+## Warp 与 Isaac Lab 对照
 
 另用 CUDA Python 环境安装 [GPU 依赖](requirements-gpu.txt)，从仓库运行脚本。避免把这个环境的 MuJoCo 放进 CPU 包的搜索路径。
 

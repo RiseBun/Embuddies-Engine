@@ -1,4 +1,4 @@
-use emb_dynamics::{batch, Link, Model, State};
+use emb_dynamics::{batch_drive, Link, Model, State};
 use pyo3::{exceptions::PyValueError, prelude::*};
 type V = [f64; 3];
 type Spec = (
@@ -24,7 +24,7 @@ pub struct Articulations {
 impl Articulations {
     #[new]
     fn new(specs: Vec<(f64, Vec<Spec>)>, workers: usize) -> PyResult<Self> {
-        if specs.is_empty() || specs.len() > 256 || !(1..=64).contains(&workers) {
+        if specs.is_empty() || specs.len() > 4096 || !(1..=64).contains(&workers) {
             return Err(PyValueError::new_err("invalid world or worker count"));
         }
         let mut models = vec![];
@@ -73,6 +73,21 @@ impl Articulations {
             workers,
         })
     }
+    #[pyo3(signature=(ordinal=0,indices=None))]
+    fn cuda(&self, ordinal: i32, indices: Option<Vec<usize>>) -> PyResult<crate::cuda::CudaBatch> {
+        let models = match indices {
+            Some(ids) => ids
+                .into_iter()
+                .map(|i| {
+                    self.models
+                        .get(i)
+                        .ok_or_else(|| PyValueError::new_err("invalid CUDA model index"))
+                })
+                .collect::<PyResult<Vec<_>>>()?,
+            None => self.models.iter().collect(),
+        };
+        crate::cuda::CudaBatch::create(&models, ordinal)
+    }
     fn evaluate(
         &self,
         q: Vec<f64>,
@@ -120,17 +135,20 @@ impl Articulations {
         self.states = self.models.iter().map(Model::zero).collect();
         self.observe()
     }
+    #[pyo3(signature=(actions,steps,efforts=None))]
     fn step(
         &mut self,
         py: Python<'_>,
         actions: Vec<Vec<f64>>,
         steps: usize,
+        efforts: Option<Vec<Vec<f64>>>,
     ) -> PyResult<Vec<View>> {
         py.allow_threads(|| {
-            batch(
+            batch_drive(
                 &self.models,
                 &mut self.states,
                 &actions,
+                efforts.as_deref(),
                 steps,
                 self.workers,
             )

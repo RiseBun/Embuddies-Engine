@@ -281,12 +281,17 @@ class Desk:
         )
 
     def train(self, mode, updates, backend="rust", worlds=None):
-        if self.native and backend not in ("contacts","independent"):
+        if backend=="cuda":
+            if not self.native or not _native.HAS_CUDA_KERNEL:
+                raise ValueError("需要启用 CUDA 的原生工作台")
+            if self.model.nu>12:
+                raise ValueError("CUDA 最多支持 12 个关节")
+        if self.native and backend not in ("contacts","independent","cuda"):
             raise ValueError("原生工作台支持 Rust 关节训练和接触训练")
         if worlds is None:
-            worlds = 128 if backend == "warp" else (8 if os.name == "nt" else 32)
+            worlds = 1024 if backend=="cuda" else 128 if backend == "warp" else (8 if os.name == "nt" else 32)
         if type(worlds) is not int or not 1 <= worlds <= (
-            1024 if backend == "warp" else 256
+            4096 if backend=="cuda" else 1024 if backend == "warp" else 256
         ):
             raise ValueError("并行世界数超出范围")
         if self.scene.get("robot") == "panda":
@@ -326,7 +331,9 @@ class Desk:
                 os.environ["EMB_WARP_PATH"] + os.pathsep + os.getenv("PYTHONPATH", "")
             )
             args += ["--warp-worlds", str(worlds)]
-        elif backend in ("rust", "independent", "contacts"):
+        elif backend in ("rust", "independent", "contacts","cuda"):
+            if backend=="cuda":
+                args.append("--cuda-physics")
             if backend == "contacts":
                 from .contact import compile_contact
                 native_scene = self.model.scene if self.native else self.scene
@@ -417,6 +424,7 @@ class Desk:
                 if self.scene.get("robot") == "panda"
                 else None
             ),
+            cuda_physics=self.native and _native.HAS_CUDA_KERNEL and m.nu<=12,
             arm_demo=self.native and bool(os.getenv("EMB_PANDA_XML")),
             coupled={i:m.world.joints.index(b["joint"]["coupled"])
                      for i,b in enumerate([x for x in self.scene["bodies"]

@@ -87,3 +87,10 @@ python -m embuddies.audit world.xml job-dir --backend rust
 时间线中的法向值是两指净反力在滑轨轴上的正向投影，切向值为垂直该轴的分量大小。
 对中值是手腕目标相对初始估计的修正距离。HDF5 的 effort 数组保存前馈力或力矩指令，
 重放时必须与 action 一起使用。指令在关节限幅之前叠加，不代表实测驱动力。
+
+## NVIDIA 并行训练
+
+启用 CUDA 的原生 Studio 在训练面板提供「Rust CUDA · 仅关节（无接触）」。选择 PPO 或行为克隆并设置 1–4096 个世界。
+建议先用 1024 个世界和 2 次更新验证。仅模拟固定基座的位置驱动关节，忽略自由物体及碰撞。
+查看报告中的 physics_device 确认物理设备，device 表示 PyTorch 设备。回放在 CPU 上执行。
+需要桌面、物体、夹爪相互作用时请选择「Rust · 接触动力学」。详见 [CUDA 验证](docs/cuda.md)。

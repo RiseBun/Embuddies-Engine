@@ -1,0 +1,54 @@
+use std::{env, fs, path::PathBuf, process::Command};
+
+fn main() {
+    println!("cargo:rerun-if-env-changed=EMB_CUDA_BUILD");
+    let dir = PathBuf::from("../emb-dynamics/src");
+    for file in ["device.rs", "equations.rs", "device_link.rs"] {
+        println!("cargo:rerun-if-changed={}", dir.join(file).display());
+    }
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("device.ptx");
+    if env::var("EMB_CUDA_BUILD").as_deref() != Ok("1") {
+        fs::write(out, "").unwrap();
+        return;
+    }
+    // Only the standalone no_std device crate uses the experimental PTX ABI.
+    let status = Command::new(env::var_os("RUSTC").unwrap())
+        .env("RUSTC_BOOTSTRAP", "emb_device")
+        .args([
+            "--edition=2021",
+            "--crate-name",
+            "emb_device",
+            "--crate-type=cdylib",
+            "--target=nvptx64-nvidia-cuda",
+            "-Ctarget-cpu=sm_75",
+            "-Cpanic=abort",
+            "-Copt-level=3",
+            "-Clto=fat",
+            "--emit=asm",
+            "-o",
+        ])
+        .arg(&out)
+        .arg(dir.join("device.rs"))
+        .status()
+        .expect("compile Rust CUDA kernel");
+    assert!(
+        status.success(),
+        "install target via rustup target add nvptx64-nvidia-cuda"
+    );
+    // rustc's prebuilt core can leave an external bounds panic symbol after
+    // LTO. A trapped kernel must fail, never proceed with an invalid index.
+    let mut ptx = fs::read_to_string(&out).unwrap();
+    while let Some(start) = ptx.find(".extern .func") {
+        let end = start + ptx[start..].find(';').expect("invalid PTX declaration");
+        let decl = &ptx[start + 8..end];
+        assert!(
+            decl.contains("panic_bounds_check")
+                || decl.contains("slice_end_index_len_fail")
+                || decl.contains("slice_index_order_fail"),
+            "unhandled PTX dependency: {decl}"
+        );
+        ptx.replace_range(start..=end, &format!("{decl} {{ trap; ret; }}"));
+    }
+    assert!(ptx.contains(".entry advance("));
+    fs::write(out, ptx).unwrap();
+}

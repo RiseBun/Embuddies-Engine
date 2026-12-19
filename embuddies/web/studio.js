@@ -71,7 +71,10 @@ function setState(state){
  for(const option of $('download').options){
   option.hidden=rust?['world.xml','paired.json','rust.json','warp.json'].includes(option.value):['physics.json','trajectory.h5'].includes(option.value)
  }
- for(const option of $('backend').options)option.hidden=rust&&['rust','warp'].includes(option.value);
+ for(const option of $('backend').options)option.hidden=(rust&&['rust','warp'].includes(option.value))||(option.value==='cuda'&&!S.cuda_physics);
+ if($('backend').value==='cuda'&&!S.cuda_physics){
+   $('backend').value=rust?'contacts':'rust';$('backend').onchange();
+ }
  if(rust&&!$('backend').dataset.initialized){$('backend').value='contacts';$('backend').dataset.initialized='1'}
  $('viewname').textContent=physical?(rust?'RUST':'MUJOCO'):'STUDIO';
  $('wp').disabled=!S.warp; $('source').textContent=S.meta.note;$('dims').textContent=' / '+S.nu+' DOF';$('count').textContent=S.bodies.length+' 个刚体';
@@ -191,8 +194,9 @@ async function downloadTrajectory(){
 $('download').onchange=e=>{const name=e.target.value;e.target.value='';if(name==='trajectory.h5')return downloadTrajectory();if((name==='policy.pt'||name==='report.json')&&!S.trained)return message('当前版本没有策略');if(['warp.json','rust.json','paired.json'].includes(name)&&!S.paired)return message('当前版本还没有双后端复测');if(name==='trace.json'&&!S.trace)return message('请先执行一次仿真');if(name)location.href='/file/'+name+'?key='+S.key};
 $('backend').onchange=()=>{
  const warp=$('backend').value==='warp';
- $('worlds').max=warp?1024:256;
- $('worlds').value=warp?128:S.default_worlds;
+ const cuda=$('backend').value==='cuda';
+ $('worlds').max=cuda?4096:warp?1024:256;
+ $('worlds').value=cuda?1024:warp?128:S.default_worlds;
  $('algo').onchange()
 };
 $('algo').onchange=()=>$('updates').value=$('algo').value==='bc'?20:($('backend').value==='warp'?60:240);
@@ -209,7 +213,7 @@ function job(j){
  const bar=el('progress');bar.max=j.total||1;if(j.done)bar.value=j.done;
  area.append(el('p',tag+(j.done?'更新 '+j.done+' / '+j.total+' · 平均奖励 '+num(j.reward):'正在启动训练…')),bar)
  }else if(j.report){
- const r=j.report;area.append(el('p',tag+r.algorithm.toUpperCase()+' · '+r.after.held5+'/'+r.eval_worlds+' 达标 · MAE '+num(r.after.mae)));
+ const r=j.report;if(r.physics==='emb-cuda')area.append(el('p','Rust CUDA · '+r.physics_device+' · 无接触'));area.append(el('p',tag+r.algorithm.toUpperCase()+' · '+r.after.held5+'/'+r.eval_worlds+' 达标 · MAE '+num(r.after.mae)));
  if(j.version===S.key)S.paired=!!r.paired;
  if(r.paired){
  const p=r.paired;

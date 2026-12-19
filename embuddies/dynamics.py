@@ -125,7 +125,7 @@ def mechanism(scene):
 
 class IndependentReach(Reach):
     """No contacts. Track position targets on independent Rust CPU worlds."""
-    def __init__(self, paths, decimation=10, workers=None):
+    def __init__(self, paths, decimation=10, workers=None, *, gpu=False):
         specs = {p:mechanism(json.loads(Path(p).read_bytes())) for p in set(paths)}
         names, (dt, links) = specs[paths[0]]
         limits = [l[-1] for l in links]
@@ -139,7 +139,12 @@ class IndependentReach(Reach):
         self.n,self.decimation = len(paths),decimation
         if workers is None:
             workers = min(8, os.cpu_count() or 1, max(1,self.n//8))
-        self.batch = Articulations([specs[p][1] for p in paths],workers)
+        if gpu:
+            indices={k:i for i,k in enumerate(specs)}
+            template=Articulations([spec for _,spec in specs.values()],1)
+            self.batch=template.cuda(indices=[indices[p] for p in paths])
+        else:
+            self.batch = Articulations([specs[p][1] for p in paths],workers)
 
     def obs(self, views):
         return super().obs([(tick,None,None,q,v) for tick,q,v in views])
@@ -152,3 +157,24 @@ class IndependentReach(Reach):
 
     def close(self):
         self.batch = None
+
+
+class CudaReach(IndependentReach):
+    """Independent joint tracking on NVPTX. No contact or free-body updates."""
+    def __init__(self,paths,decimation=10):
+        super().__init__(paths,decimation,gpu=True)
+        self.physics_device=self.batch.device
+        self.commands=np.zeros((self.n,2,len(self.q)),dtype="<f8")
+
+    def step(self,actions):
+        u=np.asarray(actions,dtype=float)
+        if u.shape!=self.goal.shape or not np.all(abs(u)<=1):
+            raise ValueError("normalized actions")
+        self.commands[:,0]=self.center+u*self.scale
+        data=self.batch.step_bytes(self.commands.tobytes(),self.decimation)
+        state=np.frombuffer(data,"<f8").reshape(self.commands.shape)
+        x=np.column_stack([(state[:,0]-self.center)/self.scale,
+                           state[:,1]/self.scale*.1,self.goal]).astype("f")
+        q,v,g=np.split(x,3,axis=1)
+        reward=-np.mean((q-g)**2+.02*v*v,axis=1)
+        return x,reward,np.max(abs(q-g),axis=1)<.1

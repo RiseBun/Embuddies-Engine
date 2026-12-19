@@ -136,6 +136,7 @@ dependencies = [
  "emb-physics",
  "emb-runtime",
  "emb-world",
+ "libloading",
  "pyo3",
 ]
 

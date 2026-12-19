@@ -93,6 +93,7 @@ fn mesh_moments(mesh: emb_geometry::sweep::Mesh) -> PyResult<(f64, [f64; 3], [[f
     emb_geometry::solid::moments(mesh).map_err(PyValueError::new_err)
 }
 mod articulations;
+mod cuda;
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(convex_cells, m)?)?;
@@ -105,6 +106,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(mug, m)?)?;
     m.add_function(wrap_pyfunction!(scene_transaction, m)?)?;
     m.add_function(wrap_pyfunction!(install_asset, m)?)?;
+    m.add("HAS_CUDA_KERNEL", cuda::COMPILED)?;
+    m.add_class::<cuda::CudaBatch>()?;
     m.add("HAS_MUJOCO", cfg!(feature = "reference"))?;
     #[cfg(feature = "reference")]
     reference::install(m)?;
