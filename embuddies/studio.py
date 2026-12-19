@@ -65,6 +65,9 @@ def create(root, endpoint="http://127.0.0.1:8000/v1", model="Qwen/Qwen3.8-27B-FP
 
     @app.get("/")
     async def index():
+        if d.native:
+            page=(WEB / "index.html").read_text(encoding="utf8")
+            return Response(page.replace('<script src="/three.js"></script><script src="/viewport.js"></script>',""),media_type="text/html")
         return FileResponse(WEB / "index.html")
 
     @app.get("/studio.js")
@@ -77,10 +80,14 @@ def create(root, endpoint="http://127.0.0.1:8000/v1", model="Qwen/Qwen3.8-27B-FP
 
     @app.get("/three.js")
     async def three():
+        if d.native:
+            return Response(status_code=404)
         return FileResponse(WEB / "three.js",media_type="text/javascript")
 
     @app.get("/viewport.js")
     async def viewport():
+        if d.native:
+            return Response(status_code=404)
         return FileResponse(WEB / "viewport.js",media_type="text/javascript")
 
     @app.get("/visual")
@@ -160,6 +167,48 @@ def create(root, endpoint="http://127.0.0.1:8000/v1", model="Qwen/Qwen3.8-27B-FP
                 return Response(status_code=413)
         d.guard(key)
         p = {} if op in ("stl","obj") else json.loads(data)
+        if op in ("pick","move_preview","move_body"):
+            if not d.native:
+                raise ValueError("native viewport required")
+            if op!="move_body":
+                az,el,dist,ratio=map(float,p["camera"])
+                if not np.isfinite(ratio):
+                    raise ValueError("invalid ratio")
+                params=[az,el,dist,round(max(.6,min(ratio,2.6)),2)]
+            if op=="pick":
+                frame=int(p.get("step",0))
+                row=None
+                if d.play:
+                    rows=d.play["frames"]
+                    if not 0<=frame<len(rows):
+                        raise ValueError("invalid timeline frame")
+                    row=rows[frame]
+                elif frame!=0:
+                    raise ValueError("no active timeline")
+                hit=d.model.pick(row,params,p["start"],p.get("end",p["start"]),
+                                 p.get("axis","screen"),.01 if p.get("snap") else 0.,
+                                 bool(p.get("studio")))
+                if hit["hit"]:
+                    body=next(b for b in d.scene["bodies"] if b["id"]==hit["body"])
+                    hit["movable"]=not frame and not body.get("parent") and body.get("joint",{}).get("type","fixed") in ("fixed","free")
+                return hit
+            body=next((b for b in d.scene["bodies"] if b["id"]==p["body"]),None)
+            if not body or body.get("parent") or body.get("joint",{}).get("type","fixed") not in ("fixed","free"):
+                raise ValueError("select an independent body")
+            pos=np.asarray(p["pos"],float)
+            if pos.shape!=(3,) or not np.all(abs(pos)<=10):
+                raise ValueError("invalid body position")
+            candidate,_=change(d.scene,{body["id"]:dict(pos=pos.tolist())})
+            if op=="move_body":
+                d.publish(candidate,None,"Move "+body["id"])
+                return await state()
+            from .native_studio import compile_native
+            preview=compile_native(candidate,None)
+            try:
+                data=preview.frame(None,*params,bool(p.get("studio")),bool(p.get("gpu")),bool(p.get("quality")))
+                return Response(data,media_type="image/jpeg")
+            finally:
+                preview.world.close()
         if op=="export_mesh":
             from ._native import encode_mesh
             fmt=p["format"]

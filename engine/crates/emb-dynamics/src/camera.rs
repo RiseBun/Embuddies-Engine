@@ -1,5 +1,6 @@
 //! Deterministic pinhole sensor. The optical axis measures depth, not ray length.
 use crate::{collision::Shape, contact::World, *};
+pub mod orbit;
 mod rays;
 use rays::intersect;
 pub mod gpu;

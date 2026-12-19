@@ -134,6 +134,32 @@ fn convex_hull(py: Python<'_>, points: Vec<[f64; 3]>) -> PyResult<Mesh> {
     py.allow_threads(|| emb_geometry::hull::hull(points))
         .map_err(PyValueError::new_err)
 }
+#[pyfunction]
+fn orbit_camera(
+    params: [f64; 4],
+    pixel: Option<[f64; 2]>,
+) -> PyResult<([usize; 2], [f64; 3], [[f64; 3]; 3], [f64; 4])> {
+    let orbit = emb_dynamics::camera::orbit::Orbit::new(params).map_err(PyValueError::new_err)?;
+    let c = &orbit.camera;
+    let (size, k) = match pixel {
+        Some(uv) => ([1, 1], orbit.pixel(uv).map_err(PyValueError::new_err)?),
+        None => ([c.width, c.height], c.intrinsics),
+    };
+    Ok((size, c.origin, c.axes, k))
+}
+#[pyfunction]
+fn orbit_drag(
+    params: [f64; 4],
+    start: [f64; 2],
+    end: [f64; 2],
+    depth: f64,
+    axis: &str,
+    snap: f64,
+) -> PyResult<[[f64; 3]; 2]> {
+    emb_dynamics::camera::orbit::Orbit::new(params)
+        .and_then(|c| c.translate(start, end, depth, axis, snap))
+        .map_err(PyValueError::new_err)
+}
 /// Convert an orthonormal frame (world-space column axes) to wxyz.
 /// Select the largest component to remain stable at half-turns.
 #[pyfunction]
@@ -183,6 +209,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(curriculum::score_reach, m)?)?;
     m.add_function(wrap_pyfunction!(decode_mesh, m)?)?;
     m.add_function(wrap_pyfunction!(frame_quat, m)?)?;
+    m.add_function(wrap_pyfunction!(orbit_camera, m)?)?;
+    m.add_function(wrap_pyfunction!(orbit_drag, m)?)?;
     m.add_function(wrap_pyfunction!(encode_mesh, m)?)?;
     m.add_function(wrap_pyfunction!(convex_hull, m)?)?;
     m.add_function(wrap_pyfunction!(solid_recipe, m)?)?;

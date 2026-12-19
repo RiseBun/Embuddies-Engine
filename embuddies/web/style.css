@@ -80,3 +80,15 @@ body.focus main{grid-template-columns:minmax(0,1fr)}
 @media(max-width:1100px){#tools .sep,#lights{display:none}}
 
 #modeling{border-top:1px solid var(--line);margin:12px 0;padding-top:10px}#modeling summary{cursor:pointer;color:var(--mint)}#recipe{width:100%;height:220px;resize:vertical;font:12px/1.45 Consolas,monospace;white-space:pre;overflow:auto;margin:6px 0;background:#101419}
+
+#moveTools,#moveMark{position:absolute;background:#111820ed;border:1px solid #3e4c5a;border-radius:4px;padding:6px 10px;color:#dde6ee;font-size:12px;z-index:4}
+#moveTools{left:16px;top:60px;max-width:calc(100% - 32px)}
+#moveTools label{display:inline-flex;align-items:center;gap:8px;margin:0}
+#moveTools select{width:auto;height:27px}
+#moveTools span,#moveInfo{color:#aabac8;margin-left:10px}
+#moveReview{margin-top:5px}
+#moveInfo{width:auto;text-align:left;display:block;margin:4px 0;font:12px monospace}
+#commitMove{color:#93dcff}
+#moveMark{position:fixed;pointer-events:none;transform:translate(10px,10px)}
+#moveTools[hidden],#moveReview[hidden],#moveMark[hidden]{display:none}
+@media(max-width:800px){#moveTools span{display:none}}

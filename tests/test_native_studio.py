@@ -60,6 +60,45 @@ class NativeStudio(unittest.TestCase):
             self.assertEqual(h["rgb"].shape,(48,120,160,3))
             np.testing.assert_allclose(h["qpos"][:],[f["q"] for f in trace["frames"][1:]])
 
+    def test_native_edit_view(self):
+        from embuddies.cuda_contact_audit import box
+        self.assertNotIn(b"/three.js", self.get("/").content)
+        self.assertNotIn(b"/viewport.js", self.get("/").content)
+        for script in ("/three.js","/viewport.js"):
+            self.assertEqual(self.client.get(script).status_code,404)
+        scene=dict(dt=.001,bodies=[box("base",[0,0,-.02],[1,1,.04]),
+                   box("probe",[0,0,.25],[.08,.08,.08],joint=dict(type="free"))])
+        self.post("json",scene)
+        key=self.state["key"]
+        def request(op,data,code=200):
+            r=self.client.post("/action/"+op,params=dict(key=key),
+                headers={"X-Studio":self.state["nonce"]},json=data)
+            self.assertEqual(r.status_code,code,r.content[:180])
+            return r
+        cfg=dict(camera=[90,-30,1.6,1.6],start=[.5,.5],end=[.58,.48],axis="x",snap=True)
+        hit=request("pick",cfg).json()
+        self.assertEqual((hit["body"],hit["part"]),("probe","probe_shape"))
+        self.assertTrue(hit["movable"])
+        self.assertAlmostEqual(hit["point"][1],-.04,places=5)
+        dx=hit["delta"][0]
+        self.assertGreater(dx,.05)
+        self.assertAlmostEqual(dx*100,round(dx*100))
+        self.assertEqual(hit["delta"][1:],[0.,0.])
+        request("pick",dict(cfg,start=[2,0]),422)
+        request("pick",dict(cfg,axis="unknown"),422)
+        request("pick",dict(cfg,step=42),422)
+        for studio in [True,False]:
+            self.assertEqual(request("pick",dict(cfg,studio=studio)).json()["part"],hit["part"])
+        move=dict(camera=cfg["camera"],body="probe",pos=[dx,0,.25])
+        self.assertTrue(request("move_preview",move).content.startswith(b"\xff\xd8"))
+        request("move_preview",dict(move,pos=[0,0,0]),422)
+        self.assertEqual(self.get("/state").json()["history"],self.state["history"])
+        self.post("move_body",move)
+        self.assertEqual(self.state["bodies"][1]["pos"],move["pos"])
+        request("move_body",move,422)
+        self.post("restore",dict(revision=key))
+        self.assertEqual(self.state["bodies"][1]["pos"],[0,0,.25])
+
     def test_transactions(self):
         original = self.state["key"]
         self.post("edit",dict(id="cover1",pos=[0,-0.053,0],density=1120,

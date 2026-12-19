@@ -115,3 +115,23 @@ center. RGB may mix foreground and background at silhouettes. Use sensor
 shading for unfiltered RGB. New recordings identify the renderer as
 `emb-camera-v3`. Use the original renderer to reproduce v2 studio colors.
 Run `python scripts/verify_lighting.py output` with a CUDA-enabled build.
+
+## Interactive native viewport
+
+The Rust runtime serves neither Three.js nor the legacy WebGL viewport.
+Click an object to inspect the camera label and optical depth. The pick ray
+uses the current timeline frame and the same projection and visibility as
+the displayed image. Imported skins can have display-only labels.
+
+At the initial frame choose XY, X, Y, Z or screen-plane motion for a root
+fixed/free body. Drag from the object and release to validate the proposed
+pose. Hold Shift for 10 mm increments or Alt for camera orbit. A move
+changes the body origin without modifying part materials or offsets.
+The temporary world is discarded after rendering. Save to publish a new
+revision, or Escape to discard. Linked bodies retain their joint controls.
+Previewing a moved body renders its proposed initial state, not a future
+trajectory. Reference Studio retains its WebGL controls.
+
+Optional browser test: install Playwright in a test environment and run
+`python scripts/verify_viewport.py output` with Edge on Windows or Playwright
+Chromium on Linux. Uses a temporary scene and an ephemeral loopback port.

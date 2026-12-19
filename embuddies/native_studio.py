@@ -61,7 +61,10 @@ def compile_native(scene, folder):
     physics["collision_proxies"] = proxies
     model = NativeScene(physics,scene)
     if model.world._native.initial_penetration() > 0.002:
+        model.world.close()
         raise ValueError("初始碰撞穿透超过 2 mm，未修改当前版本")
+    if folder is None:
+        return model
     for name, data in (("scene",scene),("baked",visual),("physics",physics)):
         Path(folder,name+".json").write_bytes(json.dumps(data, allow_nan=False).encode())
     return model
@@ -136,24 +139,42 @@ class NativeScene:
             if row:
                 view.close()
 
-    def frame(self, row, az, el, dist, ratio, studio=False, gpu=False, quality=False):
+    def camera(self, params, studio, pixel=None):
+        from ._native import orbit_camera
+        size, origin, axes, intrinsics = orbit_camera(params,pixel)
         if studio and self._skin is None:
             surfaces = arm_surfaces(self.authored)
             if surfaces:
                 self.world.attach_visuals(surfaces)
             self._skin = bool(surfaces)
-        az,el = np.deg2rad([az,el])
-        right = np.array([np.sin(az),-np.cos(az),0])
-        forward = np.array([np.cos(az)*np.cos(el),np.sin(az)*np.cos(el),np.sin(el)])
-        down = np.cross(forward,right)
-        origin = [0,0,0.25] - dist*max(0.82,1.14/ratio)*forward
-        height = round(min(720,960/ratio))
+        return dict(width=size[0],height=size[1],origin=origin,axes=axes,
+                    intrinsics=intrinsics,visual=bool(studio and self._skin))
+
+    def pick(self,row,params,start,end,mode,snap,studio):
+        from ._native import orbit_drag
+        opts=self.camera(params,studio,start)
+        view=self.world.replay_view(row["q"]) if row else self.world
+        try:
+            pixel=view.render(**opts)
+            slot=int(pixel["part_id"][0,0])
+            if not slot:
+                return dict(hit=False)
+            body,part=pixel["camera_labels"][slot-1]
+            depth=float(pixel["depth"][0,0])
+            point,delta=orbit_drag(params,start,end,depth,mode,snap)
+            return dict(hit=True,body=body,part=part,depth=depth,point=point,
+                        normal=pixel["normal"][0,0].tolist(),delta=delta)
+        finally:
+            if row:
+                view.close()
+
+    def frame(self, row, az, el, dist, ratio, studio=False, gpu=False, quality=False):
+        opts=self.camera([az,el,dist,ratio],studio)
         view = self.world.replay_view(row["q"]) if row else self.world
         try:
-            rgb = view.render(round(height*ratio),height,origin=origin.tolist(),
-                              shading="studio" if studio else "sensor",workers=6,shadow_samples=16 if studio and quality else 4,
-                              visual=studio and self._skin,cuda_device=0 if gpu else None,
-                              axes=np.stack((right,down,forward)).tolist())["rgb"]
+            rgb = view.render(**opts,shading="studio" if studio else "sensor",
+                              workers=6,shadow_samples=16 if studio and quality else 4,
+                              cuda_device=0 if gpu else None)["rgb"]
             out = io.BytesIO()
             Image.fromarray(rgb).save(out,"JPEG",quality=90)
             return out.getvalue()

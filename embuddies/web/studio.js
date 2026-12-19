@@ -14,6 +14,7 @@ async function api(url,init){
 }
 async function action(op,p={},note='正在验证场景…'){
  if(busy)return;
+ if(moveDraft&&op!=='move_body')return message('请先保存或放弃移动预览');
  busy=true;pause();message(note,0);
  try{
  const query=new URLSearchParams({key:S.key});
@@ -85,6 +86,7 @@ function renderTree(){
 function setState(state){
  pause();if(!S)$('worlds').value=state.default_worlds;S=state;step=0;
  const rust=S.runtime==='rust';
+ clearMove(false);shown=null;$('moveTools').hidden=!rust;
  $('rustCamera').hidden=!rust;$('quality').hidden=!rust;
  $('cameraGPU').hidden=!rust||!S.cuda_pick;
  if($('cameraGPU').hidden)cameraGPU=false;
@@ -148,6 +150,7 @@ function setState(state){
  $('prev').disabled=$('next').disabled=!S.trace;
 }
 function seek(i){
+ if(i!==0)clearMove(false);
  step=i;$('time').value=i;
  const row=S.trace?.frames[i];$('clock').textContent=num((row?.tick||0)*S.dt)+' s';$('steps').textContent=(row?.tick||0)+' 步';
  $('error').textContent=row?(row.lift_m!==undefined?(row.error*1000).toFixed(1)+' mm':num(row.error)+' rad'):'';
@@ -167,10 +170,22 @@ async function draw(){
  if(pending){queued=true;return}
  pending=true;const id=seq;
  try{
- const r=await fetch('/frame?'+new URLSearchParams({key:S.key,step,az:cam[0],el:cam[1],dist:cam[2],studio:studioCamera,gpu:cameraGPU,quality,ratio:$('viewer').clientWidth/$('viewer').clientHeight}));
+ const ratio=$('viewer').clientWidth/Math.max(1,$('viewer').clientHeight);
+ const frame={key:S.key,step,camera:[...cam,ratio],studio:studioCamera,gpu:cameraGPU,quality};
+ const draft=moveDraft;
+ if(draft)$('commitMove').disabled=true;
+ const r=draft?await viewPost('move_preview',{...frame,...draft}):
+ await fetch('/frame?'+new URLSearchParams({key:S.key,step,az:cam[0],el:cam[1],dist:cam[2],studio:studioCamera,gpu:cameraGPU,quality,ratio}));
+ if(draft&&!r.ok){
+  if(id!==seq)return;
+  const data=await r.json().catch(()=>({}));clearMove();throw Error(data.error||'位置验证失败')
+ }
  if(!r.ok)throw Error(cameraGPU?'CUDA 渲染失败，请检查显存或切换 CPU':'渲染失败，请刷新场景');
  const url=URL.createObjectURL(await r.blob());
- if(id===seq){const old=$('render').src;$('render').src=url;if(old.startsWith('blob:'))URL.revokeObjectURL(old)}
+ if(id===seq){
+  if(draft&&draft===moveDraft){$('commitMove').disabled=false;message('')}
+  shown=frame;
+  const old=$('render').src;$('render').src=url;if(old.startsWith('blob:'))URL.revokeObjectURL(old)}
  else URL.revokeObjectURL(url)
  }catch(e){pause();message(e.message)}
  finally{pending=false;if(queued){queued=false;draw()}}
@@ -188,10 +203,85 @@ async function play(){
  pause()
 }
 $('play').onclick=play;$('time').oninput=e=>{pause();seek(+e.target.value)};
-let drag;
-$('render').onpointerdown=e=>{pause();drag=[e.clientX,e.clientY,...cam];e.target.setPointerCapture(e.pointerId)};
-$('render').onpointermove=e=>{if(!drag)return;cam[0]=(drag[2]-(e.clientX-drag[0])*.55)%360;cam[1]=Math.min(0,Math.max(-89,drag[3]-(e.clientY-drag[1])*.35));draw()};
-$('render').onlostpointercapture=()=>drag=null;
+let drag,moveDraft=null,shown=null;
+function viewPost(op,p,key=S.key){
+ return fetch('/action/'+op+'?key='+encodeURIComponent(key),{method:'POST',headers:{'X-Studio':S.nonce},body:JSON.stringify(p)})
+}
+function imageCoord(e){
+ const img=$('render'),r=img.getBoundingClientRect();
+ const scale=Math.min(r.width/img.naturalWidth,r.height/img.naturalHeight);
+ const w=img.naturalWidth*scale,h=img.naturalHeight*scale;
+ const uv=[.5+(e.clientX-r.left-r.width/2)/w,.5+(e.clientY-r.top-r.height/2)/h];
+ return uv.every(v=>v>=0&&v<=1)?uv:null
+}
+function clearMove(redraw=true){
+ if(!moveDraft)return;
+ const original=S.bodies.find(b=>b.id===moveDraft.body);
+ if(original&&selected?.body===original.id)document.querySelectorAll('#origin input').forEach((o,i)=>o.value=original.pos[i]);
+ $('edit').inert=$('tree').inert=false;
+ moveDraft=null;$('moveReview').hidden=true;
+ if(redraw)draw()
+}
+function moveStatus(){
+ $('moveReview').hidden=false;
+ $('edit').inert=$('tree').inert=true;
+ if(selected?.body===moveDraft.body)document.querySelectorAll('#origin input').forEach((o,i)=>o.value=+moveDraft.pos[i].toFixed(6));
+ $('moveInfo').textContent=moveDraft.body+'   Δ '+moveDraft.delta.map(v=>(v*1000).toFixed(1)).join(' / ')+' mm';
+ $('commitMove').disabled=true
+}
+async function pickAt(a,end,snap){
+ if(!a.uv||!end||!shown||a.frame!==shown||pending||busy||shown.key!==S.key||shown.step!==step)return;
+ const base=shown;
+ if(moveDraft)return message('请先保存或放弃移动预览');
+ busy=true;
+ try{
+  const r=await viewPost('pick',{...base,start:a.uv,end,axis:a.axis,snap});
+  const hit=await r.json();
+  if(!r.ok)throw Error(hit.error||'点选失败');
+  if(base!==shown||pending||S.key!==base.key||step!==base.step)return;
+  if(!hit.hit)return message('未命中物体');
+  const body=S.bodies.find(b=>b.id===hit.body);
+  const part=body.parts.find(p=>p.id===hit.part);
+  if(part){
+   $('filter').value='';$('filter').dispatchEvent(new Event('input'));
+   const btn=[...$('tree').querySelectorAll('button')].find(b=>b.dataset.part===hit.part);
+   if(btn){btn.parentElement.open=true;choose(body,part,btn);tab('edit');btn.scrollIntoView({block:'nearest'})}
+  }
+  const label=hit.body+' / '+hit.part+' · '+(hit.depth*1000).toFixed(1)+' mm';
+  if(!a.move||hit.delta.every(v=>Math.abs(v)<1e-8))return message(label);
+  if(!hit.movable)return message(label+' · 仅可在起始帧移动独立刚体');
+  moveDraft={body:hit.body,delta:hit.delta,pos:hit.delta.map((v,i)=>v+body.pos[i])};
+  moveStatus();draw()
+ }catch(err){message(err.message,6000)}
+ finally{busy=false}
+}
+$('cancelMove').onclick=()=>clearMove();
+$('commitMove').onclick=()=>{if(moveDraft&&!busy&&!pending)action('move_body',moveDraft,'正在校验刚体位置…')};
+window.addEventListener('keydown',e=>{if(e.key==='Escape'&&!busy)clearMove()});
+$('render').onpointerdown=e=>{
+ if(!e.isPrimary||busy)return;
+ pause();const mode=$('moveAxis').value;
+ const move=S.runtime==='rust'&&mode!=='orbit'&&e.button===0&&!e.altKey;
+ drag={x:e.clientX,y:e.clientY,cam:[...cam],uv:imageCoord(e),move,axis:move?mode:'screen',frame:shown,pointer:e.pointerId};
+ e.target.setPointerCapture(e.pointerId)
+};
+$('render').onpointermove=e=>{
+ if(!drag||drag.pointer!==e.pointerId)return;
+ const x=e.clientX-drag.x,y=e.clientY-drag.y;
+ if(Math.hypot(x,y)<3&&!drag.moved)return;
+ drag.moved=true;
+ if(drag.move){
+  const mark=$('moveMark');mark.hidden=false;mark.style.left=e.clientX+'px';mark.style.top=e.clientY+'px';
+  mark.textContent=drag.axis.toUpperCase()+(e.shiftKey?' · 10 mm':'');return
+ }
+ cam[0]=(drag.cam[0]-x*.55)%360;cam[1]=Math.min(0,Math.max(-89,drag.cam[1]-y*.35));draw()
+};
+$('render').onpointerup=e=>{
+ if(!drag||drag.pointer!==e.pointerId)return;
+ const a=drag;drag=null;$('moveMark').hidden=true;
+ if(S.runtime==='rust'&&(a.move||!a.moved))pickAt(a,a.moved?imageCoord(e):a.uv,e.shiftKey)
+};
+$('render').onlostpointercapture=()=>{drag=null;$('moveMark').hidden=true};
 $('render').onwheel=e=>{e.preventDefault();cam[2]=Math.min(6,Math.max(.25,cam[2]*Math.exp(e.deltaY*.001)));draw()};
 $('reset').onclick=()=>{cam=[115,-26,1.92];draw()};
 $('tablePick').onclick=()=>{
@@ -296,7 +386,7 @@ setInterval(async()=>{if(S&&!busy)try{job((await api('/job')).job)}catch{$('stat
 const compact=matchMedia('(max-width:1040px)');
 function layout(){
  document.body.classList.toggle('fold',compact.matches);
- if(S)draw()
+ if(S){$('viewname').textContent=S.runtime==='rust'?(studioCamera?'RUST RGB':'RUST'):'MUJOCO';draw()}
 }
 compact.onchange=layout;layout();
 $('side').onclick=()=>{document.body.classList.remove('focus');document.body.classList.toggle('fold');draw()};
@@ -327,7 +417,7 @@ let viewport,loaded=null,attempt=0,physical=false,studioCamera=false,cameraGPU=f
 function fallback(){
  physical=true;$('modelview').hidden=true;$('render').hidden=false;$('physics').classList.add('on');
  $('physics').textContent=S?.runtime==='rust'?'Rust':'MuJoCo';$('lights').disabled=$('gridbtn').disabled=true;
- if(S)draw()
+ if(S){$('viewname').textContent=S.runtime==='rust'?(studioCamera?'RUST RGB':'RUST'):'MUJOCO';draw()}
 }
 function clearPreview(){
  viewport?.clear();
@@ -370,7 +460,7 @@ function viewMode(){
  draw()
 }
 try{
- viewport=createViewport($('modelview'),{
+ if(typeof createViewport==='function')viewport=createViewport($('modelview'),{
   pause,failed:fallback,
   pick:id=>document.querySelectorAll('#tree button').forEach(b=>{if(b.dataset.part===id){b.parentElement.open=true;b.click()}}),
   clear:clearPreview,
@@ -394,7 +484,7 @@ $('cameraGPU').onclick=()=>{
 };
 $('rustCamera').onclick=()=>{
  pause();studioCamera=!studioCamera;physical=studioCamera||!loaded;
- if(!loaded){$('rustCamera').classList.toggle('on',studioCamera);draw()}else viewMode()
+ if(!loaded){$('rustCamera').classList.toggle('on',studioCamera);$('viewname').textContent=studioCamera?'RUST RGB':'RUST';draw()}else viewMode()
 };
 $('physics').onclick=()=>{if(!loaded)return message('当前仅支持物理视图');physical=studioCamera||!physical;studioCamera=false;viewMode()};
 $('lights').oninput=e=>viewport?.lighting(+e.target.value);
