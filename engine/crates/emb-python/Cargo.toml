@@ -5,11 +5,11 @@ edition.workspace=true
 license.workspace=true
 [dependencies]
 emb-dynamics={path="../emb-dynamics"}
-emb-world={path="../emb-world"}
-emb-runtime={path="../emb-runtime"}
-emb-agent={path="../emb-agent"}
-emb-branch={path="../emb-branch"}
-emb-physics={path="../emb-physics"}
+emb-world={path="../emb-world",default-features=false}
+emb-runtime={path="../emb-runtime",optional=true}
+emb-agent={path="../emb-agent",default-features=false}
+emb-branch={path="../emb-branch",optional=true}
+emb-physics={path="../emb-physics",optional=true}
 emb-geometry={path="../emb-geometry"}
 pyo3={version="0.23.5",features=["abi3-py310","extension-module"]}
 [lib]
@@ -17,3 +17,7 @@ name="_native"
 crate-type=["cdylib"]
 test=false
 doctest=false
+
+[features]
+default = []
+reference = ["dep:emb-physics", "dep:emb-runtime", "dep:emb-branch", "emb-agent/reference", "emb-world/reference"]

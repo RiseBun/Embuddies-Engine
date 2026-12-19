@@ -1,0 +1,80 @@
+# Rust runtime and RGB-D data
+
+The default Python build contains Rust dynamics, scene transactions, geometry
+sweeps, branching and the CPU sensor. It does not compile the MuJoCo bridge.
+The reference build contains all of these plus the MJCF bridge for full Studio,
+Panda, legacy collection and verification. Both wheels use the same package
+name and version. Install only one per environment. Run installed commands
+outside the source tree to avoid loading a stale local extension.
+
+## Install from source
+
+Use Rust and Python 3.10 or newer. From the repository root choose one build.
+
+```sh
+# Native
+python -m pip install ".[learning]"
+# OR reference and Studio
+python -m pip install "mujoco==3.3.1" "maturin>=1.8,<2"
+python -m pip install --no-build-isolation --config-settings="build-args=--features reference" ".[learning,studio]"
+```
+
+Python extras alone cannot turn on a Rust feature. For offline builds use
+`maturin build --release --locked` and optionally `--features reference`.
+The complete Cargo workspace includes the benchmark implementation and needs
+MuJoCo headers. To check only native targets use
+`cargo check --locked -p emb-python` and `cargo test --locked -p emb-dynamics`.
+From outside the checkout, run `python /path/to/scripts/verify_native.py`
+against the native-only installation. It blocks the MuJoCo module and runs
+the world, sensor and recorder suite plus a short PPO test.
+
+## Use
+
+```sh
+emb-engine doctor
+emb-engine native-demo sample
+emb-engine record sample/scene.json sample/actions.json episode.h5 --stride 10
+emb-engine train training --contacts --worlds 8 --updates 10
+```
+
+The demo has a four-axis planar arm and a loose block. It writes 40 frames at
+320 × 240 and a final RGB preview. The record command uses 160 × 120 by default.
+Its actions file is a JSON array of control vectors in scene drive order.
+Output creation uses a same-directory hard link and refuses to overwrite data.
+Use a filesystem with hard-link support. The native contact training option
+accepts one training and one evaluation JSON. See [limits](dynamics.md).
+
+```python
+from embuddies import World
+
+world = World.load("sample/scene.json")  # JSON selects Rust, XML selects reference
+try:
+    s = world.snapshot()
+    paths = [[[i/16]*len(world.joints)]*100 for i in range(8)]
+    futures = world.branch(s, count=8).rollout(paths, steps=100)
+    obs = world.step(paths[1][0])
+    frame = world.render(320, 240)
+    world.restore(s)  # invalidates actions with the old epoch
+finally:
+    world.close()
+```
+
+## Sensor convention
+
+A frame uses current collision geometry. RGB uses opaque diffuse colors,
+a directional light and hard shadows. It is a synthetic sensor, without
+textures, transparency, optical distortion or rolling shutter. A cylinder
+proxy also appears as a box. No graphics device or display is required.
+The axes are three world-space vectors (right, down, forward). Intrinsics are
+fx, fy, cx, cy in pixels, pixel centers use integer coordinates. Default
+vertical field of view is 45 degrees. Depth is optical Z in metres. Background
+has zero depth, zero normal and ID 0. Part IDs are one-based indices into the
+labels attribute. Normals are world-space unit vectors.
+
+HDF5 schema `embuddies.native.v1` stores the original scene bytes and SHA-256,
+camera calibration, body order and stride. Each row is the state **after**
+holding action for stride steps. Contact force is the mean over the final
+physics substep only. Joint positions precede each free body's xyz and wxyz.
+Joint velocities precede world linear and angular velocities. For full-rate
+contact histories use stride 1. No sensor noise or real-world calibration is
+implied by these samples.

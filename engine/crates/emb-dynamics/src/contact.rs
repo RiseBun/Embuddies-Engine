@@ -224,6 +224,11 @@ impl World {
             contacts: vec![],
         })
     }
+    pub(super) fn shapes(&self) -> Vec<Shape> {
+        let mut frames = vec![self.model.root(); self.model.links.len()];
+        self.model.frames(&self.state, &mut frames);
+        self.bodies.iter().map(|b| b.shape(&frames)).collect()
+    }
     pub fn bodies(&self) -> &[Body] {
         &self.bodies
     }

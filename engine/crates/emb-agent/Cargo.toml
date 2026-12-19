@@ -6,4 +6,8 @@ license.workspace=true
 [dependencies]
 emb-core={path="../emb-core"}
 
-emb-physics={path="../emb-physics"}
+emb-physics={path="../emb-physics",optional=true}
+
+[features]
+default = ["reference"]
+reference = ["dep:emb-physics"]

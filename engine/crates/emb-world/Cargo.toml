@@ -6,7 +6,11 @@ license.workspace=true
 [dependencies]
 serde_json="1"
 sha2="0.10"
-emb-physics={path="../emb-physics"}
+emb-physics={path="../emb-physics",optional=true}
 emb-core={path="../emb-core"}
 
-emb-agent={path="../emb-agent"}
+emb-agent={path="../emb-agent",default-features=false}
+
+[features]
+default = ["reference"]
+reference = ["dep:emb-physics", "emb-agent/reference"]

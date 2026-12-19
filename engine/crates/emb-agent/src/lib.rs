@@ -25,6 +25,7 @@ pub enum Command {
     Keyframe(usize),
     Pause,
     Resume,
+    #[cfg(feature = "reference")]
     Restore(Tick, emb_physics::Snapshot),
     Save,
     Close,

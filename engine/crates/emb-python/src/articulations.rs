@@ -203,3 +203,127 @@ impl ContactBatch {
         Ok(self.observe())
     }
 }
+
+use emb_dynamics::session::{Session, Snapshot};
+
+#[pyclass(frozen)]
+pub struct Checkpoint(Snapshot);
+
+#[pyclass]
+pub struct Dynamics {
+    session: Option<Session>,
+    dt: f64,
+}
+type Frame = (u64, u64, f64, Vec<f64>, Vec<f64>);
+// Coordinate layout: drives first, then dynamic primitive poses in scene order.
+// Velocities use world-space angular velocity (rad/s).
+fn coordinates(w: &World) -> (Vec<f64>, Vec<f64>) {
+    let mut q = w.state.q.clone();
+    let mut v = w.state.v.clone();
+    for b in w.bodies().iter().filter(|b| b.mass > 0.) {
+        q.extend(b.p);
+        q.extend(b.quat);
+        v.extend(b.v);
+        v.extend(b.w);
+    }
+    (q, v)
+}
+fn closed() -> PyErr {
+    PyValueError::new_err("world closed")
+}
+impl Dynamics {
+    fn get(&self) -> PyResult<&Session> {
+        self.session.as_ref().ok_or_else(closed)
+    }
+    fn edit(&mut self) -> PyResult<&mut Session> {
+        self.session.as_mut().ok_or_else(closed)
+    }
+}
+#[pymethods]
+impl Dynamics {
+    #[new]
+    fn new(dt: f64, spec: Vec<Spec>, geometry: Vec<Collider>) -> PyResult<Self> {
+        let w = ContactBatch::new(dt, spec, geometry, 1, 1)?
+            .worlds
+            .remove(0);
+        Ok(Self {
+            session: Some(Session::new(w)),
+            dt,
+        })
+    }
+    fn observe(&self) -> PyResult<Frame> {
+        let s = self.get()?;
+        let w = s.world();
+        let tick = w.state.tick;
+        let (q, v) = coordinates(w);
+        Ok((tick, s.epoch(), tick as f64 * self.dt, q, v))
+    }
+    fn contacts(&self) -> PyResult<Vec<Reaction>> {
+        Ok(self
+            .get()?
+            .world()
+            .contacts
+            .iter()
+            .map(|c| (c.a, c.b, c.point, c.normal, c.depth, c.impulse))
+            .collect())
+    }
+    fn step(&mut self, action: Vec<f64>, epoch: u64, until: u64) -> PyResult<Frame> {
+        self.edit()?
+            .step(&action, epoch, until)
+            .map_err(PyValueError::new_err)?;
+        self.observe()
+    }
+    fn pause(&mut self, paused: bool) -> PyResult<Frame> {
+        self.edit()?.pause(paused);
+        self.observe()
+    }
+    fn snapshot(&self) -> PyResult<Checkpoint> {
+        Ok(Checkpoint(self.get()?.snapshot()))
+    }
+    fn restore(&mut self, s: &Checkpoint) -> PyResult<Frame> {
+        self.edit()?.restore(&s.0).map_err(PyValueError::new_err)?;
+        self.observe()
+    }
+    fn rollout(
+        &self,
+        py: Python<'_>,
+        s: &Checkpoint,
+        paths: Vec<Vec<Vec<f64>>>,
+    ) -> PyResult<Vec<Vec<f64>>> {
+        let session = self.get()?;
+        py.allow_threads(|| {
+            session
+                .rollout(&s.0, &paths)
+                .map(|ws| ws.iter().map(|w| coordinates(w).0).collect())
+        })
+        .map_err(PyValueError::new_err)
+    }
+    fn render<'py>(
+        &self,
+        py: Python<'py>,
+        size: [usize; 2],
+        intrinsics: [f64; 4],
+        origin: V,
+        axes: [V; 3],
+        colors: Vec<V>,
+    ) -> PyResult<Vec<Bound<'py, pyo3::types::PyBytes>>> {
+        let world = self.get()?.world();
+        let camera = emb_dynamics::camera::Camera {
+            width: size[0],
+            height: size[1],
+            intrinsics,
+            origin,
+            axes,
+        };
+        let image = py
+            .allow_threads(|| camera.render(world, &colors))
+            .map_err(PyValueError::new_err)?;
+        Ok([image.rgb, image.depth, image.ids, image.normals]
+            .iter()
+            .map(|data| pyo3::types::PyBytes::new(py, data))
+            .collect())
+    }
+    fn close(&mut self) {
+        self.session = None;
+    }
+}

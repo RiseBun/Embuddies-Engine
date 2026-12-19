@@ -6,6 +6,14 @@ from .scene import compile_scene
 def main():
     parser = argparse.ArgumentParser(prog="emb-engine")
     sub = parser.add_subparsers(dest="op", required=True)
+    demo = sub.add_parser("native-demo", help="record an example RGB-D trajectory")
+    demo.add_argument("out",type=Path)
+    sub.add_parser("doctor")
+    record = sub.add_parser("record", help="Engine JSON and JSON control rows to native HDF5")
+    record.add_argument("scene",type=Path)
+    record.add_argument("actions",type=Path)
+    record.add_argument("out",type=Path)
+    record.add_argument("--stride",type=int,default=1)
     c = sub.add_parser("compile")
     c.add_argument("scene", type=Path)
     c.add_argument("folder", type=Path)
@@ -36,6 +44,18 @@ def main():
     train.add_argument("--independent", action="store_true", help="Rust articulated tracking from JSON, no contacts")
     train.add_argument("--contacts", action="store_true", help="Rust box/sphere contact tracking with Engine JSON")
     a = parser.parse_args()
+    if a.op == "native-demo":
+        from .native_demo import demo as generate_demo
+        return generate_demo(a.out)
+    if a.op == "doctor":
+        from . import _native
+        print(json.dumps(dict(rust=True, reference_compiled=_native.HAS_MUJOCO,
+                              module=_native.__file__)))
+        return
+    if a.op == "record":
+        from .record import record as capture
+        print(capture(a.scene, json.loads(a.actions.read_bytes()), a.out, stride=a.stride))
+        return
     if a.op == "train":
         from .learn import run
 

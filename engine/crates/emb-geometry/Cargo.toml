@@ -5,5 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-emb-physics = { path = "../emb-physics" }
 earcutr="0.4"
+
+[dev-dependencies]
+emb-physics = { path = "../emb-physics" }

@@ -32,6 +32,11 @@ def run(
     independent=False,
     contacts=False,
 ):
+    from ._native import HAS_MUJOCO
+    if not HAS_MUJOCO and not warp_worlds and not independent and not contacts:
+        if train and any(Path(p).suffix.lower() != ".json" for p in train):
+            raise ValueError("native training expects Engine JSON, use the reference build for MJCF")
+        contacts = True
     if contacts:
         independent = "contacts"
     if independent and warp_worlds:

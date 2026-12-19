@@ -1,7 +1,9 @@
 //! Fixed-base articulated dynamics. SI, local joint axes, symmetric COM inertia.
 //! One hinge or slider per link. Use contact::World for coupled rigid bodies.
+pub mod camera;
 mod collision;
 pub mod contact;
+pub mod session;
 type V = [f64; 3];
 type R = [V; 3];
 const ID: R = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
@@ -133,6 +135,53 @@ impl Model {
     ) -> Result<(), &'static str> {
         self.integrate(state, ctrl, steps, |_, _, _| Ok(()))
     }
+    fn root(&self) -> Frame {
+        Frame {
+            p: [0.; 3],
+            r: ID,
+            axis: [0.; 3],
+            w: [0.; 3],
+            alpha: [0.; 3],
+            a: mul(self.gravity, -1.),
+        }
+    }
+    fn frames(&self, next: &State, f: &mut [Frame]) {
+        let root = self.root();
+        for (i, l) in self.links.iter().enumerate() {
+            let q = next.q[i];
+            let v = next.v[i];
+            let parent = l.parent.map_or(root, |p| f[p]);
+            let [w, x, y, z] = l.rest;
+            let u = [x, y, z];
+            let rest = ID.map(|e| {
+                rotate(
+                    parent.r,
+                    add(e, mul(cross(u, add(cross(u, e), mul(e, w))), 2.)),
+                )
+            });
+            let axis = rotate(rest, l.axis);
+            let mut d = rotate(parent.r, l.offset);
+            if l.slide {
+                d = add(d, mul(axis, q))
+            }
+            let mut t = Frame {
+                axis,
+                r: rest,
+                p: add(parent.p, d),
+                a: parent.at(d),
+                ..parent
+            };
+            let conv = cross(parent.w, mul(axis, v));
+            if l.slide {
+                t.a = add(t.a, mul(conv, 2.))
+            } else {
+                t.r = rest.map(|e| spin(axis, q, e));
+                t.w = add(t.w, mul(axis, v));
+                t.alpha = add(t.alpha, conv);
+            }
+            f[i] = t;
+        }
+    }
     fn integrate(
         &self,
         state: &mut State,
@@ -156,53 +205,17 @@ impl Model {
             return Err("invalid control or state");
         }
         let mut next = state.clone();
-        let root = Frame {
-            p: [0.; 3],
-            r: ID,
-            axis: [0.; 3],
-            w: [0.; 3],
-            alpha: [0.; 3],
-            a: mul(self.gravity, -1.),
-        };
-        let mut f = vec![root; n];
+        let mut f = vec![self.root(); n];
         let mut m = vec![0.; n * n];
         let mut b = vec![0.; n];
         let h = self.dt;
         for _ in 0..steps {
             m.fill(0.);
+            self.frames(&next, &mut f);
             for (i, l) in self.links.iter().enumerate() {
                 let q = next.q[i];
                 let v = next.v[i];
-                let parent = l.parent.map_or(root, |p| f[p]);
-                let [w, x, y, z] = l.rest;
-                let u = [x, y, z];
-                let rest = ID.map(|e| {
-                    rotate(
-                        parent.r,
-                        add(e, mul(cross(u, add(cross(u, e), mul(e, w))), 2.)),
-                    )
-                });
-                let axis = rotate(rest, l.axis);
-                let mut d = rotate(parent.r, l.offset);
-                if l.slide {
-                    d = add(d, mul(axis, q))
-                }
-                let mut t = Frame {
-                    axis,
-                    r: rest,
-                    p: add(parent.p, d),
-                    a: parent.at(d),
-                    ..parent
-                };
-                let conv = cross(parent.w, mul(axis, v));
-                if l.slide {
-                    t.a = add(t.a, mul(conv, 2.))
-                } else {
-                    t.r = rest.map(|e| spin(axis, q, e));
-                    t.w = add(t.w, mul(axis, v));
-                    t.alpha = add(t.alpha, conv);
-                }
-                f[i] = t;
+                let t = f[i];
                 let c = rotate(t.r, l.com);
                 let center = add(t.p, c);
                 let inertia = |x: V| rotate(t.r, rotate(l.inertia, t.r.map(|e| dot(e, x))));

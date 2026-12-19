@@ -1,0 +1,72 @@
+"""Stream aligned physics and camera frames to a portable HDF5 trajectory."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import tempfile
+
+import h5py
+import numpy as np
+
+from . import World
+
+
+def record(scene, actions, out, *, stride=1, width=160, height=120):
+    """Record the post-action observation after each control interval."""
+    if not isinstance(stride, int) or not 1 <= stride <= 10000:
+        raise ValueError("stride must be in 1..10000")
+    raw = Path(scene).read_bytes() if not isinstance(scene, dict) else json.dumps(
+        scene, sort_keys=True, allow_nan=False
+    ).encode()
+    out = Path(out)
+    if out.exists():
+        raise FileExistsError(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    world = World.load(json.loads(raw))
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=out.parent, delete=False) as f:
+            tmp = Path(f.name)
+        with h5py.File(tmp, "w") as h:
+            h.attrs.update(schema="embuddies.native.v1",dt=world.timestep,stride=stride,
+                           scene_sha256=hashlib.sha256(raw).hexdigest(),
+                           labels=json.dumps(world.labels),joints=json.dumps(world.joints),
+                           free_bodies=json.dumps(world.free_bodies),alignment="post_action")
+            h.create_dataset("scene_json", data=np.frombuffer(raw,"u1"))
+            total = 0
+            for i, u in enumerate(actions):
+                for _ in range(stride):
+                    obs = world.step(u)
+                frame = world.render(width,height)
+                if frame["tick"] != obs.tick:
+                    raise RuntimeError("sensor tick mismatch")
+                if i == 0:
+                    for key in ("intrinsics","origin","axes"):
+                        h.attrs[key] = frame[key]
+                force = np.zeros((len(world.labels),3))
+                for c in world.contacts():
+                    force[world.labels.index(c["a"])] -= c["force"]
+                    force[world.labels.index(c["b"])] += c["force"]
+                row = dict(action=np.asarray(u,dtype=float),qpos=np.asarray(obs.qpos),
+                           qvel=np.asarray(obs.qvel),time=np.asarray(obs.time),
+                           contact_force=force, tick=np.asarray(obs.tick))
+                row.update({k:frame[k] for k in ("rgb","depth","part_id","normal")})
+                for key, a in row.items():
+                    if not i:
+                        h.create_dataset(key, shape=(0,*a.shape),
+                                         maxshape=(None,*(n or None for n in a.shape)),
+                                         dtype=a.dtype, compression="lzf" if a.ndim>=2 else None)
+                    h[key].resize(i+1,axis=0)
+                    if a.size:
+                        h[key][i] = a
+                total += 1
+            if not total:
+                raise ValueError("no frames")
+            h.attrs["frames"] = total
+        # Same-directory hard link publishes a complete file without overwriting a run.
+        os.link(tmp,out)
+        return total
+    finally:
+        world.close()
+        if tmp:
+            tmp.unlink(missing_ok=True)

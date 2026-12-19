@@ -4,7 +4,6 @@ import numpy as np
 from pathlib import Path
 from . import load_model
 from . import native_library
-from ._native import Batch
 from .scene import compile_scene
 
 
@@ -101,6 +100,7 @@ class Reach:
         self.scale = (r.high - r.low) / 2
         self.n = len(paths)
         self.decimation = decimation
+        from ._native import Batch
         self.batch = Batch(
             native_library(),
             [str(p) for p in paths],

@@ -8,7 +8,7 @@ Python 3.12、Rust 1.88、C 编译器、EGL、匹配驱动的 CUDA Torch。先�
 
 ```bash
 python -m pip install "mujoco==3.3.1" "maturin>=1.8,<2"
-python -m pip install --no-build-isolation ".[learning]"
+python -m pip install --no-build-isolation --config-settings="build-args=--features reference" ".[learning]"
 export MUJOCO_GL=egl
 emb-engine train runs/arm --dof 3 --updates 240 --seed 7
 emb-engine train runs/bc --mode bc --updates 20

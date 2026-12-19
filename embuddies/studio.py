@@ -8,6 +8,9 @@ import numpy as np
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import Response, FileResponse, JSONResponse
+from . import _native
+if not _native.HAS_MUJOCO:
+    raise RuntimeError("Full Studio requires a wheel built with --features reference. See STUDIO.md.")
 from .desk import Desk, geometry, encoded, change
 from .design import DEFAULT, Plan, OperationPlan, design, request_plan, rgba
 

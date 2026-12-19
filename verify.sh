@@ -5,7 +5,7 @@ export PYTHONPATH="$PWD:${PYTHONPATH:-}" MUJOCO_GL="${MUJOCO_GL:-egl}"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-/tmp/embuddies/cargo-target}"
 cargo check --locked --workspace
 cargo test --locked --workspace
-cargo build --locked --release -p emb-python
+cargo build --locked --release -p emb-python --features reference
 install -m755 "$CARGO_TARGET_DIR/release/lib_native.so" embuddies/_native.abi3.so
 python -m unittest discover -s tests -v
 if [[ -n "${BLENDER:-}" ]]; then

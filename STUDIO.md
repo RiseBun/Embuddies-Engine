@@ -7,7 +7,7 @@ Studio 在同一台 Linux 服务器上提供场景设计、机构编辑、物理
 先按 README 构建本地扩展。也可以在已安装 MuJoCo 3.3.1 和 maturin 的 Python 3.12 环境中执行下列安装步骤，然后切到源码树以外的路径使用安装包。
 
 ```bash
-python -m pip install --no-build-isolation '.[studio,learning]'
+python -m pip install --no-build-isolation --config-settings="build-args=--features reference" '.[studio,learning]'
 export MUJOCO_GL=egl OMP_NUM_THREADS=1
 emb-studio --root "$HOME/engine-projects/demo" --port 8096 \
     --endpoint http://127.0.0.1:8000/v1 --model Qwen/Qwen3.8-27B-FP8

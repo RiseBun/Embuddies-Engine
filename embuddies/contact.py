@@ -64,7 +64,10 @@ def compile_contact(scene):
             colliders.append((link,shape=="sphere",half.tolist(),mass,
                               part.get("friction",0.7),offset.tolist(),rot,
                               body.get("velocity",[0]*3),body.get("omega",[0]*3)))
-            labels.append((key,part["id"]))
+            label = (key, part["id"])
+            if label in labels:
+                raise ValueError("duplicate collider name")
+            labels.append(label)
     dt = scene.get("dt",0.002)
     links = mechanism(dict(bodies=robot))[1][1] if robot else []
     return names, labels, (dt,links,colliders)

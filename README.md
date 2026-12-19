@@ -1,5 +1,7 @@
 # Embuddies Engine
 
+[Standalone Rust build, world API and RGB-D recording](docs/native.md)
+
 [打开 Engine Studio 使用指南](STUDIO.md) · 自然语言创建、导入、编辑、RUA 回放、PPO 与行为克隆。
 
 新功能见 [机器人训练与实拍数据工作流](ROBOTICS.md) 和 [L40S 验证报告](VALIDATION.md)。
@@ -19,7 +21,7 @@ python -m embuddies generate runs/base/scene.json runs/family --seed 9 --count 8
 python -m embuddies collect runs/family/world_0000 runs/train.h5 --episodes 3
 ```
 
-`verify.sh` 运行工作区检查、单测、编译 PyO3 模块并放到源码包。安装构建也可先装上述依赖和 maturin，再执行 `pip install --no-build-isolation .`。仓库包含从 Embuddies 主项目 8317eea 提取的 Rust 工作区及独立迁入的表面内核。旧 Sculta 示例无需参与主流程。
+`verify.sh` 运行工作区检查、单测、编译 PyO3 模块并放到源码包。安装构建也可先装上述依赖和 maturin，再执行 `pip install --no-build-isolation --config-settings="build-args=--features reference" .`。仓库包含从 Embuddies 主项目 8317eea 提取的 Rust 工作区及独立迁入的表面内核。旧 Sculta 示例无需参与主流程。
 
 ## 编译和编辑
 

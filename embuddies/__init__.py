@@ -1,4 +1,4 @@
-"""Single writer MuJoCo worlds with independent candidate futures."""
+"""Single writer Rust and reference worlds with independent candidate futures."""
 
 import os
 import random
@@ -80,19 +80,88 @@ def native_library():
 
 class World:
     @classmethod
-    def load(cls, path, backend="mujoco", timestep=0.002, seed=1000):
-        if backend != "mujoco":
-            raise ValueError("RoboCasa owns its Python simulator")
-        from ._native import Native
+    def load(cls, path, backend=None, timestep=None, seed=1000):
+        """Load Engine JSON with Rust or MJCF with the optional reference backend."""
+        from . import _native
+        import json
 
-        lib = native_library()
         self = cls()
-        self._native = Native(lib, str(Path(path).resolve(strict=True)), timestep)
+        is_scene = isinstance(path, dict) or Path(path).suffix.lower() == ".json"
+        self.backend = backend or ("rust" if is_scene else "mujoco")
+        self.joints = self.labels = self.free_bodies = ()
+        self.task = {}
+        if self.backend == "rust":
+            if not is_scene:
+                raise ValueError("Rust expects Engine scene JSON")
+            from .contact import compile_contact
+
+            scene = deepcopy(path) if isinstance(path, dict) else json.loads(Path(path).read_bytes())
+            if timestep is not None:
+                scene["dt"] = timestep
+            joints, labels, spec = compile_contact(scene)
+            self.joints, self.labels = tuple(joints), tuple(labels)
+            self.free_bodies = tuple(label[0] for label, collider in zip(labels, spec[2]) if collider[3] > 0)
+            self.task = deepcopy(scene.get("task", {}))
+            self._origin = scene.get("camera", [0,-1,0.9])
+            self._axes = scene.get("axes", [1,0,0,0,0.6,0.8])
+            self._colors = [part.get("rgba", [0.35,0.55,0.8])[:3]
+                            for body in scene["bodies"] for part in body["parts"]]
+            self.timestep = spec[0]
+            self._native = _native.Dynamics(*spec)
+        elif self.backend == "mujoco":
+            if is_scene:
+                raise ValueError("MuJoCo expects compiled MJCF")
+            if not _native.HAS_MUJOCO:
+                raise RuntimeError("MJCF needs the reference build. Use Engine JSON or rebuild with --features reference.")
+            self.timestep = 0.002 if timestep is None else timestep
+            self._native = _native.Native(native_library(), str(Path(path).resolve(strict=True)), self.timestep)
+        else:
+            raise ValueError("unknown world backend")
         self.lock = RLock()
-        self.controller, self.task, self.rng = {}, {}, random.Random(seed)
+        self.controller, self.rng = {}, random.Random(seed)
         self.events = deque(maxlen=4096)
         self._epoch = 0
         return self
+
+    def render(self, width=320, height=240, *, intrinsics=None, origin=None, axes=None):
+        """Render metric depth, part IDs, world normals and shaded RGB at one tick."""
+        import numpy as np
+
+        if self.backend != "rust":
+            raise ValueError("use the reference renderer for MJCF")
+        if origin is None:
+            origin = self._origin
+        if axes is None:
+            right, up = np.asarray(self._axes, dtype=float).reshape(2, 3)
+            right = right / np.linalg.norm(right)
+            down = -up + (up @ right)*right
+            down /= np.linalg.norm(down)
+            axes = [right.tolist(), down.tolist(), np.cross(right, down).tolist()]
+        if intrinsics is None:
+            f = height / (2*np.tan(np.pi/8))
+            intrinsics = (f, f, (width-1)/2, (height-1)/2)
+        with self.lock:
+            rgb, depth, ids, normals = self._native.render(
+                [width,height], intrinsics, origin, axes, self._colors
+            )
+            tick = self._native.observe()[0]
+        return dict(
+            tick=tick,
+            rgb=np.frombuffer(rgb, "u1").reshape(height,width,3),
+            depth=np.frombuffer(depth, "<f4").reshape(height,width),
+            part_id=np.frombuffer(ids, "<u2").reshape(height,width),
+            normal=np.frombuffer(normals, "<f4").reshape(height,width,3),
+            intrinsics=np.array(intrinsics), origin=np.array(origin), axes=np.array(axes)
+        )
+
+    def contacts(self):
+        """Last Rust substep. Force is the mean force on B over this substep."""
+        if self.backend != "rust":
+            raise ValueError("use the reference sampler for MJCF")
+        with self.lock:
+            return [dict(a=self.labels[a], b=self.labels[b], point=p, normal=n,
+                         depth=d, impulse=j, force=[x/self.timestep for x in j])
+                    for a,b,p,n,d,j in self._native.contacts()]
 
     def _record(self, event, result):
         tick, epoch, t, q, v = result

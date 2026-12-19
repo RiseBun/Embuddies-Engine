@@ -2,8 +2,7 @@
 
 `emb-dynamics` is a Rust-only library, with no build script, FFI or third-party
 dependencies. Run `cargo test --locked -p emb-dynamics` without any simulator
-installation. The full Python wheel still builds the optional-at-runtime
-MuJoCo backend and needs 3.3.1 headers. Studio rendering and Panda tasks
+installation. The default Python build omits MuJoCo. The reference build uses 3.3.1 headers. See [native.md](native.md). Studio rendering and Panda tasks
 continue to require MuJoCo. Blender is a separate authoring bridge.
 
 ## Position tracking
