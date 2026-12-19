@@ -35,11 +35,10 @@ that GPU context. Restart the process if the driver reports a context fault.
 
 The wheel embeds PTX for sm_75 and newer NVIDIA hardware. At runtime the
 driver JIT compiles the module. The binding retains the GPU primary context
-and pushes/pops it around each driver operation. All device pointers remain
-private to Rust. Model, current, candidate and command storage persist across
+and pushes/pops it around each driver operation. Physics state pointers remain private to Rust. Model, current, candidate and command storage persist across
 steps. Only finite candidates are committed after synchronous readback.
-Inputs and outputs cross the host boundary each control interval. This is
-not zero-copy PyTorch integration. There is no silent CPU fallback.
+The ordinary batch APIs copy actions and results through the host.
+The resident tracking API below uses a different transport.
 
 ## Training and checks
 
@@ -153,3 +152,60 @@ and two negative controls against Rust CPU. Timing includes scene setup,
 depth acquisition, controllers and host transfers. The GPU solver prioritizes
 parity; complex contacts can be substantially slower than CPU. HDF5 export
 still requires strict CPU replay and may reject divergent CUDA trajectories.
+
+## GPU-resident policy exchange
+
+When both policy and physics run on CUDA, the PPO and BC trainer uses
+TensorReach. Add --host-exchange for the prior NumPy path. A CPU policy
+still uses host exchange. See report.json for exchange, training_buffers
+and the physical GPU name. Studio displays the selected exchange mode.
+EMB_CUDA_PYTHON may name an absolute path to a separate interpreter with
+CUDA Torch and NumPy compatible with the native wheel. Only Studio CUDA
+training subprocesses use this override. The interpreter must be trusted.
+
+```python
+from embuddies.tensor_reach import TensorReach
+import torch
+
+env = TensorReach([scene_path] * 256, contacts=True)
+try:
+    goal = torch.zeros(256, len(env.q), device=env.device)
+    obs = env.reset(goal)
+    obs, reward, success = env.step(torch.zeros_like(goal))
+    obs = env.reset(-goal, mask=success)
+    print(env.stats())
+finally:
+    env.close()
+```
+
+Use normalized floating actions and targets in [-1, 1]. One action is a PD
+target held for 10 physical steps by default. Observation order is normalized
+position, scaled velocity, normalized goal. The reward is the negative mean
+of squared position error plus 0.02 times squared scaled velocity. Success
+requires every absolute normalized joint error to be less than 0.1.
+The trainer uses fixed horizons. Masked reset is for explicit control of
+individual episodes. Shared-contact scenes require identical topology and
+parameters. Without contacts, compatible arms can have different dynamics.
+
+Two Rust-owned FP32 exchange arrays are exposed via the CUDA Array Interface.
+Torch must alias them on import. Private FP64 state, model, geometry, contact
+scratch, candidate and committed goals are separate. Rust receives no
+application-supplied device pointer. The adapter stages actions in device
+memory and clones results on the device to preserve prior observations.
+It synchronizes the current Torch producer stream before launching the
+driver kernels. Each reset or action returns one four-byte status word
+to the host before swapping the private state banks. A rejected batch
+cannot partially advance. This path is synchronous and includes device-side
+copies. Reset targets supplied from NumPy, metrics, checkpoints and the
+optimizer are outside this per-step transfer count. The CUDA camera and
+image export still have their own host staging path.
+
+Run `python scripts/verify_resident.py audit.json` with CUDA Torch. The paired
+environments receive the same CUDA actions. Rates count world control
+intervals per second with 10 substeps each. The audit alternates the order
+of the two methods, excludes reset and one warm-up, checks the final state
+and reward of each block and uses five timed blocks. It checks partial
+resets, changing streams, invalid input rollback and observation lifetimes.
+`python scripts/verify_resident_training.py learning.json` checks PPO and
+contact BC on synthetic tracking tasks, including checkpoint reload.
+Wall time includes startup. These are smoke tests, not transfer claims.

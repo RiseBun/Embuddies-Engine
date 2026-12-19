@@ -323,6 +323,15 @@ class Desk:
         elif backend in ("rust", "independent", "contacts","cuda","cuda_contacts"):
             if backend in ("cuda","cuda_contacts"):
                 args.append("--cuda-physics")
+                # Optional CUDA Torch interpreter. Never source paths from a scene.
+                if env.get("EMB_CUDA_PYTHON"):
+                    interpreter=Path(env["EMB_CUDA_PYTHON"])
+                    if not interpreter.is_absolute() or not interpreter.is_file():
+                        raise ValueError("invalid EMB_CUDA_PYTHON interpreter")
+                    args[0]=str(interpreter)
+                    args.extend(["--device","cuda"])
+                    env["PYTHONPATH"]=str(Path(__file__).resolve().parent.parent)
+                    env["PYTHONDONTWRITEBYTECODE"]="1"
             if backend in ("contacts","cuda_contacts"):
                 from .contact import compile_contact
                 native_scene = self.model.scene if self.native else self.scene

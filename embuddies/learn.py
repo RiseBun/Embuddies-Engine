@@ -32,8 +32,11 @@ def run(
     independent=False,
     contacts=False,
     cuda_physics=False,
+    host_exchange=False,
 ):
     from ._native import HAS_MUJOCO
+    if host_exchange and not cuda_physics:
+        raise ValueError("host exchange requires CUDA physics")
     if cuda_physics:
         if independent or warp_worlds:
             raise ValueError("select one physics backend")
@@ -74,11 +77,11 @@ def run(
                 worlds,
             )
     return _train(
-        out, dof, updates, seed, mode, device, train, test_xml, warp_worlds, worlds, independent
+        out, dof, updates, seed, mode, device, train, test_xml, warp_worlds, worlds, independent, host_exchange
     )
 
 
-def _train(out, dof, updates, seed, mode, device, train, test_xml, warp_worlds, worlds, independent=False):
+def _train(out, dof, updates, seed, mode, device, train, test_xml, warp_worlds, worlds, independent=False, host_exchange=False):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     torch.manual_seed(seed)
@@ -104,6 +107,7 @@ def _train(out, dof, updates, seed, mode, device, train, test_xml, warp_worlds, 
     eval_digest = hashlib.sha256(Path(evaluation).read_bytes()).hexdigest()
     if len(paths) > n:
         raise ValueError("more models than parallel worlds")
+    resident = independent in ("cuda","cuda_contacts") and device=="cuda" and not host_exchange
     if warp_worlds:
         from .warp_reach import WarpReach
 
@@ -126,6 +130,9 @@ def _train(out, dof, updates, seed, mode, device, train, test_xml, warp_worlds, 
             if independent in ("contacts","cuda_contacts"):
                 from .contact import ContactReach
                 backend = lambda paths: ContactReach(paths, cuda=independent=="cuda_contacts")
+        if resident:
+            from .tensor_reach import TensorReach
+            backend = lambda paths: TensorReach(paths,contacts=independent=="cuda_contacts")
         env = backend([paths[i % len(paths)] for i in range(n)])
         test = (
             env
@@ -136,7 +143,7 @@ def _train(out, dof, updates, seed, mode, device, train, test_xml, warp_worlds, 
     dof = len(env.q)
 
     def control(a):
-        return a if warp_worlds else a.cpu().numpy()
+        return a if warp_worlds or resident else a.cpu().numpy()
 
     if env.robot.names != test.robot.names or env.robot.joints != test.robot.joints:
         raise ValueError("incompatible evaluation robot")
@@ -156,7 +163,7 @@ def _train(out, dof, updates, seed, mode, device, train, test_xml, warp_worlds, 
         for _ in range(T):
             x, _, done = test.step(control(pi(tensor(x)).tanh()))
             ok.append(done)
-        if warp_worlds:
+        if warp_worlds or resident:
             ok = torch.stack(ok).cpu().numpy()
             x = x.cpu().numpy()
         return dict(
@@ -241,6 +248,8 @@ def _train(out, dof, updates, seed, mode, device, train, test_xml, warp_worlds, 
             updates=updates,
             steps=n * T * updates,
             eval_worlds=n,
+            exchange="resident" if resident else ("host" if independent in ("cuda","cuda_contacts") else None),
+            training_buffers=env.stats() if resident else None,
             physics_device=getattr(env,"physics_device",None),
             physics="emb-cuda" if independent in ("cuda","cuda_contacts") else "emb-dynamics" if independent else "warp" if warp_worlds else "rust",
         )

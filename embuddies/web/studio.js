@@ -237,7 +237,7 @@ function job(j){
  const bar=el('progress');bar.max=j.total||1;if(j.done)bar.value=j.done;
  area.append(el('p',tag+(j.done?'更新 '+j.done+' / '+j.total+' · 平均奖励 '+num(j.reward):'正在启动训练…')),bar)
  }else if(j.report){
- const r=j.report;if(r.physics==='emb-cuda')area.append(el('p','Rust CUDA · '+r.physics_device+(r.contacts?' · 接触':' · 无接触')));area.append(el('p',tag+r.algorithm.toUpperCase()+' · '+r.after.held5+'/'+r.eval_worlds+' 达标 · MAE '+num(r.after.mae)));
+ const r=j.report;if(r.physics==='emb-cuda')area.append(el('p','Rust CUDA · '+r.physics_device+(r.contacts?' · 接触':' · 无接触')+(r.exchange==='resident'?' · 显存交互':r.exchange==='host'?' · 主机交互':'')));area.append(el('p',tag+r.algorithm.toUpperCase()+' · '+r.after.held5+'/'+r.eval_worlds+' 达标 · MAE '+num(r.after.mae)));
  if(j.version===S.key)S.paired=!!r.paired;
  if(r.paired){
  const p=r.paired;

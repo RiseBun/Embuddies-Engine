@@ -118,6 +118,14 @@ impl Articulations {
         })
     }
     #[pyo3(signature=(ordinal=0,indices=None))]
+    fn resident(
+        &self,
+        ordinal: i32,
+        indices: Option<Vec<usize>>,
+    ) -> PyResult<crate::cuda::resident::ResidentReach> {
+        crate::cuda::resident::ResidentReach::joints(self.cuda(ordinal, indices)?)
+    }
+    #[pyo3(signature=(ordinal=0,indices=None))]
     fn cuda(&self, ordinal: i32, indices: Option<Vec<usize>>) -> PyResult<crate::cuda::CudaBatch> {
         let models = match indices {
             Some(ids) => ids
@@ -328,6 +336,13 @@ impl ContactBatch {
         })
     }
     #[pyo3(signature=(count,ordinal=0))]
+    fn resident(
+        &self,
+        count: usize,
+        ordinal: i32,
+    ) -> PyResult<crate::cuda::resident::ResidentReach> {
+        crate::cuda::resident::ResidentReach::contacts(self.cuda(count, ordinal)?)
+    }
     fn cuda(&self, count: usize, ordinal: i32) -> PyResult<crate::cuda::CudaContacts> {
         if self.worlds.len() != 1 {
             return Err(PyValueError::new_err(

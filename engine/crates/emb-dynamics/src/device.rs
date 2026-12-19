@@ -114,6 +114,7 @@ mod fixed;
 use fixed::*;
 #[path="camera/kernel.rs"]
 mod imaging;
+mod reach_device;
 mod collision;
 mod contact;
 mod convex;

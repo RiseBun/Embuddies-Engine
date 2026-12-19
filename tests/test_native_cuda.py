@@ -24,6 +24,9 @@ class BatchDrives(unittest.TestCase):
         for indices in ([],[3],[0,1]):
             with self.assertRaises(ValueError):
                 m.cuda(indices=indices)
+        for ids in ([],[3],[0,1]):
+            with self.assertRaises(ValueError):
+                m.resident(indices=ids)
         if not _native.HAS_CUDA_KERNEL:
             with self.assertRaisesRegex(RuntimeError,"kernel absent"):
                 m.cuda(indices=[0])

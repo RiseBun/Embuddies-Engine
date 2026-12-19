@@ -15,6 +15,8 @@ use std::{
 
 const PTX: &str = include_str!(concat!(env!("OUT_DIR"), "/device.ptx"));
 pub const COMPILED: bool = !PTX.is_empty();
+#[path = "resident.rs"]
+pub mod resident;
 type Handle = *mut c_void;
 type Pointer = u64;
 type ResultD<T> = Result<T, String>;
@@ -42,7 +44,7 @@ driver! {
  cuCtxPushCurrent_v2(Handle),cuCtxPopCurrent_v2(*mut Handle),
  cuModuleLoadData(*mut Handle,*const c_void),cuModuleUnload(Handle),
  cuModuleGetFunction(*mut Handle,Handle,*const i8),
- cuMemAlloc_v2(*mut Pointer,usize),cuMemFree_v2(Pointer),
+ cuMemsetD32_v2(Pointer,u32,usize),cuMemAlloc_v2(*mut Pointer,usize),cuMemFree_v2(Pointer),
  cuMemcpyHtoD_v2(Pointer,*const c_void,usize),cuMemcpyDtoH_v2(*mut c_void,Pointer,usize),
  cuLaunchKernel(Handle,u32,u32,u32,u32,u32,u32,u32,Handle,*mut Handle,*mut Handle),
  cuGetErrorName(i32,*mut *const i8)
@@ -79,7 +81,7 @@ struct Device {
     module: Handle,
     function: Handle,
     name: String,
-    buffers: [Pointer; 6],
+    buffers: [Pointer; 12],
     stride: u32,
 }
 // SAFETY: exclusively owned driver handles may transfer between threads.
@@ -122,7 +124,7 @@ impl Device {
                 module: null_mut(),
                 function: null_mut(),
                 name,
-                buffers: [0; 6],
+                buffers: [0; 12],
                 stride,
             };
             let _guard = gpu.enter()?;
@@ -190,6 +192,50 @@ impl Device {
             Ok(gpu)
         }
     }
+    // Caller holds this device's context. Writes candidate only.
+    unsafe fn launch_candidate(&self, count: u32, n: u32, steps: u32, dt: f64) -> ResultD<()> {
+        let api = &self.api;
+        let mut args = [null_mut(); 11];
+        args[10] = std::ptr::addr_of!(self.buffers[5]).cast_mut().cast();
+        args[9] = std::ptr::addr_of!(self.buffers[4]).cast_mut().cast();
+        args[8] = std::ptr::addr_of!(self.stride).cast_mut().cast();
+        for i in 0..4 {
+            args[i] = std::ptr::addr_of!(self.buffers[i]).cast_mut().cast();
+        }
+        args[4] = std::ptr::addr_of!(count).cast_mut().cast();
+        args[5] = std::ptr::addr_of!(n).cast_mut().cast();
+        // Limit each contact dispatch on Windows display GPUs. The initial
+        // buffer remains immutable until all substeps have been validated.
+        let mut remaining = steps;
+        while remaining > 0 {
+            let chunk = if self.stride == 0 {
+                remaining
+            } else {
+                remaining.min(16)
+            };
+            args[6] = std::ptr::addr_of!(chunk).cast_mut().cast();
+            args[7] = std::ptr::addr_of!(dt).cast_mut().cast();
+            api.check(
+                (api.cuLaunchKernel)(
+                    self.function,
+                    count.div_ceil(64),
+                    1,
+                    1,
+                    64,
+                    1,
+                    1,
+                    0,
+                    null_mut(),
+                    args.as_mut_ptr(),
+                    null_mut(),
+                ),
+                "launch",
+            )?;
+            remaining -= chunk;
+            args[1] = args[2];
+        }
+        Ok(())
+    }
     fn reset(&self, state: &[f64]) -> ResultD<()> {
         let _guard = self.enter()?;
         unsafe {
@@ -227,45 +273,7 @@ impl Device {
                 (api.cuMemcpyHtoD_v2)(self.buffers[3], commands.as_ptr().cast(), bytes),
                 "upload actions",
             )?;
-            let mut args = [null_mut(); 11];
-            args[10] = std::ptr::addr_of!(self.buffers[5]).cast_mut().cast();
-            args[9] = std::ptr::addr_of!(self.buffers[4]).cast_mut().cast();
-            args[8] = std::ptr::addr_of!(self.stride).cast_mut().cast();
-            for i in 0..4 {
-                args[i] = std::ptr::addr_of!(self.buffers[i]).cast_mut().cast();
-            }
-            args[4] = std::ptr::addr_of!(count).cast_mut().cast();
-            args[5] = std::ptr::addr_of!(n).cast_mut().cast();
-            // Limit each contact dispatch on Windows display GPUs. The initial
-            // buffer remains immutable until all substeps have been validated.
-            let mut remaining = steps;
-            while remaining > 0 {
-                let chunk = if self.stride == 0 {
-                    remaining
-                } else {
-                    remaining.min(16)
-                };
-                args[6] = std::ptr::addr_of!(chunk).cast_mut().cast();
-                args[7] = std::ptr::addr_of!(dt).cast_mut().cast();
-                api.check(
-                    (api.cuLaunchKernel)(
-                        self.function,
-                        count.div_ceil(64),
-                        1,
-                        1,
-                        64,
-                        1,
-                        1,
-                        0,
-                        null_mut(),
-                        args.as_mut_ptr(),
-                        null_mut(),
-                    ),
-                    "launch",
-                )?;
-                remaining -= chunk;
-                args[1] = args[2];
-            }
+            self.launch_candidate(count, n, steps, dt)?;
             api.check(
                 (api.cuMemcpyDtoH_v2)(next.as_mut_ptr().cast(), self.buffers[2], next.len() * 8),
                 "read GPU candidate",
