@@ -93,13 +93,7 @@ impl Device {
         }
         Ok(Guard(self.api.clone()))
     }
-    fn new(
-        ordinal: i32,
-        models: &[DeviceLink],
-        width: usize,
-        stride: u32,
-        geometry: &[u64],
-    ) -> ResultD<Self> {
+    fn context(ordinal: i32, stride: u32, kernel: &std::ffi::CStr) -> ResultD<Self> {
         if !COMPILED {
             return Err("CUDA kernel absent: build with EMB_CUDA_BUILD=1".into());
         }
@@ -138,18 +132,31 @@ impl Device {
                 "load Rust PTX",
             )?;
             api.check(
-                (api.cuModuleGetFunction)(
-                    &mut gpu.function,
-                    gpu.module,
-                    if stride == 0 {
-                        c"advance"
-                    } else {
-                        c"advance_contact"
-                    }
-                    .as_ptr(),
-                ),
+                (api.cuModuleGetFunction)(&mut gpu.function, gpu.module, kernel.as_ptr()),
                 "resolve kernel",
             )?;
+            Ok(gpu)
+        }
+    }
+    fn new(
+        ordinal: i32,
+        models: &[DeviceLink],
+        width: usize,
+        stride: u32,
+        geometry: &[u64],
+    ) -> ResultD<Self> {
+        let mut gpu = Self::context(
+            ordinal,
+            stride,
+            if stride == 0 {
+                c"advance"
+            } else {
+                c"advance_contact"
+            },
+        )?;
+        let _guard = gpu.enter()?;
+        let api = gpu.api.clone();
+        unsafe {
             let bytes = std::mem::size_of_val(models);
             let workspace = if stride == 0 {
                 0
@@ -487,6 +494,26 @@ impl CudaContacts {
 }
 #[pymethods]
 impl CudaContacts {
+    fn camera_rows(&self, indices: Vec<usize>) -> PyResult<crate::articulations::CameraRows> {
+        crate::articulations::check_selection(&indices, self.state.len() / self.stride)?;
+        let mut rows = Vec::with_capacity(indices.len());
+        for i in indices {
+            let x = &self.state[i * self.stride..(i + 1) * self.stride];
+            let mut row = x[..self.n].to_vec();
+            let n = x[2 * self.n + 2] as usize;
+            let start = 2 * self.n + 4;
+            for body in x[start..start + n * BODY_WORDS].chunks_exact(BODY_WORDS) {
+                if body[16] > 0. {
+                    row.extend_from_slice(&body[..7])
+                }
+            }
+            rows.push(row);
+        }
+        Ok(crate::articulations::CameraRows {
+            rows,
+            tick: self.tick,
+        })
+    }
     #[getter]
     fn device(&self) -> String {
         self.gpu.lock().unwrap().name.clone()
@@ -673,4 +700,156 @@ pub(crate) fn pick(
         .into_iter()
         .map(|r| r.map(PickLoop::finish))
         .collect())
+}
+
+use emb_dynamics::camera::{gpu, visual::Rig, Image};
+struct Renderer {
+    device: Device,
+    capacity: [usize; 3],
+    rig: Option<Arc<Rig>>,
+    geometry_words: usize,
+    uploads: u64,
+}
+impl Renderer {
+    fn reserve(&mut self, i: usize, bytes: usize) -> ResultD<()> {
+        let d = &mut self.device;
+        if self.capacity[i] < bytes.max(8) {
+            unsafe {
+                let mut next = 0;
+                d.api.check(
+                    (d.api.cuMemAlloc_v2)(&mut next, bytes.max(8)),
+                    "allocate camera buffer",
+                )?;
+                if d.buffers[i] != 0 {
+                    if let Err(e) = d
+                        .api
+                        .check((d.api.cuMemFree_v2)(d.buffers[i]), "release camera buffer")
+                    {
+                        (d.api.cuMemFree_v2)(next);
+                        return Err(e);
+                    }
+                }
+                d.buffers[i] = next;
+                self.capacity[i] = bytes.max(8);
+            }
+        }
+        Ok(())
+    }
+    fn capture(&mut self, frame: &[f64], rig: Option<&Arc<Rig>>, batch: u32) -> ResultD<Image> {
+        let _guard = self.device.enter()?;
+        let count = frame[0] as usize * frame[1] as usize * batch as usize;
+        let api = self.device.api.clone();
+        self.reserve(0, frame.len() * 8)?;
+        self.reserve(2, count * 21)?;
+        unsafe {
+            if let Some(r) = rig {
+                if !self.rig.as_ref().is_some_and(|old| Arc::ptr_eq(old, r)) {
+                    let geo = gpu::geometry(r);
+                    self.rig = None;
+                    self.reserve(1, geo.len() * 8)?;
+                    api.check(
+                        (api.cuMemcpyHtoD_v2)(
+                            self.device.buffers[1],
+                            geo.as_ptr().cast(),
+                            geo.len() * 8,
+                        ),
+                        "upload visual BVHs",
+                    )?;
+                    self.geometry_words = geo.len();
+                    self.rig = Some(r.clone());
+                    self.uploads += 1;
+                }
+            } else {
+                self.reserve(1, 8)?;
+            }
+            let d = &self.device;
+            api.check(
+                (api.cuMemcpyHtoD_v2)(d.buffers[0], frame.as_ptr().cast(), frame.len() * 8),
+                "upload camera pose",
+            )?;
+            let flen = frame.len() as u64;
+            let glen = if rig.is_some() {
+                self.geometry_words as u64
+            } else {
+                0
+            };
+            let mut output = vec![0u8; 21 * count];
+            // Bound each dispatch even on a display GPU.
+            for start in (0..count as u32).step_by(65536) {
+                let mut args = [
+                    std::ptr::addr_of!(d.buffers[0]).cast_mut().cast(),
+                    std::ptr::addr_of!(flen).cast_mut().cast(),
+                    std::ptr::addr_of!(d.buffers[1]).cast_mut().cast(),
+                    std::ptr::addr_of!(glen).cast_mut().cast(),
+                    std::ptr::addr_of!(d.buffers[2]).cast_mut().cast(),
+                    std::ptr::addr_of!(start).cast_mut().cast(),
+                    std::ptr::addr_of!(batch).cast_mut().cast(),
+                ];
+                api.check(
+                    (api.cuLaunchKernel)(
+                        d.function,
+                        (count as u32 - start).min(65536).div_ceil(128),
+                        1,
+                        1,
+                        128,
+                        1,
+                        1,
+                        0,
+                        null_mut(),
+                        args.as_mut_ptr(),
+                        null_mut(),
+                    ),
+                    "camera kernel",
+                )?;
+            }
+            api.check(
+                (api.cuMemcpyDtoH_v2)(output.as_mut_ptr().cast(), d.buffers[2], output.len()),
+                "read camera planes",
+            )?;
+            Ok(Image {
+                depth: output[..count * 4].to_vec(),
+                normals: output[count * 4..count * 16].to_vec(),
+                ids: output[count * 16..count * 18].to_vec(),
+                rgb: output[count * 18..].to_vec(),
+            })
+        }
+    }
+}
+#[pyclass(frozen)]
+pub struct CudaCamera(std::sync::Mutex<Renderer>);
+impl CudaCamera {
+    pub(crate) fn capture(
+        &self,
+        frame: &[f64],
+        rig: Option<&Arc<Rig>>,
+        batch: u32,
+    ) -> ResultD<Image> {
+        self.0
+            .lock()
+            .map_err(|_| "camera lock poisoned")?
+            .capture(frame, rig, batch)
+    }
+}
+#[pymethods]
+impl CudaCamera {
+    #[new]
+    fn new(py: Python<'_>, ordinal: i32) -> PyResult<Self> {
+        let device = py
+            .allow_threads(|| Device::context(ordinal, 0, c"camera_pixel"))
+            .map_err(PyRuntimeError::new_err)?;
+        Ok(Self(std::sync::Mutex::new(Renderer {
+            device,
+            capacity: [0; 3],
+            rig: None,
+            geometry_words: 0,
+            uploads: 0,
+        })))
+    }
+    fn stats(&self) -> PyResult<(String, u64, usize)> {
+        let r = self
+            .0
+            .lock()
+            .map_err(|_| PyRuntimeError::new_err("camera lock poisoned"))?;
+        Ok((r.device.name.clone(), r.uploads, r.capacity.iter().sum()))
+    }
 }

@@ -3,7 +3,7 @@ use pyo3::{exceptions::PyValueError, prelude::*};
 type V = [f64; 3];
 use emb_dynamics::camera::visual::{Rig, Surface};
 #[pyclass(frozen)]
-pub struct VisualRig(Rig);
+pub struct VisualRig(std::sync::Arc<Rig>);
 type Source = (
     Option<usize>,
     pyo3::pybacked::PyBackedBytes,
@@ -38,7 +38,9 @@ impl VisualRig {
                     faces,
                 });
             }
-            Rig::new(hidden, parts).map(Self).map_err(String::from)
+            Rig::new(hidden, parts)
+                .map(|r| Self(r.into()))
+                .map_err(String::from)
         })
         .map_err(PyValueError::new_err)
     }
@@ -219,6 +221,25 @@ type Collider = (
 type Free = (usize, V, [f64; 4], V, V);
 type Reaction = (usize, usize, V, V, f64, V);
 pub(crate) type Observation = (View, Vec<Free>, Vec<Reaction>);
+/// Immutable observation from one batch transaction. Pose rows never pass through Python lists.
+#[pyclass(frozen)]
+pub struct CameraRows {
+    #[pyo3(get)]
+    pub tick: u64,
+    pub rows: Vec<Vec<f64>>,
+}
+#[pymethods]
+impl CameraRows {
+    fn __len__(&self) -> usize {
+        self.rows.len()
+    }
+}
+pub(crate) fn check_selection(ids: &[usize], n: usize) -> PyResult<()> {
+    if ids.is_empty() || ids.len() > 256 || ids.iter().any(|&i| i >= n) {
+        return Err(PyValueError::new_err("select 1..256 valid world indices"));
+    }
+    Ok(())
+}
 #[pyclass]
 #[derive(Clone)]
 pub struct ContactBatch {
@@ -227,6 +248,19 @@ pub struct ContactBatch {
 }
 #[pymethods]
 impl ContactBatch {
+    fn camera_rows(&self, indices: Vec<usize>) -> PyResult<CameraRows> {
+        check_selection(&indices, self.worlds.len())?;
+        let tick = self.worlds[indices[0]].state.tick;
+        let mut rows = Vec::with_capacity(indices.len());
+        for i in indices {
+            let w = &self.worlds[i];
+            if w.state.tick != tick {
+                return Err(PyValueError::new_err("unsynchronized batch"));
+            }
+            rows.push(coordinates(w).0);
+        }
+        Ok(CameraRows { tick, rows })
+    }
     #[new]
     fn new(
         dt: f64,
@@ -472,7 +506,7 @@ impl Dynamics {
         })
         .map_err(PyValueError::new_err)
     }
-    #[pyo3(signature=(size,intrinsics,origin,axes,colors,materials=None,workers=1,samples=1,rig=None))]
+    #[pyo3(signature=(size,intrinsics,origin,axes,colors,materials=None,workers=1,samples=1,rig=None,gpu=None,poses=None))]
     fn render<'py>(
         &self,
         py: Python<'py>,
@@ -485,8 +519,17 @@ impl Dynamics {
         workers: usize,
         samples: usize,
         rig: Option<&VisualRig>,
+        gpu: Option<&crate::cuda::CudaCamera>,
+        poses: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<Vec<Bound<'py, pyo3::types::PyBytes>>> {
         let world = self.get()?.world();
+        let poses: Option<Vec<Vec<f64>>> = match poses {
+            Some(p) if p.is_instance_of::<CameraRows>() => {
+                Some(p.extract::<PyRef<CameraRows>>()?.rows.clone())
+            }
+            Some(p) => Some(p.extract()?),
+            None => None,
+        };
         let camera = emb_dynamics::camera::Camera {
             width: size[0],
             height: size[1],
@@ -496,14 +539,57 @@ impl Dynamics {
         };
         let image = py
             .allow_threads(|| {
-                camera.capture(
-                    world,
-                    &colors,
-                    materials.as_deref(),
-                    workers,
-                    samples,
-                    rig.map(|r| &r.0),
-                )
+                if let Some(dev) = gpu {
+                    let encode = |w: &emb_dynamics::contact::World| {
+                        camera
+                            .gpu_frame(
+                                w,
+                                &colors,
+                                materials.as_deref(),
+                                samples,
+                                rig.map(|r| r.0.as_ref()),
+                            )
+                            .map_err(String::from)
+                    };
+                    if let Some(q) = poses {
+                        let n = q.len();
+                        if n == 0
+                            || n > 256
+                            || n.saturating_mul(size[0]).saturating_mul(size[1]) > 4194304
+                        {
+                            return Err("invalid camera batch".to_owned());
+                        }
+                        let mut views = Vec::new();
+                        let mut stride = None;
+                        for row in q {
+                            let view = encode(&world.replay(&row)?)?;
+                            if stride.is_some_and(|s| s != view.len())
+                                || views.len() + view.len() > 16_777_216
+                            {
+                                return Err("incompatible or oversized camera batch".to_owned());
+                            }
+                            stride = Some(view.len());
+                            views.extend(view);
+                        }
+                        dev.capture(&views, rig.map(|r| &r.0), n as u32)
+                    } else {
+                        dev.capture(&encode(world)?, rig.map(|r| &r.0), 1)
+                    }
+                } else {
+                    if poses.is_some() {
+                        return Err("batch rendering requires CUDA".to_owned());
+                    }
+                    camera
+                        .capture(
+                            world,
+                            &colors,
+                            materials.as_deref(),
+                            workers,
+                            samples,
+                            rig.map(|r| r.0.as_ref()),
+                        )
+                        .map_err(String::from)
+                }
             })
             .map_err(PyValueError::new_err)?;
         Ok([image.rgb, image.depth, image.ids, image.normals]

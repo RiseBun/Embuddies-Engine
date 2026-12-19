@@ -12,10 +12,12 @@ from . import World
 
 
 def record(scene, actions, out, *, stride=1, width=160, height=120, efforts=None,
-           shading="sensor", workers=1, shadow_samples=1, surfaces=None):
+           shading="sensor", workers=1, shadow_samples=1, surfaces=None, cuda_device=None, batch_size=16):
     """Record the post-action observation after each control interval."""
     if not isinstance(stride, int) or not 1 <= stride <= 10000:
         raise ValueError("stride must be in 1..10000")
+    if type(batch_size) is not int or not 1<=batch_size<=256:
+        raise ValueError("batch_size must be in 1..256")
     raw = Path(scene).read_bytes() if not isinstance(scene, dict) else json.dumps(
         scene, sort_keys=True, allow_nan=False
     ).encode()
@@ -48,36 +50,59 @@ def record(scene, actions, out, *, stride=1, width=160, height=120, efforts=None
             commands=((a,None) for a in actions) if efforts is None else zip(actions,efforts,strict=True)
             if efforts is not None:
                 h.attrs.update(drive="position_plus_effort",effort_units="N for slides, Nm for hinges")
-            for i,(u,effort) in enumerate(commands):
-                for _ in range(stride):
-                    obs = world.step(u,effort=effort)
-                frame = world.render(width,height,shading=shading,workers=workers,
-                                     shadow_samples=shadow_samples,visual=bool(surfaces))
-                if frame["tick"] != obs.tick:
+            planes = ("rgb","depth","part_id","normal")
+            camera = dict(shading=shading,workers=workers,shadow_samples=shadow_samples,
+                          visual=bool(surfaces),cuda_device=cuda_device)
+            batch = 1 if cuda_device is None else min(batch_size,4194304//max(1,width*height))
+            if batch < 1:
+                raise ValueError("camera pixel budget exceeded")
+            h.attrs["camera_device"] = "cpu" if cuda_device is None else f"cuda:{cuda_device}"
+            h.attrs["camera_batch_size"] = batch
+            pending = []
+
+            def flush(start):
+                poses = [row["qpos"] for row in pending] if cuda_device is not None else None
+                frame = world.render(width,height,poses=poses,**camera)
+                if poses is None and frame["tick"] != pending[0]["tick"]:
                     raise RuntimeError("sensor tick mismatch")
-                if i == 0:
+                if not start:
                     h.attrs["camera_labels"]=json.dumps(frame["camera_labels"])
                     for key in ("intrinsics","origin","axes"):
                         h.attrs[key] = frame[key]
+                for j,row in enumerate(pending):
+                    i = start+j
+                    row.update({k:frame[k] if poses is None else frame[k][j] for k in planes})
+                    for key, a in row.items():
+                        if not i:
+                            h.create_dataset(key, shape=(0,*a.shape),
+                                             maxshape=(None,*(n or None for n in a.shape)),
+                                             dtype=a.dtype, compression="lzf" if a.ndim>=2 else None)
+                        h[key].resize(i+1,axis=0)
+                        if a.size:
+                            h[key][i] = a
+                pending.clear()
+
+            for u,effort in commands:
+                for _ in range(stride):
+                    obs = world.step(u,effort=effort)
                 force = np.zeros((len(world.labels),3))
                 for c in world.contacts():
                     force[world.labels.index(c["a"])] -= c["force"]
                     force[world.labels.index(c["b"])] += c["force"]
-                row = dict(action=np.asarray(u,dtype=float),qpos=np.asarray(obs.qpos),
+                # Copy mutable commands before advancing a streaming controller.
+                row = dict(action=np.array(u,dtype=float),qpos=np.asarray(obs.qpos),
                            qvel=np.asarray(obs.qvel),time=np.asarray(obs.time),
-                           contact_force=force, tick=np.asarray(obs.tick))
+                           contact_force=force,tick=np.asarray(obs.tick))
                 if efforts is not None:
-                    row["effort"]=np.asarray(effort,dtype=float)
-                row.update({k:frame[k] for k in ("rgb","depth","part_id","normal")})
-                for key, a in row.items():
-                    if not i:
-                        h.create_dataset(key, shape=(0,*a.shape),
-                                         maxshape=(None,*(n or None for n in a.shape)),
-                                         dtype=a.dtype, compression="lzf" if a.ndim>=2 else None)
-                    h[key].resize(i+1,axis=0)
-                    if a.size:
-                        h[key][i] = a
+                    row["effort"]=np.array(effort,dtype=float)
+                pending.append(row)
                 total += 1
+                if len(pending)==batch:
+                    flush(total-len(pending))
+            if pending:
+                flush(total-len(pending))
+            if cuda_device is not None and total:
+                h.attrs["camera_gpu"] = json.dumps(world.camera_stats(cuda_device))
             if not total:
                 raise ValueError("no frames")
             h.attrs["frames"] = total

@@ -123,6 +123,10 @@ def compile_contact(scene):
 class ContactWorld:
     """Transactional parallel worlds. Impulses are on B, in world coordinates."""
     def __init__(self, scene, count=1, workers=1, *, cuda=False, ordinal=0):
+        self._scene = deepcopy(scene)
+        self._count = count
+        self._ordinal = ordinal
+        self._camera = None
         self.joints,self.labels,spec = compile_contact(scene)
         self.dt = spec[0]
         self.cuda = cuda
@@ -157,6 +161,43 @@ class ContactWorld:
 
     def step(self, controls, steps=1):
         return self._decode(self._batch.step(controls,steps))
+
+    def _view(self):
+        if self._camera is None:
+            from . import World
+            self._camera = World.load(self._scene)
+        return self._camera
+
+    def attach_visuals(self, surfaces):
+        """Cache one immutable mesh hierarchy for all worlds of this batch."""
+        self._view().attach_visuals(surfaces)
+
+    def render(self, width=160, height=120, *, indices=None, **camera):
+        """Render selected CPU or CUDA worlds with one CUDA camera batch.
+
+        Results are in requested order, with the tick of the frozen state.
+        The camera uses the physics device ordinal by default.
+        """
+        if indices is None and self._count>256:
+            raise ValueError("select at most 256 world indices")
+        ids = tuple(range(self._count) if indices is None else indices)
+        if not 1 <= len(ids) <= 256 or any(not isinstance(i, (int,np.integer))
+                or isinstance(i,bool) or not 0<=i<self._count for i in ids):
+            raise ValueError("invalid world selection")
+        if "poses" in camera:
+            raise ValueError("batch poses come from simulation state")
+        camera.setdefault("cuda_device",self._ordinal)
+        if camera["cuda_device"] is None:
+            raise ValueError("parallel camera requires CUDA")
+        rows = self._batch.camera_rows(ids)
+        frame = self._view().render(width,height,poses=rows,**camera)
+        return dict(frame,indices=ids)
+
+    def release_camera(self):
+        """Drop cached geometry and buffers without resetting the physics batch."""
+        if self._camera is not None:
+            self._camera.close()
+            self._camera = None
 
     def _decode(self, observations):
         return [dict(tick=t,qpos=q,qvel=v,

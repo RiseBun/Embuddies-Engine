@@ -105,6 +105,7 @@ class World:
         self.joints = self.labels = self.free_bodies = ()
         self.task = {}
         self._visual = None
+        self._camera_gpu = {}
         if self.backend == "rust":
             if not is_scene:
                 raise ValueError("Rust expects Engine scene JSON")
@@ -178,12 +179,24 @@ class World:
             self._visual = (rig, colors, finishes, names)
 
     def render(self, width=320, height=240, *, intrinsics=None, origin=None, axes=None,
-               shading="sensor", workers=1, shadow_samples=1, visual=False):
-        """Render metric depth, part IDs, world normals and shaded RGB at one tick."""
+               shading="sensor", workers=1, shadow_samples=1, visual=False, cuda_device=None, poses=None):
+        """Capture the current tick, or a CUDA batch of independent replay poses.
+
+        Replay output has a leading batch dimension and tick=None. Supply full
+        qpos rows, including all free-body positions and quaternions.
+        """
         import numpy as np
 
         if self.backend != "rust":
             raise ValueError("use the reference renderer for MJCF")
+        from . import _native
+        if poses is not None and not isinstance(poses,_native.CameraRows):
+            if cuda_device is None or not 1<=len(poses)<=256:
+                raise ValueError("expected 1..256 CUDA replay poses")
+            poses=np.asarray(poses,dtype=np.float64)
+            if poses.ndim!=2 or poses.shape[1]!=len(self.joints)+7*len(self.free_bodies):
+                raise ValueError("expected [batch, nq]")
+            poses=poses.tolist()
         if shading not in ("sensor","studio"):
             raise ValueError("shading must be sensor or studio")
         if not 1 <= workers <= 32 or not 1 <= shadow_samples <= 16:
@@ -204,19 +217,37 @@ class World:
                 raise ValueError("attach visual surfaces first")
             rig, colors, materials, names = self._visual if visual else (
                 None, self._colors, self._materials, self.labels)
+            gpu=None
+            if cuda_device is not None:
+                if type(cuda_device) is not int or cuda_device<0:
+                    raise ValueError("expected nonnegative GPU ordinal")
+                if cuda_device not in self._camera_gpu:
+                    from . import _native
+                    self._camera_gpu[cuda_device]=_native.CudaCamera(cuda_device)
+                gpu=self._camera_gpu[cuda_device]
             rgb, depth, ids, normals = self._native.render(
                 [width,height], intrinsics, origin, axes, colors,
-                materials if shading == "studio" else None, workers, shadow_samples, rig
+                materials if shading == "studio" else None, workers, shadow_samples, rig, gpu, poses
             )
-            tick = self._native.observe()[0]
+            tick = self._native.observe()[0] if poses is None else getattr(poses,"tick",None)
+        shape=(() if poses is None else (len(poses),))+(height,width)
         return dict(
             tick=tick, camera_labels=names,
-            rgb=np.frombuffer(rgb, "u1").reshape(height,width,3),
-            depth=np.frombuffer(depth, "<f4").reshape(height,width),
-            part_id=np.frombuffer(ids, "<u2").reshape(height,width),
-            normal=np.frombuffer(normals, "<f4").reshape(height,width,3),
+            rgb=np.frombuffer(rgb, "u1").reshape(*shape,3),
+            depth=np.frombuffer(depth, "<f4").reshape(*shape),
+            part_id=np.frombuffer(ids, "<u2").reshape(*shape),
+            normal=np.frombuffer(normals, "<f4").reshape(*shape,3),
             intrinsics=np.array(intrinsics), origin=np.array(origin), axes=np.array(axes)
         )
+
+    def camera_stats(self, cuda_device=0):
+        """Return allocated GPU bytes and successful static geometry uploads."""
+        with self.lock:
+            camera=self._camera_gpu.get(cuda_device)
+            if camera is None:
+                return None
+            name,count,size=camera.stats()
+            return dict(device=name,uploads=count,buffer_bytes=size)
 
     def contacts(self):
         """Last Rust substep. Force is the mean force on B over this substep."""
@@ -277,4 +308,5 @@ class World:
 
     def close(self):
         with self.lock:
+            self._camera_gpu = {}
             self._native.close()

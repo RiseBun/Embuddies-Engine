@@ -1,16 +1,19 @@
 //! Stackless depth-first BVH shared by all threads for a single observation.
 //! Stable collider indices break equal-depth ties independently of traversal.
+use super::rays::{traverse, Node};
 use super::{intersect, Shape, V};
-struct Node {
-    lo: V,
-    hi: V,
-    end: usize,
-    leaf: Option<usize>,
-}
 pub(super) struct Tree {
-    nodes: Vec<Node>,
+    pub(super) nodes: Vec<Node>,
 }
 impl Tree {
+    pub(super) fn write(&self, a: &mut Vec<f64>) {
+        for n in &self.nodes {
+            a.extend(n.lo);
+            a.extend(n.hi);
+            a.push(f64::from_bits(n.end as u64));
+            a.push(f64::from_bits(n.leaf as u64));
+        }
+    }
     pub fn new(bounds: &[(V, V)], mut ids: Vec<usize>) -> Self {
         let mut tree = Self {
             nodes: Vec::with_capacity(ids.len() * 2),
@@ -37,7 +40,7 @@ impl Tree {
             lo,
             hi,
             end: slot + 1,
-            leaf: (ids.len() == 1).then_some(ids[0]),
+            leaf: if ids.len() == 1 { ids[0] } else { usize::MAX },
         });
         if ids.len() > 1 {
             let k = (0..3)
@@ -56,54 +59,17 @@ impl Tree {
         &self,
         o: V,
         d: V,
-        mut limit: f64,
+        limit: f64,
         any: bool,
         hit: impl Fn(usize) -> Option<(f64, V)>,
     ) -> Option<(usize, f64, V)> {
-        let inv = d.map(|v| 1. / v);
-        let mut best = None;
-        let mut i = 0;
-        'walk: while i < self.nodes.len() {
-            let b = &self.nodes[i];
-            let mut start = 0.0f64;
-            let mut stop = limit;
-            for k in 0..3 {
-                if !inv[k].is_finite() {
-                    if o[k] < b.lo[k] || o[k] > b.hi[k] {
-                        i = b.end;
-                        continue 'walk;
-                    }
-                } else {
-                    let a = (b.lo[k] - o[k]) * inv[k];
-                    let z = (b.hi[k] - o[k]) * inv[k];
-                    start = start.max(a.min(z));
-                    stop = stop.min(a.max(z));
-                    if start > stop {
-                        i = b.end;
-                        continue 'walk;
-                    }
-                }
-            }
-            i += 1;
-            if let Some(j) = b.leaf {
-                if let Some((t, n)) = hit(j) {
-                    if t < limit || (t == limit && best.is_some_and(|(p, _, _)| j < p)) {
-                        best = Some((j, t, n));
-                        limit = t;
-                        if any {
-                            return best;
-                        }
-                    }
-                }
-            }
-        }
-        best
+        traverse(&self.nodes, o, d, limit, any, hit)
     }
 }
 pub(super) struct Index<'a> {
-    tree: Tree,
+    pub(super) tree: Tree,
     shapes: &'a [Shape],
-    instances: Vec<super::visual::Instance<'a>>,
+    pub(super) instances: Vec<super::visual::Instance<'a>>,
 }
 impl<'a> Index<'a> {
     pub fn new(

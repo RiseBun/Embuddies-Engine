@@ -1,5 +1,8 @@
 //! Deterministic pinhole sensor. The optical axis measures depth, not ray length.
 use crate::{collision::Shape, contact::World, *};
+mod rays;
+use rays::intersect;
+pub mod gpu;
 mod index;
 mod paint;
 pub mod visual;
@@ -19,65 +22,11 @@ pub struct Image {
     pub ids: Vec<u8>,
     pub normals: Vec<u8>,
 }
-fn intersect(s: &Shape, o: V, d: V) -> Option<(f64, V)> {
-    let p = sub(o, s.p);
-    if s.sphere {
-        let a = dot(d, d);
-        let b = dot(d, p);
-        let c = dot(p, p) - s.half[0] * s.half[0];
-        let disc = b * b - a * c;
-        if disc < 0. {
-            return None;
-        }
-        let mut t = (-b - disc.sqrt()) / a;
-        if t <= 1e-7 {
-            t = (-b + disc.sqrt()) / a;
-        }
-        return (t > 1e-7).then(|| (t, mul(add(p, mul(d, t)), 1. / s.half[0])));
-    }
-    let mut near = f64::NEG_INFINITY;
-    let mut far = f64::INFINITY;
-    let mut front = [0.; 3];
-    let mut back = front;
-    for i in 0..3 {
-        let v = dot(s.r[i], d);
-        let x = dot(s.r[i], p);
-        let h = s.half[i];
-        if v.abs() < 1e-14 {
-            if x.abs() > h {
-                return None;
-            }
-            continue;
-        }
-        let sign = v.signum();
-        let a = (-sign * h - x) / v;
-        let b = (sign * h - x) / v;
-        if a > near {
-            near = a;
-            front = mul(s.r[i], -sign)
-        }
-        if b < far {
-            far = b;
-            back = mul(s.r[i], sign)
-        }
-        if far < near || far <= 1e-7 {
-            return None;
-        }
-    }
-    if s.hull.is_some() {
-        return convex_ray(s, p, d);
-    }
-    Some(if near > 1e-7 {
-        (near, front)
-    } else {
-        (far, back)
-    })
-}
 impl Camera {
     pub fn render(&self, world: &World, colors: &[V]) -> Result<Image, &'static str> {
         self.capture(world, colors, None, 1, 1, None)
     }
-    pub fn capture(
+    fn validate(
         &self,
         world: &World,
         colors: &[V],
@@ -85,8 +34,8 @@ impl Camera {
         workers: usize,
         samples: usize,
         rig: Option<&visual::Rig>,
-    ) -> Result<Image, &'static str> {
-        let [fx, fy, cx, cy] = self.intrinsics;
+    ) -> Result<(), &'static str> {
+        let [fx, fy, _, _] = self.intrinsics;
         if self.width == 0
             || self.height == 0
             || self.width.saturating_mul(self.height) > 4194304
@@ -114,6 +63,19 @@ impl Camera {
                 return Err("invalid material");
             }
         }
+        Ok(())
+    }
+    pub fn capture(
+        &self,
+        world: &World,
+        colors: &[V],
+        materials: Option<&[[f64; 2]]>,
+        workers: usize,
+        samples: usize,
+        rig: Option<&visual::Rig>,
+    ) -> Result<Image, &'static str> {
+        self.validate(world, colors, materials, workers, samples, rig)?;
+        let [fx, fy, cx, cy] = self.intrinsics;
         let paints = materials.map(|m| {
             colors
                 .iter()
@@ -212,68 +174,4 @@ impl Camera {
             Ok(image)
         })
     }
-}
-
-fn convex_ray(s: &Shape, x: V, d: V) -> Option<(f64, V)> {
-    let hull = s.hull.as_ref()?;
-    let p = s.r.map(|e| dot(e, x));
-    let v = s.r.map(|e| dot(e, d));
-    if hull.cylinder {
-        let r = s.half[0];
-        let h = s.half[2];
-        let mut t = f64::INFINITY;
-        let mut n = [0.; 3];
-        let a = v[0] * v[0] + v[1] * v[1];
-        let b = p[0] * v[0] + p[1] * v[1];
-        let disc = b * b - a * (p[0] * p[0] + p[1] * p[1] - r * r);
-        if a > 1e-16 && disc >= 0. {
-            for u in [(-b - disc.sqrt()) / a, (-b + disc.sqrt()) / a] {
-                if u > 1e-7 && u < t && (p[2] + u * v[2]).abs() <= h {
-                    t = u;
-                    n = [(p[0] + u * v[0]) / r, (p[1] + u * v[1]) / r, 0.];
-                }
-            }
-        }
-        if v[2].abs() > 1e-14 {
-            for sign in [-1., 1.] {
-                let u = (h * sign - p[2]) / v[2];
-                if u > 1e-7 && u < t && (p[0] + u * v[0]).hypot(p[1] + u * v[1]) <= r {
-                    t = u;
-                    n = [0., 0., sign]
-                }
-            }
-        }
-        return t.is_finite().then(|| (t, rotate(s.r, n)));
-    }
-    let mut near = f64::NEG_INFINITY;
-    let mut far = f64::INFINITY;
-    let mut front = [0.; 3];
-    let mut back = front;
-    for &(n, h) in &hull.planes {
-        let denom = dot(v, n);
-        let gap = h - dot(p, n);
-        if denom.abs() < 1e-14 {
-            if gap < 0. {
-                return None;
-            }
-            continue;
-        }
-        let t = gap / denom;
-        if denom < 0. && t > near {
-            near = t;
-            front = n
-        }
-        if denom > 0. && t < far {
-            far = t;
-            back = n
-        }
-        if far < near || far <= 1e-7 {
-            return None;
-        }
-    }
-    Some(if near > 1e-7 {
-        (near, rotate(s.r, front))
-    } else {
-        (far, rotate(s.r, back))
-    })
 }

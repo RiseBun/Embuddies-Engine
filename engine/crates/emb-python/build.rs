@@ -5,6 +5,7 @@ fn main() {
     let dir = PathBuf::from("../emb-dynamics/src");
     for file in [
         "device.rs",
+        "camera",
         "equations.rs",
         "device_link.rs",
         "contact.rs",
@@ -61,6 +62,7 @@ fn main() {
         );
         ptx.replace_range(start..=end, &format!("{decl} {{ trap; ret; }}"));
     }
+    assert!(ptx.contains(".entry camera_pixel("));
     assert!(ptx.contains(".entry advance(") && ptx.contains(".entry advance_contact("));
     fs::write(out, ptx).unwrap();
 }

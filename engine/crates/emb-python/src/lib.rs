@@ -182,6 +182,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(scene_transaction, m)?)?;
     m.add_function(wrap_pyfunction!(install_asset, m)?)?;
     m.add("HAS_CUDA_KERNEL", cuda::COMPILED)?;
+    m.add_class::<cuda::CudaCamera>()?;
     m.add_class::<cuda::CudaBatch>()?;
     m.add_class::<cuda::CudaContacts>()?;
     m.add("HAS_MUJOCO", cfg!(feature = "reference"))?;
@@ -191,6 +192,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<articulations::Pick>()?;
     m.add_function(wrap_pyfunction!(articulations::pick_batch, m)?)?;
     m.add_function(wrap_pyfunction!(articulations::locate, m)?)?;
+    m.add_class::<articulations::CameraRows>()?;
     m.add_class::<articulations::VisualRig>()?;
     m.add_class::<articulations::Dynamics>()?;
     m.add_class::<articulations::Checkpoint>()?;

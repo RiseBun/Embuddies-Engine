@@ -21,6 +21,37 @@ class CameraTest(unittest.TestCase):
     cfg = dict(width=93, height=81, origin=[0,0,.7], intrinsics=[180,180,46,40],
                axes=[[1,0,0],[0,-1,0],[0,0,-1]])
 
+    def test_frozen_contact_rows(self):
+        from embuddies.contact import ContactWorld
+        batch=ContactWorld(chain(1),count=3)
+        start=batch.snapshot()
+        rows=batch._batch.camera_rows([2,0,2])
+        self.assertEqual(len(rows),3)
+        batch.step([[.4],[0.],[-.4]],steps=10)
+        self.assertEqual(rows.tick,0)
+        self.assertEqual(batch._batch.camera_rows([1]).tick,10)
+        batch.restore(start)
+        self.assertEqual(batch._batch.camera_rows([1]).tick,0)
+        for ids in ([],[-1],[3],[True],[1]*257):
+            with self.assertRaises(ValueError):
+                batch.render(indices=ids)
+        batch.release_camera()
+
+    def test_batch_guards(self):
+        w=World.load(chain(1))
+        self.addCleanup(w.close)
+        self.assertIsNone(w.camera_stats())
+        for args in (dict(poses=[[0.]]),dict(poses=[],cuda_device=0),
+                     dict(poses=[[0.,0.]],cuda_device=0),dict(cuda_device=-1)):
+            with self.assertRaises(ValueError):
+                w.render(**self.cfg,**args)
+        self.assertIsNone(w.camera_stats())
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"missing.h5"
+            with self.assertRaises(ValueError):
+                record(chain(1),[[0.]],path,batch_size=257)
+            self.assertFalse(path.exists())
+
     def test_visual_motion(self):
         w=World.load(chain(1))
         self.addCleanup(w.close)

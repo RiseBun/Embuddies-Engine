@@ -1,50 +1,15 @@
 //! Immutable triangle BVHs in link coordinates. Only the instance pose changes at each tick.
+use super::rays::Triangle;
 use super::{index::Tree, *};
-struct Triangle {
-    a: V,
-    u: V,
-    v: V,
-    n: [V; 3],
-    slot: usize,
-}
-impl Triangle {
-    fn hit(&self, o: V, d: V) -> Option<(f64, V)> {
-        let p = cross(d, self.v);
-        let det = dot(self.u, p);
-        if det.abs() < 1e-16 {
-            return None;
-        }
-        let t = sub(o, self.a);
-        let x = dot(t, p) / det;
-        if !(0.0..=1.).contains(&x) {
-            return None;
-        }
-        let q = cross(t, self.u);
-        let y = dot(d, q) / det;
-        if y < 0. || x + y > 1. {
-            return None;
-        }
-        let z = dot(self.v, q) / det;
-        if z <= 1e-6 {
-            return None;
-        }
-        let n = add(
-            mul(self.n[0], 1. - x - y),
-            add(mul(self.n[1], x), mul(self.n[2], y)),
-        );
-        let n = mul(n, 1. / dot(n, n).max(1e-24).sqrt());
-        Some((z, if dot(d, n) > 0. { mul(n, -1.) } else { n }))
-    }
-}
-struct Group {
-    link: Option<usize>,
-    tree: Tree,
-    tris: Vec<Triangle>,
+pub(super) struct Group {
+    pub(super) link: Option<usize>,
+    pub(super) tree: Tree,
+    pub(super) tris: Vec<Triangle>,
 }
 pub(super) struct Instance<'a> {
-    group: &'a Group,
-    p: V,
-    r: R,
+    pub(super) group: &'a Group,
+    pub(super) p: V,
+    pub(super) r: R,
 }
 impl Instance<'_> {
     pub fn hit(&self, o: V, d: V, limit: f64, any: bool) -> Option<(usize, f64, V)> {
@@ -57,7 +22,7 @@ impl Instance<'_> {
     }
 }
 pub struct Rig {
-    groups: Vec<Group>,
+    pub(super) groups: Vec<Group>,
     pub(super) hidden: Vec<usize>,
     pub(super) count: usize,
 }

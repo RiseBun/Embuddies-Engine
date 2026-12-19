@@ -112,6 +112,8 @@ pub unsafe extern "ptx-kernel" fn advance(
 #[macro_use]
 mod fixed;
 use fixed::*;
+#[path="camera/kernel.rs"]
+mod imaging;
 mod collision;
 mod contact;
 mod convex;

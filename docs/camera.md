@@ -86,3 +86,79 @@ The metadata gives pixel intrinsics and world axes. At pixel (u,v) with
 positive depth z the world point is origin + z * (forward + (u-cx)/fx *
 right + (v-cy)/fy * down). No physics step or image generation service
 is involved in this single asset inspection.
+
+## Rust CUDA camera
+
+Build the wheel with EMB_CUDA_BUILD=1 and Rust's nvptx64-nvidia-cuda
+target as described in [the CUDA notes](cuda.md). This path uses the
+NVIDIA driver. It does not require Torch, Blender, MuJoCo or a display.
+CPU rendering remains the default. In native Studio the CPU/CUDA button
+selects the camera device for the Rust view and HDF5 export independently
+of the physics backend. GPU failures are surfaced, never silently retried
+as CPU captures. Button availability reflects kernel compilation, not
+driver availability. The first use can include CUDA JIT compilation.
+
+```python
+from embuddies import World
+from embuddies.record import record
+
+world = World.load(scene)
+try:
+    world.attach_visuals(surfaces)
+    config = dict(visual=True, shading="studio", shadow_samples=4, cuda_device=0)
+    image = world.render(320, 240, **config)
+    # Each row contains joint coordinates and free-body position/quaternion.
+    # Supply distinct qpos rows from rollouts of the same model.
+    views = world.render(160, 120, poses=qpos_rows, **config)
+    print(world.camera_stats())
+finally:
+    world.close()
+record(scene, commands, "gpu-episode.h5", surfaces=surfaces, cuda_device=0,
+       shading="studio", shadow_samples=4, batch_size=16)
+```
+
+A batch accepts 1–256 poses with at most 4,194,304 total pixels and 128 MiB
+of per-pose descriptors combined. Camera calibration, geometry and material
+tables are shared by the callers. The four output arrays have a leading
+pose dimension. A pose batch has no single tick. Rendering does not advance
+the live state. The recorder copies the control, force and qpos at each
+post-action tick and renders bounded batches, including the final partial
+batch. HDF5 records camera_device, camera_batch_size and camera_gpu. The
+latter counts device buffer capacity, excluding CUDA context and module
+overhead. GPU acceleration covers ray traversal and shading. Articulation
+frames, top-level BVH construction, transfers and storage still use the host.
+
+The kernel shares Rust intersection and material code with the CPU.
+Static link BVHs and triangles remain resident while the rig is unchanged.
+Approximate power and exponential operations in the color transfer can give
+small RGB differences. Run `python scripts/verify_cuda_camera.py OUTPUT`
+with EMB_PANDA_XML set for a paired 640 x 440 benchmark, a 48-frame
+multi-pose check and a 19-frame HDF5 comparison. Timings include host
+preparation, transfer and NumPy output. Five warm captures per backend
+are summarized by the median. The checks require exact depth, normal
+and segmentation agreement and a maximum one-level RGB difference on
+the tested scenes. The script does not assert a minimum speedup.
+
+### Training across live worlds
+
+```python
+from embuddies.contact import ContactWorld
+
+batch = ContactWorld(scene, count=8, workers=4, cuda=True, ordinal=0)
+batch.attach_visuals(surfaces)
+try:
+    observations = batch.step(actions, steps=10)
+    images = batch.render(160, 120, indices=[7, 1, 4], visual=True,
+                          shading="studio", shadow_samples=2)
+    assert images["tick"] == observations[7]["tick"]
+finally:
+    batch.release_camera()
+```
+
+The physics batch may run on CPU or CUDA. The batched camera always uses
+CUDA, by default on the same ordinal. Indices preserve order and may
+repeat. Omit them to capture every world in batches of up to 256. The
+state is frozen within one Rust call. GPU dynamics currently retain a host
+copy of committed state, so this is not a zero-copy GPU training pipeline.
+For an eight-world selection, motion and restore test run
+`python scripts/verify_parallel_camera.py OUTPUT` with EMB_PANDA_XML set.
