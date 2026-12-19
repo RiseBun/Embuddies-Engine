@@ -75,6 +75,12 @@ class NativeStudio(unittest.TestCase):
         self.assertEqual(self.state["nu"],5)
         self.assertEqual(self.get("/file/physics.json").json()["collision_proxies"]["hub1"],"cylinder_48")
 
+    def test_relaxation(self):
+        params = dict(time_constant=.02,damping_ratio=1.)
+        self.post("response",dict(response=params))
+        self.assertEqual(self.state["response"],params)
+        self.assertEqual(self.get("/file/physics.json").json()["contact_response"],params)
+
     def test_response(self):
         before = self.state["key"]
         self.post("response",dict(response=dict(stiffness=10000,damping=-5)),422)

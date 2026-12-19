@@ -88,8 +88,10 @@ function setState(state){
  $('armRow').hidden=!S.arm_demo;
  $('armRow').style.display=S.arm_demo?'flex':'none';
  $('response').hidden=!rust;
- $('law').value=S.response?'soft':'rigid';
- $('coefficients').hidden=!S.response;
+ $('law').value=S.response?.time_constant?'relax':S.response?'soft':'rigid';
+ $('law').onchange();
+ $('tau').value=S.response?.time_constant??0.02;
+ $('ratio').value=S.response?.damping_ratio??1;
  $('stiffness').value=S.response?.stiffness??10000;
  $('damping').value=S.response?.damping??100;
  $('title').textContent=S.name;$('status').textContent=rust?'● Rust 原生':'● MuJoCo 参考';
@@ -190,9 +192,17 @@ $('generate').onclick=()=>action('generate',{prompt:$('prompt').value},'EUA 正�
 $('history').onchange=e=>action('restore',{revision:e.target.value});
 $('save').onclick=()=>action('edit',{id:selected.id,finish:$('finish').value,pos:[...$('position').querySelectorAll('input')].map(x=>+x.value),origin:[...$('origin').querySelectorAll('input')].map(x=>+x.value),scale:+$('scale').value,density:+$('density').value,color:$('color').value,friction:+$('friction').value});
 $('apply').onclick=()=>action('goal',{goal:[...$('joints').querySelectorAll('input')].map(x=>+x.value)});
-$('law').onchange=()=>$('coefficients').hidden=$('law').value!=='soft';
+$('law').onchange=()=>{
+ $('coefficients').hidden=$('law').value!=='soft';
+ $('relaxation').hidden=$('law').value!=='relax';
+};
 $('save-response').onclick=()=>{
  const k=$('stiffness').valueAsNumber,d=$('damping').valueAsNumber,soft=$('law').value==='soft';
+ if($('law').value==='relax'){
+   const time_constant=$('tau').valueAsNumber,damping_ratio=$('ratio').valueAsNumber;
+   if(!(time_constant>0&&damping_ratio>=.5))return message('请检查时间常数与阻尼比');
+   return action('response',{response:{time_constant,damping_ratio}})
+ }
  if(soft&&(!(k>0)||!(d>=0)))return message('请输入正刚度和非负阻尼');
  action('response',{response:soft?{stiffness:k,damping:d}:null})
 };

@@ -177,7 +177,7 @@ pub struct World {
     bodies: Vec<Body>,
     mounts: std::sync::Arc<[Mount]>,
     pub contacts: Vec<Contact>,
-    compliance: Option<[f64; 2]>,
+    compliance: Response,
 }
 #[cfg_attr(target_arch = "nvptx64", derive(Clone, Copy, Default))]
 struct Row {
@@ -336,7 +336,7 @@ impl World {
             model,
             bodies,
             contacts: vec![],
-            compliance: None,
+            compliance: Response::Rigid,
         })
     }
     pub fn with_mounts(mut self, mut mounts: Vec<Mount>) -> Result<Self, &'static str> {
@@ -412,7 +412,14 @@ impl World {
                 return Err("invalid contact stiffness or damping");
             }
         }
-        self.compliance = parameters;
+        self.compliance = parameters.map_or(Response::Rigid, Response::Spring);
+        Ok(self)
+    }
+    pub fn with_relaxation(mut self, time: f64, ratio: f64) -> Result<Self, &'static str> {
+        if !time.is_finite() || time < 2. * self.model.dt || !ratio.is_finite() || ratio < 0.5 {
+            return Err("expected time_constant >= two timesteps and damping_ratio >= 0.5");
+        }
+        self.compliance = Response::Relaxation(time, ratio);
         Ok(self)
     }
     pub fn initial_penetration(&self) -> f64 {
@@ -508,6 +515,12 @@ pub(crate) fn tangent_norm(a: f64, b: f64) -> f64 {
         }
     }
 }
+#[derive(Clone, Copy, Debug)]
+enum Response {
+    Rigid,
+    Spring([f64; 2]),
+    Relaxation(f64, f64),
+}
 include!("broadphase.rs");
 fn resolve(
     m: &Equations,
@@ -516,7 +529,7 @@ fn resolve(
     v: &mut [f64],
     bodies: &mut [Body],
     mounts: &[Mount],
-    compliance: Option<[f64; 2]>,
+    compliance: Response,
     contacts: &mut SceneList<Contact, MAX_HITS>,
     proxies: &mut SceneList<Proxy>,
     shapes: &mut SceneList<Shape>,
@@ -549,8 +562,31 @@ fn resolve(
                 // Implicit Kelvin-Voigt normal response. Use the accumulated
                 // impulse in the residual so iterations do not harden the spring.
                 let (bias, softness) = match compliance {
-                    Some([k, d]) => (depth * k / (d + h * k), 1. / (h * (d + h * k))),
-                    None => ((0.18 * (depth - 1e-5).max(0.) / h).min(1.), 0.),
+                    Response::Spring([k, d]) => (depth * k / (d + h * k), 1. / (h * (d + h * k))),
+                    Response::Relaxation(time, ratio) => {
+                        // Normal acceleration target. Undo the free bodies' gravity kick;
+                        // driven joint velocities are evaluated after the servo update.
+                        let gravity = dot(n, m.gravity)
+                            * ((y.mass > 0.) as u8 as f64 - (x.mass > 0.) as u8 as f64);
+                        let speed = rows[0].speed(bodies, [i, j], v) - h * gravity;
+                        // Smooth impedance ramp over the first millimetre.
+                        let u = (depth * 1000.).min(1.);
+                        let ramp = if u < 0.5 {
+                            2. * u * u
+                        } else {
+                            1. - 2. * (1. - u) * (1. - u)
+                        };
+                        let impedance = 0.90 + 0.05 * ramp;
+                        let scale = 1. / (0.95 * time);
+                        let omega = scale / ratio;
+                        let target =
+                            speed + h * (omega * omega * impedance * depth - 2. * scale * speed);
+                        // Approximate four pyramid edges by one regularized normal.
+                        let mu = bodies[a].friction.max(bodies[b].friction);
+                        let weight = 0.5 * mu * mu * (1. + mu * mu);
+                        (target, rows[0].den * weight * (1. - impedance) / impedance)
+                    }
+                    Response::Rigid => ((0.18 * (depth - 1e-5).max(0.) / h).min(1.), 0.),
                 };
                 #[cfg(target_arch = "nvptx64")]
                 if constraints.len() == MAX_HITS {

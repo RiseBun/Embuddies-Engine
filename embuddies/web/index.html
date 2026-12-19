@@ -56,7 +56,12 @@
 <section><h2><svg><use href="#axis"/></svg>关节目标 <small>rad</small></h2>
 <div id="joints"></div><button id="apply" class="wide">保存新目标</button></section>
 <section id="response" hidden><h2>接触模型</h2>
-<label>法向响应<select id="law"><option value="rigid">刚性</option><option value="soft">弹簧阻尼</option></select></label>
+<label>法向响应<select id="law"><option value="rigid">刚性</option><option value="soft">弹簧阻尼</option><option value="relax">时间常数</option></select></label>
+<div id="relaxation" hidden>
+<label>时间常数 · s<input type="number" id="tau" step="any"></label>
+<label>阻尼比<input type="number" id="ratio" min="0.5" step="any"></label>
+<p>时间常数至少为仿真步长的两倍。软接触允许表面穿透。</p>
+</div>
 <div id="coefficients" hidden>
 <label>刚度 · N/m<input type="number" id="stiffness" min="0.001" step="any"></label>
 <label>阻尼 · N·s/m<input type="number" id="damping" min="0" step="any"></label>

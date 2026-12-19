@@ -111,9 +111,13 @@ def compile_contact(scene):
     links = mechanism(dict(bodies=robot))[1][1] if robot else []
     params = scene.get("contact_response")
     compliance = [0.,0.]
-    if params is not None:
+    if isinstance(params,dict) and set(params) == {"time_constant","damping_ratio"}:
+        compliance = [float(params["time_constant"]),float(params["damping_ratio"]),1.]
+        if not np.isfinite(compliance).all() or compliance[0] < 2*dt or compliance[1] < .5:
+            raise ValueError("expected time_constant >= two timesteps and damping_ratio >= 0.5")
+    elif params is not None:
         if not isinstance(params,dict) or set(params) != {"stiffness","damping"}:
-            raise ValueError("expected contact_response stiffness and damping")
+            raise ValueError("expected stiffness and damping or time_constant and damping_ratio")
         compliance = [float(params["stiffness"]),float(params["damping"])]
         if not compliance[0] > 0 or not compliance[1] >= 0:
             raise ValueError("invalid contact response")

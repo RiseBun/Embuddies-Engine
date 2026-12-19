@@ -323,7 +323,7 @@ impl ContactBatch {
         dt: f64,
         spec: Vec<Spec>,
         geometry: Vec<Collider>,
-        compliance: [f64; 2],
+        compliance: Vec<f64>,
         count: usize,
         workers: usize,
     ) -> PyResult<Self> {
@@ -377,7 +377,12 @@ impl ContactBatch {
             .map_err(PyValueError::new_err)?;
         let world = World::new(robot.models.remove(0), bodies)
             .and_then(|w| w.with_mounts(mounts))
-            .and_then(|w| w.with_compliance((compliance != [0.; 2]).then_some(compliance)))
+            .and_then(|w| match compliance.as_slice() {
+                [0., 0.] => Ok(w),
+                [k, d] => w.with_compliance(Some([*k, *d])),
+                [time, ratio, 1.] => w.with_relaxation(*time, *ratio),
+                _ => Err("invalid contact response"),
+            })
             .map_err(PyValueError::new_err)?;
         Ok(Self {
             worlds: vec![world; count],
@@ -504,7 +509,7 @@ impl Dynamics {
         dt: f64,
         spec: Vec<Spec>,
         geometry: Vec<Collider>,
-        compliance: [f64; 2],
+        compliance: Vec<f64>,
     ) -> PyResult<Self> {
         let w = ContactBatch::new(dt, spec, geometry, compliance, 1, 1)?
             .worlds

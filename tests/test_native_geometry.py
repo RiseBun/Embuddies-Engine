@@ -73,6 +73,26 @@ class NativeGeometry(unittest.TestCase):
         with self.assertRaises(ValueError):
             ContactWorld(scene)
 
+    def test_relaxation(self):
+        from embuddies.cuda_contact_audit import box
+        part = dict(id="sphere",kind="sphere",radius=.02,friction=.8)
+        ball = dict(id="probe",joint=dict(type="free"),pos=[0,0,.11],parts=[part])
+        params = dict(time_constant=.02,damping_ratio=1.)
+        scene = dict(dt=.001,bodies=[box("floor",[0,0,-.02],[1,1,.04]),ball],
+                     contact_response=params)
+        def trace(density):
+            part["density"] = density
+            sim = ContactWorld(scene)
+            return [sim.step([[]],5)[0]["bodies"]["probe"]["pos"][2] for _ in range(100)]
+        z = trace(300.)
+        np.testing.assert_allclose(z,trace(3000.),atol=1e-12,rtol=0)
+        self.assertLess(min(z),.015)
+        self.assertAlmostEqual(z[-1],.02,delta=.0005)
+        for t,r in [(.001,1.),(.02,.1),(.02,float("inf"))]:
+            params.update(time_constant=t,damping_ratio=r)
+            with self.assertRaises(ValueError):
+                ContactWorld(scene)
+
     def test_tetrahedron(self):
         for shape in [dict(id="ball",kind="sphere",radius=0.007),
                       dict(id="small",kind="box",size=[0.01]*3)]:

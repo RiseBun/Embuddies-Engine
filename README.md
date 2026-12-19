@@ -1,5 +1,17 @@
 # Embuddies Engine
 
+Native contact accepts an optional scene field
+`"contact_response":{"time_constant":0.02,"damping_ratio":1.0}`.
+Time is in seconds (at least two simulation steps), ratio >= 0.5.
+This mass-normalized normal law uses a 1 mm impedance transition and an
+approximate friction-pyramid regularizer. It permits significant overlap at
+speed. Check penetration against feature thickness before using for grasps.
+The default remains rigid. Fixed stiffness/damping remain available.
+Run `python scripts/compare_response.py response.json` with CUDA and MuJoCo
+to compare vertical trajectories, including compound contacts. This check
+does not establish lateral, joint-force, or real-hardware accuracy.
+
+
 [Rust 材质相机](docs/camera.md) · 机械臂外观网格、并行 RGB-D、分割和 HDF5 采集。
 
 [Rust 资产管线](docs/assets.md) · 导入 OBJ / STL、按需获取远程资产、生成碰撞几何和导出选中零件。
