@@ -1,0 +1,147 @@
+"""Native scene compilation and immutable timeline views for Studio."""
+from copy import deepcopy
+from pathlib import Path
+import io
+import json
+
+import numpy as np
+from PIL import Image
+from scipy.spatial.transform import Rotation
+
+from . import World
+from .dynamics import properties
+
+
+def bake(scene):
+    from ._native import primitive, scene_transaction, solid_mesh, sweep
+
+    doc = json.loads(scene_transaction(json.dumps(scene,allow_nan=False),"{}")[0])
+    for body in doc["bodies"]:
+        for i, part in enumerate(body["parts"]):
+            kind = part["kind"]
+            if kind == "mesh":
+                mesh = (part["vertices"],part["faces"])
+            elif kind == "sweep":
+                mesh = sweep(part["profile"],part["path"])
+            else:
+                if kind == "box":
+                    size = part["size"]
+                else:
+                    diameter = 2 * part["radius"]
+                    size = [diameter,diameter,part.get("height",diameter)]
+                mesh = primitive(kind,size)
+            scale = np.broadcast_to(part.get("scale",1.),(3,)).tolist()
+            vertices, faces = solid_mesh(mesh,scale,part.get("quat",[1,0,0,0]),part.get("pos",[0,0,0]))
+            body["parts"][i] = dict(kind="mesh",id=part["id"],vertices=vertices,faces=faces,
+                                    rgba=part.get("rgba",[0.35,0.55,0.8,1]),
+                                    density=part.get("density",600.),friction=part.get("friction",0.7))
+    return doc
+
+
+
+def compile_native(scene, folder):
+    """Keep authored geometry intact and store the effective contact model beside it."""
+    if scene.get("robot") == "panda":
+        raise ValueError("Panda requires the reference backend")
+    visual = bake(scene)
+    physics = deepcopy(scene)
+    proxies = {}
+    for b, vb in zip(physics["bodies"], visual["bodies"], strict=True):
+        for part, mesh in zip(b["parts"], vb["parts"], strict=True):
+            if part["kind"] == "cylinder":
+                physics["cylinder_proxy"] = "box"
+                proxies[part["id"]] = "cylinder_box"
+            elif part["kind"] in ("mesh", "sweep"):
+                v = np.asarray(mesh["vertices"])
+                lo, hi = v.min(0), v.max(0)
+                if b.get("joint", {}).get("type") == "free":
+                    # Keep the reference point unchanged for the visual timeline.
+                    hi = np.maximum(abs(lo),abs(hi))
+                    lo = -hi
+                proxy = dict(id=part["id"], kind="box", pos=((hi+lo)*0.5).tolist(),
+                             size=(hi-lo).tolist(), density=mesh["density"],
+                             friction=mesh["friction"], rgba=mesh["rgba"])
+                part.clear()
+                part.update(proxy)
+                proxies[part["id"]] = "mesh_box"
+    physics["collision_proxies"] = proxies
+    model = NativeScene(physics)
+    if model.world._native.initial_penetration() > 0.002:
+        raise ValueError("初始碰撞穿透超过 2 mm，未修改当前版本")
+    for name, data in (("scene",scene),("baked",visual),("physics",physics)):
+        Path(folder,name+".json").write_bytes(json.dumps(data, allow_nan=False).encode())
+    return model
+
+
+class NativeScene:
+    def __init__(self, scene):
+        self.scene = scene
+        self.world = World.load(scene)
+        self.dt = self.world.timestep
+        self.nu = len(self.world.joints)
+        self.mass = {b["id"]:float(properties(b["parts"])[0]) for b in scene["bodies"]}
+        drives = {b["id"]:b.get("joint",{}) for b in scene["bodies"]}
+        self.limits = np.array([drives[k]["range"] for k in self.world.joints],float).reshape(-1,2)
+        self.indices = np.arange(self.nu)
+        self.proxies = scene.get("collision_proxies",{})
+
+    def poses(self, row):
+        view = self.world.replay_view(row["q"]) if row else self.world
+        try:
+            q = view.observe().qpos
+            transforms = {}
+            for name,(pos,axes) in zip(view.joints,view._native.link_frames(),strict=True):
+                xyzw = Rotation.from_matrix(np.array(axes).T).as_quat()
+                transforms[name] = [*pos,*np.roll(xyzw,1).tolist()]
+            for i,name in enumerate(view.free_bodies):
+                offset = self.nu + i*7
+                transforms[name] = q[offset:offset+7]
+            rows = []
+            for body in self.scene["bodies"]:
+                name = body["id"]
+                if name not in transforms:
+                    parent = transforms.get(body.get("parent"),[0,0,0])
+                    pos = np.asarray(parent[:3])+body.get("pos",[0,0,0])
+                    transforms[name] = [*pos.tolist(),1,0,0,0]
+                rows.append(transforms[name])
+            return rows
+        finally:
+            if row:
+                view.close()
+
+    def frame(self, row, az, el, dist, ratio):
+        az,el = np.deg2rad([az,el])
+        right = np.array([np.sin(az),-np.cos(az),0])
+        forward = np.array([np.cos(az)*np.cos(el),np.sin(az)*np.cos(el),np.sin(el)])
+        down = np.cross(forward,right)
+        origin = [0,0,0.25] - dist*max(0.82,1.14/ratio)*forward
+        height = round(min(720,960/ratio))
+        view = self.world.replay_view(row["q"]) if row else self.world
+        try:
+            rgb = view.render(round(height*ratio),height,origin=origin.tolist(),
+                              axes=np.stack((right,down,forward)).tolist())["rgb"]
+            out = io.BytesIO()
+            Image.fromarray(rgb).save(out,"JPEG",quality=90)
+            return out.getvalue()
+        finally:
+            if row:
+                view.close()
+
+
+def export_trace(folder, trace, output):
+    """Replay held controls and reject any export inconsistent with the timeline."""
+    import h5py
+    from .record import record
+    frames = trace["frames"][1:]
+    if not frames or any(not row.get("action") or row["tick"] != 10*(i+1)
+                         for i,row in enumerate(frames)):
+        raise ValueError("请先重新执行当前场景，生成完整动作序列")
+    record(folder/"physics.json", [r["action"] for r in frames], output, stride=10)
+    with h5py.File(output,"r+") as h:
+        for name,field in [("qpos","q"),("qvel","v")]:
+            if not np.allclose(h[name][:],[r[field] for r in frames],atol=1e-10,rtol=0):
+                raise ValueError("状态重放不一致，已取消导出")
+        h.attrs.update(revision=folder.name,controller=trace["mode"],
+                       success=bool(trace["success"]),replay_verified=True)
+        h.create_dataset("authored_json",data=np.frombuffer((folder/"scene.json").read_bytes(),"u1"))
+        h.create_dataset("trace_json",data=np.frombuffer(json.dumps(trace).encode(),"u1"))

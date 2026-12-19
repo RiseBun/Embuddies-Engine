@@ -229,6 +229,57 @@ impl World {
         self.model.frames(&self.state, &mut frames);
         self.bodies.iter().map(|b| b.shape(&frames)).collect()
     }
+    /// Derive a read-only replay world without touching live state or its snapshots.
+    pub fn replay(&self, q: &[f64]) -> Result<Self, &'static str> {
+        let n = self.state.q.len();
+        if n + 7 * self.bodies.iter().filter(|b| b.mass > 0.).count() != q.len()
+            || !q.iter().all(|x| x.is_finite())
+        {
+            return Err("invalid replay coordinates");
+        }
+        let mut copy = self.clone();
+        copy.state.q.copy_from_slice(&q[..n]);
+        for (b, pose) in copy
+            .bodies
+            .iter_mut()
+            .filter(|b| b.mass > 0.)
+            .zip(q[n..].chunks_exact(7))
+        {
+            b.p.copy_from_slice(&pose[..3]);
+            b.quat.copy_from_slice(&pose[3..]);
+            normalize(&mut b.quat)?;
+        }
+        copy.contacts.clear();
+        Ok(copy)
+    }
+    pub fn link_frames(&self) -> Vec<(V, R)> {
+        let mut frames = vec![self.model.root(); self.model.links.len()];
+        self.model.frames(&self.state, &mut frames);
+        frames.into_iter().map(|f| (f.p, f.r)).collect()
+    }
+    pub fn initial_penetration(&self) -> f64 {
+        let shapes = self.shapes();
+        let mut depth = 0.0_f64;
+        for (i, a) in self.bodies.iter().enumerate() {
+            for (j, b) in self.bodies.iter().enumerate().skip(i + 1) {
+                if Self::ignored(&self.model, a, b) {
+                    continue;
+                }
+                for (_, _, d) in hits(shapes[i], shapes[j]) {
+                    depth = depth.max(d)
+                }
+            }
+        }
+        depth
+    }
+    fn ignored(model: &Model, x: &Body, y: &Body) -> bool {
+        x.mass == 0.
+            && y.mass == 0.
+            && (x.link == y.link
+                || x.link.zip(y.link).is_some_and(|(i, j)| {
+                    model.links[i].parent == Some(j) || model.links[j].parent == Some(i)
+                }))
+    }
     pub fn bodies(&self) -> &[Body] {
         &self.bodies
     }
@@ -249,13 +300,7 @@ impl World {
                 for b in a + 1..bodies.len() {
                     let x = &bodies[a];
                     let y = &bodies[b];
-                    if x.mass == 0.
-                        && y.mass == 0.
-                        && (x.link == y.link
-                            || x.link.zip(y.link).is_some_and(|(i, j)| {
-                                m.links[i].parent == Some(j) || m.links[j].parent == Some(i)
-                            }))
-                    {
+                    if Self::ignored(m, x, y) {
                         continue;
                     }
                     for (point, n, depth) in hits(shapes[a], shapes[b]) {

@@ -2,7 +2,7 @@
 
 `emb-dynamics` is a Rust-only library, with no build script, FFI or third-party
 dependencies. Run `cargo test --locked -p emb-dynamics` without any simulator
-installation. The default Python build omits MuJoCo. The reference build uses 3.3.1 headers. See [native.md](native.md). Studio rendering and Panda tasks
+installation. The default Python build omits MuJoCo. The reference build uses 3.3.1 headers. See [native.md](native.md). Reference Studio rendering and Panda tasks
 continue to require MuJoCo. Blender is a separate authoring bridge.
 
 ## Position tracking
@@ -48,8 +48,7 @@ the isolated solver. Studio's contact training makes a separate job-local JSON
 with `cylinder_proxy: "box"` for bounding-box contacts, preserving cylinder mass
 and inertia. Other unsupported shapes fail. Use `--contacts` for native PPO/BC
 tracking, with one training JSON and one evaluation JSON. The default CLI
-example is a joint tracking task, not a grasp policy. Studio policy replay uses
-the reference simulator.
+example is a joint tracking task, not a grasp policy. Studio policy replay uses the selected runtime.
 
 Per tick the solver computes contacts before drifting poses, skips same-body
 and direct parent/child link pairs, and projects impulses through the joint

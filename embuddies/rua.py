@@ -11,7 +11,7 @@ def _predict(branches, plans):
     return start, monotonic_ns(), outcomes
 
 
-def advance(world, pool, prefix, tails, score, ttl=10.0):
+def advance(world, pool, prefix, tails, score, ttl=10.0, *, on_prefix=None):
     if (
         not prefix
         or not tails
@@ -30,6 +30,8 @@ def advance(world, pool, prefix, tails, score, ttl=10.0):
     ticks = []
     for i, ctrl in enumerate(prefix):
         ticks.append(world.step(ctrl, epoch=base.epoch, until=base.tick + i))
+    if on_prefix is not None:
+        on_prefix(ticks[-1], prefix[-1])
     started, finished, outcomes = future.result()
     ranked = [dict(**asdict(o), score=score(o.qpos)) for o in outcomes]
     if any(not isfinite(o["score"]) for o in ranked):

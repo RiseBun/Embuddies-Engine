@@ -5,7 +5,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import numpy as np
 from PIL import Image
-import mujoco as mj
+from . import _native
+from .native_studio import NativeScene, compile_native
 from . import load_model
 from . import World
 from .scene import compile_scene
@@ -83,6 +84,10 @@ def check(scene):
         raise ValueError("仿真步长超出范围")
 
 
+def limits(model):
+    return model.limits if isinstance(model, NativeScene) else model.actuator_ctrlrange
+
+
 def task(model, scene):
     if scene.get("robot") == "panda":
         return np.array([]), []
@@ -92,10 +97,12 @@ def task(model, scene):
     if (
         goal.shape != (model.nu,)
         or not np.isfinite(goal).all()
-        or np.any(goal < model.actuator_ctrlrange[:, 0])
-        or np.any(goal > model.actuator_ctrlrange[:, 1])
+        or np.any(goal < limits(model)[:, 0])
+        or np.any(goal > limits(model)[:, 1])
     ):
         raise ValueError("每个驱动都需要一个限位内的目标")
+    if isinstance(model, NativeScene):
+        return goal, model.indices
     return goal, model.jnt_qposadr[model.actuator_trnid[:, 0]]
 
 
@@ -103,10 +110,11 @@ def rollout(path, m, scene, policy=None):
     goal, idx = task(m, scene)
     if not m.nu:
         raise ValueError("场景没有驱动器")
-    lo, hi = m.actuator_ctrlrange.T
+    lo, hi = limits(m).T
     center, scale = (hi + lo) / 2, (hi - lo) / 2
-    vi = m.jnt_dofadr[m.actuator_trnid[:, 0]]
-    w = World.load(path, timestep=m.opt.timestep)
+    native = isinstance(m, NativeScene)
+    vi = idx if native else m.jnt_dofadr[m.actuator_trnid[:, 0]]
+    w = World.load(path, timestep=m.dt if native else m.opt.timestep)
     logs = []
     rows = []
     try:
@@ -115,9 +123,9 @@ def rollout(path, m, scene, policy=None):
         def score(q):
             return float(np.max(abs(np.asarray(q)[idx] - goal)))
 
-        def record(o):
+        def record(o, action=None):
             rows.append(
-                dict(tick=o.tick, q=list(o.qpos), v=list(o.qvel), error=score(o.qpos))
+                dict(tick=o.tick, action=action, q=list(o.qpos), v=list(o.qvel), error=score(o.qpos))
             )
 
         record(first)
@@ -130,7 +138,7 @@ def rollout(path, m, scene, policy=None):
                         [np.clip(q + k * (goal - q), lo, hi).tolist()] * 70
                         for k in (0.3, 0.5, 0.7, 0.85, 1.0, 1.1, 1.2, 1.35)
                     ]
-                    report = advance(w, pool, [ctrl] * 10, tails, score)
+                    report = advance(w, pool, [ctrl] * 10, tails, score, on_prefix=record)
                     logs.append(report)
                     ctrl = tails[report["selected"]][0]
                     count = 69
@@ -146,7 +154,7 @@ def rollout(path, m, scene, policy=None):
                 for i in range(count):
                     o = w.step(ctrl)
                     if o.tick % 10 == 0:
-                        record(o)
+                        record(o,ctrl)
         return dict(
             mode="RUA" if policy is None else "Policy",
             frames=rows,
@@ -158,12 +166,16 @@ def rollout(path, m, scene, policy=None):
 
 
 class Desk:
-    def __init__(self, root):
+    def __init__(self, root, runtime=None):
+        runtime = runtime or ("reference" if _native.HAS_MUJOCO else "rust")
+        if runtime not in ("reference", "rust") or (runtime == "reference" and not _native.HAS_MUJOCO):
+            raise ValueError("requested Studio runtime is unavailable")
+        self.native = runtime == "rust"
         self.root = Path(root).resolve()
         self.root.mkdir(exist_ok=True, parents=True)
         self.worker = None
         self.renderer = None
-        self.history = self.root / "history.json"
+        self.history = self.root / ("history-rust.json" if self.native else "history.json")
         self.revisions = read(self.history) if self.history.exists() else []
         if self.revisions:
             self.select(self.revisions[-1])
@@ -171,6 +183,8 @@ class Desk:
             self.publish(design(DEFAULT), DEFAULT, "初始场景")
 
     def close(self):
+        if self.native and hasattr(self, "model"):
+            self.model.world.close()
         if self.renderer:
             self.renderer.close()
         self.renderer = None
@@ -183,7 +197,8 @@ class Desk:
         if key not in self.revisions:
             raise ValueError("未知版本")
         folder = self.root / key
-        model = load_model(folder / "world.xml")
+        model = (NativeScene(read(folder / "physics.json")) if self.native
+                 else load_model(folder / "world.xml"))
         meta = read(folder / "meta.json")
         scene = read(folder / "scene.json")
         self.close()
@@ -203,21 +218,27 @@ class Desk:
         key = secrets.token_hex(8)
         folder = self.root / key
         with tempfile.TemporaryDirectory(dir=self.root) as stage:
-            if scene.get("robot") == "panda":
-                from .manip import compile_cell
-
-                if not os.getenv("EMB_PANDA_XML"):
-                    raise ValueError("请先配置 EMB_PANDA_XML")
-                m = compile_cell(scene, stage, os.environ["EMB_PANDA_XML"])
+            if self.native:
+                m = compile_native(scene, stage)
+                task(m, scene)
+                m.world.close()
             else:
-                m = compile_scene(scene, stage)
-            task(m, scene)
-            d = mj.MjData(m)
-            if m.nkey:
-                mj.mj_resetDataKeyframe(m, d, 0)
-            mj.mj_forward(m, d)
-            if any(c.dist < -0.002 for c in d.contact):
-                raise ValueError("初始碰撞穿透超过 2 mm，未修改当前版本")
+                import mujoco as mj
+                if scene.get("robot") == "panda":
+                    from .manip import compile_cell
+
+                    if not os.getenv("EMB_PANDA_XML"):
+                        raise ValueError("请先配置 EMB_PANDA_XML")
+                    m = compile_cell(scene, stage, os.environ["EMB_PANDA_XML"])
+                else:
+                    m = compile_scene(scene, stage)
+                task(m, scene)
+                d = mj.MjData(m)
+                if m.nkey:
+                    mj.mj_resetDataKeyframe(m, d, 0)
+                mj.mj_forward(m, d)
+                if any(c.dist < -0.002 for c in d.contact):
+                    raise ValueError("初始碰撞穿透超过 2 mm，未修改当前版本")
             meta = dict(note=note, plan=plan, created=time.time())
             Path(stage, "meta.json").write_bytes(encoded(meta))
             os.replace(stage, folder)
@@ -260,6 +281,8 @@ class Desk:
         )
 
     def train(self, mode, updates, backend="rust", worlds=None):
+        if self.native and backend not in ("contacts","independent"):
+            raise ValueError("原生工作台支持 Rust 关节训练和接触训练")
         if worlds is None:
             worlds = 128 if backend == "warp" else (8 if os.name == "nt" else 32)
         if type(worlds) is not int or not 1 <= worlds <= (
@@ -275,6 +298,8 @@ class Desk:
         if not self.model.nu:
             raise ValueError("缺少可训练关节")
         data = self.folder / ("scene.json" if backend in ("contacts","independent") else "world.xml")
+        if self.native:
+            data = self.folder / "physics.json"
         out = self.folder / ("job-" + secrets.token_hex(5))
         out.mkdir()
         args = [
@@ -304,7 +329,7 @@ class Desk:
         elif backend in ("rust", "independent", "contacts"):
             if backend == "contacts":
                 from .contact import compile_contact
-                native_scene = dict(self.scene, cylinder_proxy="box")
+                native_scene = self.model.scene if self.native else dict(self.scene, cylinder_proxy="box")
                 compile_contact(native_scene)
                 native_path = out / "contact-scene.json"
                 atomic(native_path, encoded(native_scene))
@@ -357,7 +382,8 @@ class Desk:
             def policy(x):
                 return net(torch.tensor(x, dtype=torch.float32)).tanh().detach().numpy()
 
-        result = rollout(self.folder / "world.xml", self.model, self.scene, policy)
+        source = self.folder / ("physics.json" if self.native else "world.xml")
+        result = rollout(source, self.model, self.scene, policy)
         atomic(self.folder / "trace.json", encoded(result))
         self.play = result
 
@@ -382,18 +408,20 @@ class Desk:
             history=self.revisions,
             meta=self.meta,
             name=str(self.scene.get("name", "导入场景"))[:48],
-            dt=m.opt.timestep,
+            runtime="rust" if self.native else "reference",
+            proxies=m.proxies if self.native else {},
+            dt=m.dt if self.native else m.opt.timestep,
             contact=(
                 self.scene["task"]["kind"]
                 if self.scene.get("robot") == "panda"
                 else None
             ),
-            panda=bool(os.getenv("EMB_PANDA_XML")),
+            panda=not self.native and bool(os.getenv("EMB_PANDA_XML")),
             nu=m.nu,
             bodies=[
                 dict(
                     id=b["id"],
-                    mass=float(m.body(b["id"]).mass[0]),
+                    mass=m.mass[b["id"]] if self.native else float(m.body(b["id"]).mass[0]),
                     pos=b.get("pos", [0, 0, 0]),
                     joint=b.get("joint", {}).get("type", "fixed"),
                     parts=[part(b, p) for p in b["parts"]],
@@ -401,17 +429,24 @@ class Desk:
                 for b in self.scene["bodies"]
             ],
             goals=task(m, self.scene)[0].tolist() if m.nu else [],
-            limits=m.actuator_ctrlrange.tolist(),
+            limits=limits(m).tolist(),
             trace=self.play,
             trained=any(self.folder.glob("job-*/report.json")),
             job=self.job(),
             default_worlds=8 if os.name == "nt" else 32,
-            warp=bool(os.getenv("EMB_WARP_PATH")),
+            warp=not self.native and bool(os.getenv("EMB_WARP_PATH")),
         )
 
     def frame(self, frame, az, el, dist, ratio=1.6):
         m = self.model
         ratio = round(max(0.6, min(ratio, 2.6)), 2)
+        if self.native:
+            row = None
+            if self.play and frame >= 0:
+                rows = self.play["frames"]
+                row = rows[min(frame,len(rows)-1)]
+            return m.frame(row,az,el,dist,ratio)
+        import mujoco as mj
         height = round(min(1024, 1120 / ratio))
         width = round(ratio * height)
         if (

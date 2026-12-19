@@ -1,0 +1,84 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+from fastapi.testclient import TestClient
+from embuddies.studio import create
+
+
+class NativeStudio(unittest.TestCase):
+    def setUp(self):
+        storage = tempfile.TemporaryDirectory()
+        self.addCleanup(storage.cleanup)
+        self.root = Path(storage.name)
+        self.client = TestClient(create(self.root,runtime="rust"),base_url="http://localhost:8096")
+        self.client.__enter__()
+        self.addCleanup(self.client.__exit__,None,None,None)
+        self.state = self.client.get("/state").json()
+
+    def get(self,path,**params):
+        r = self.client.get(path,params=dict(key=self.state["key"],**params))
+        self.assertEqual(r.status_code,200,r.content[:100])
+        return r
+
+    def post(self,op,data,code=200):
+        r = self.client.post("/action/"+op,params=dict(key=self.state["key"]),
+                             headers={"X-Studio":self.state["nonce"]},json=data)
+        self.assertEqual(r.status_code,code,r.content[:240])
+        if code==200:
+            self.state = r.json()
+
+    def test_kinematics_and_timeline(self):
+        self.assertEqual(self.state["runtime"],"rust")
+        self.assertFalse(list(self.root.rglob("*.xml")))
+        self.assertIn("hub1",self.state["proxies"])
+        self.post("rua",{})
+        trace = self.state["trace"]
+        self.assertTrue(trace["success"])
+        self.assertEqual(len(trace["branches"]),6)
+        self.assertTrue(all(len(b["outcomes"])==8 for b in trace["branches"]))
+        poses = self.get("/visual").json()["poses"]
+        self.assertEqual(len(poses),len(trace["frames"]))
+        self.assertEqual(trace["frames"][-1]["tick"],480)
+        self.assertFalse(np.allclose(poses[0][4],poses[-1][4]))
+        np.testing.assert_allclose(poses[-1][2][:3],[-0.22,0,0.18])
+        first = self.get("/frame",step=0).content
+        self.assertEqual(first[:2],b"\xff\xd8")
+        self.assertNotEqual(first,self.get("/frame",step=42).content)
+        self.assertEqual(first,self.get("/frame",step=0).content)
+        import h5py, io
+        export = self.client.post("/action/dataset",params=dict(key=self.state["key"]),
+                                  headers={"X-Studio":self.state["nonce"]},json={})
+        self.assertEqual(export.status_code,200,export.content[:100])
+        with h5py.File(io.BytesIO(export.content)) as h:
+            self.assertTrue(h.attrs["replay_verified"])
+            np.testing.assert_array_equal(h["tick"][:],np.arange(10,481,10))
+            self.assertEqual(h["rgb"].shape,(48,120,160,3))
+            np.testing.assert_allclose(h["qpos"][:],[f["q"] for f in trace["frames"][1:]])
+
+    def test_transactions(self):
+        original = self.state["key"]
+        self.post("edit",dict(id="cover1",pos=[0,-0.053,0],density=1120,
+                              color="#996677",scale=1,friction=0.5))
+        self.assertNotEqual(self.state["key"],original)
+        self.post("restore",dict(revision=original))
+        self.assertEqual(self.state["key"],original)
+        scene = self.get("/file/scene.json").json()
+        scene["bodies"][-1]["pos"] = [0,0,0.08]
+        self.post("json",scene,422)
+        self.assertEqual(self.client.get("/state").json()["key"],original)
+        self.post("cell",{},422)
+        self.post("train",dict(mode="ppo",backend="warp",updates=1),422)
+        self.post("preset",dict(joints=5))
+        self.assertEqual(self.state["nu"],5)
+        self.assertEqual(self.get("/file/physics.json").json()["cylinder_proxy"],"box")
+
+    def test_stl(self):
+        import trimesh as tm
+        resp = self.client.post("/action/stl",params=dict(key=self.state["key"]),
+             headers={"X-Studio":self.state["nonce"]},content=tm.creation.box().export(file_type="stl"))
+        self.assertEqual(resp.status_code,200,resp.content[:160])
+        self.state = resp.json()
+        self.assertIn("mesh_box",self.state["proxies"].values())
+        self.assertEqual(self.get("/visual").json()["scene"]["bodies"][-1]["parts"][0]["kind"],"mesh")

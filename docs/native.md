@@ -2,7 +2,7 @@
 
 The default Python build contains Rust dynamics, scene transactions, geometry
 sweeps, branching and the CPU sensor. It does not compile the MuJoCo bridge.
-The reference build contains all of these plus the MJCF bridge for full Studio,
+The native wheel supports [Studio](../STUDIO.md) via the studio extra. The reference build adds the MJCF bridge for
 Panda, legacy collection and verification. Both wheels use the same package
 name and version. Install only one per environment. Run installed commands
 outside the source tree to avoid loading a stale local extension.
@@ -13,7 +13,7 @@ Use Rust and Python 3.10 or newer. From the repository root choose one build.
 
 ```sh
 # Native
-python -m pip install ".[learning]"
+python -m pip install ".[learning,studio]"
 # OR reference and Studio
 python -m pip install "mujoco==3.3.1" "maturin>=1.8,<2"
 python -m pip install --no-build-isolation --config-settings="build-args=--features reference" ".[learning,studio]"
@@ -32,6 +32,7 @@ the world, sensor and recorder suite plus a short PPO test.
 
 ```sh
 emb-engine doctor
+emb-studio --runtime rust --root runs/native --port 8098  # separate terminal
 emb-engine native-demo sample
 emb-engine record sample/scene.json sample/actions.json episode.h5 --stride 10
 emb-engine train training --contacts --worlds 8 --updates 10

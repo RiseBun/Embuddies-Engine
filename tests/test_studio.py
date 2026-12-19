@@ -198,3 +198,26 @@ class TestStudio(unittest.TestCase):
         changed=mj.MjModel.from_xml_string(read("world.xml").decode())
         for prop in ("body_mass","body_inertia","geom_contype","geom_conaffinity","geom_friction","geom_size"):
             np.testing.assert_allclose(getattr(m,prop),getattr(changed,prop),atol=1e-12)
+
+    def test_rust_view_matches_reference_kinematics(self):
+        import mujoco as mj
+        from embuddies.native_studio import compile_native
+        from scipy.spatial.transform import Rotation
+        scene = design(DEFAULT)
+        m = compile_scene(scene,self.path/"ref")
+        d = mj.MjData(m)
+        model = compile_native(scene, self.path)
+        self.addCleanup(model.world.close)
+        self.assertEqual(model.nu,m.nu)
+        for q in ([0,0,0],[0.2,-0.4,0.17],[-0.75,0.11,0.88]):
+            pose = list(model.world.observe().qpos)
+            pose[:3] = q
+            pose[3:6] = [0.24,0.19,0.14]
+            d.qpos[:] = pose
+            mj.mj_forward(m,d)
+            rows = model.poses({"q":pose})
+            for row,body in zip(rows,scene["bodies"],strict=True):
+                ref = d.body(body["id"])
+                np.testing.assert_allclose(row[:3],ref.xpos,atol=1e-10,rtol=0)
+                rotation = Rotation.from_quat(np.roll(row[3:],-1)).as_matrix()
+                np.testing.assert_allclose(rotation,ref.xmat.reshape(3,3),atol=1e-10,rtol=0)

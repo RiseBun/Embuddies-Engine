@@ -47,7 +47,11 @@ class Branches:
             or any(len(seq) != steps for seq in action_sequences)
         ):
             raise ValueError("expected [count, steps, nu]")
-        results = self.world._native.rollout(self.snapshot.physics, action_sequences)
+        native = self.world._native
+        if self.world.backend == "rust":
+            with self.world.lock:
+                native = native.detached()
+        results = native.rollout(self.snapshot.physics, action_sequences)
         return [BranchOutcome(i, tuple(q)) for i, q in enumerate(results)]
 
 
@@ -122,6 +126,21 @@ class World:
         self.events = deque(maxlen=4096)
         self._epoch = 0
         return self
+
+    def replay_view(self, qpos):
+        """Create an isolated pose view for native sensor rendering."""
+        from copy import copy
+        if self.backend != "rust":
+            raise ValueError("replay_view requires native scene")
+        with self.lock:
+            view = copy(self)
+            view._native = self._native.replay(qpos)
+            view.lock = RLock()
+            view.controller, view.task = {}, deepcopy(self.task)
+            view.events = deque(maxlen=4096)
+            view.rng = deepcopy(self.rng)
+            view._epoch = 0
+            return view
 
     def render(self, width=320, height=240, *, intrinsics=None, origin=None, axes=None):
         """Render metric depth, part IDs, world normals and shaded RGB at one tick."""

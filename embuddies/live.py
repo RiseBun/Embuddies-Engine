@@ -4,10 +4,9 @@ import json, tempfile, os
 from threading import RLock
 from pathlib import Path
 import numpy as np
-import mujoco as mj
 from . import load_model
 from . import World, native_library
-from ._native import scene_transaction, relocate
+from ._native import scene_transaction
 from .scene import compile_scene
 
 
@@ -61,6 +60,7 @@ class Session:
                 stage = Path(stage)
                 xml = stage / "world.xml"
                 if all(k in bodies and set(v) == {"pos"} for k, v in changes.items()):
+                    from ._native import relocate
                     lib = native_library()
                     xml.write_text(
                         relocate(

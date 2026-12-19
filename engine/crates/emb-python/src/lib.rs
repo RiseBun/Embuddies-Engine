@@ -71,9 +71,24 @@ fn compose_pose(
 fn sweep(profile: Vec<[f64; 2]>, path: Vec<[f64; 3]>) -> PyResult<emb_geometry::sweep::Mesh> {
     emb_geometry::sweep::sweep(profile, path).map_err(PyValueError::new_err)
 }
+#[pyfunction]
+fn primitive(kind: &str, size: [f64; 3]) -> PyResult<emb_geometry::sweep::Mesh> {
+    emb_geometry::solid::primitive(kind, size).map_err(PyValueError::new_err)
+}
+#[pyfunction]
+fn solid_mesh(
+    mesh: emb_geometry::sweep::Mesh,
+    scale: [f64; 3],
+    quat: [f64; 4],
+    pos: [f64; 3],
+) -> PyResult<emb_geometry::sweep::Mesh> {
+    emb_geometry::solid::transform(mesh, scale, quat, pos).map_err(PyValueError::new_err)
+}
 mod articulations;
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(primitive, m)?)?;
+    m.add_function(wrap_pyfunction!(solid_mesh, m)?)?;
     m.add_function(wrap_pyfunction!(sweep, m)?)?;
     m.add_function(wrap_pyfunction!(joint_spec, m)?)?;
     m.add_function(wrap_pyfunction!(compose_pose, m)?)?;

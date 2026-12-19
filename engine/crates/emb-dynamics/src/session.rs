@@ -8,6 +8,7 @@ pub struct Snapshot {
     world: World,
 }
 
+#[derive(Clone)]
 pub struct Session {
     identity: Arc<()>,
     world: World,

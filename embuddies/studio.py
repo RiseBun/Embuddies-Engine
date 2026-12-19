@@ -8,18 +8,15 @@ import numpy as np
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import Response, FileResponse, JSONResponse
-from . import _native
-if not _native.HAS_MUJOCO:
-    raise RuntimeError("Full Studio requires a wheel built with --features reference. See STUDIO.md.")
 from .desk import Desk, geometry, encoded, change
 from .design import DEFAULT, Plan, OperationPlan, design, request_plan, rgba
 
 WEB = Path(__file__).parent / "web"
 
 
-def create(root, endpoint="http://127.0.0.1:8000/v1", model="Qwen/Qwen3.8-27B-FP8"):
+def create(root, endpoint="http://127.0.0.1:8000/v1", model="Qwen/Qwen3.8-27B-FP8", runtime=None):
     nonce = secrets.token_urlsafe(32)
-    d = Desk(root)
+    d = Desk(root,runtime)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -88,8 +85,12 @@ def create(root, endpoint="http://127.0.0.1:8000/v1", model="Qwen/Qwen3.8-27B-FP
 
     @app.get("/visual")
     async def visual(key: str):
-        import mujoco as mj
         d.guard(key)
+        if d.native:
+            rows = d.play["frames"] if d.play else [None]
+            return dict(scene=d.scene,baked=json.loads((d.folder/"baked.json").read_bytes()),
+                        poses=[d.model.poses(row) for row in rows])
+        import mujoco as mj
         if d.scene.get("robot") == "panda":
             return {"native":True}
         m=d.model
@@ -127,7 +128,7 @@ def create(root, endpoint="http://127.0.0.1:8000/v1", model="Qwen/Qwen3.8-27B-FP
                 return Response(status_code=404)
             return FileResponse(done[-1].with_name(name), filename=name)
         if (
-            name not in ["scene.json", "world.xml", "trace.json", "baked.json"]
+            name not in ["scene.json", "world.xml", "physics.json", "trace.json", "baked.json"]
             or not (d.folder / name).exists()
         ):
             return Response(status_code=404)
@@ -156,6 +157,22 @@ def create(root, endpoint="http://127.0.0.1:8000/v1", model="Qwen/Qwen3.8-27B-FP
                 return Response(status_code=413)
         d.guard(key)
         p = {} if op == "stl" else json.loads(data)
+        if op == "dataset":
+            import tempfile
+            from starlette.background import BackgroundTask
+            from .native_studio import export_trace
+            if not d.native or not d.play:
+                raise ValueError("请先在 Rust 工作台执行仿真")
+            tmp = tempfile.TemporaryDirectory()
+            output = Path(tmp.name)/"trajectory.h5"
+            try:
+                await asyncio.to_thread(export_trace,d.folder,d.play,output)
+                return FileResponse(output,filename=f"{key}.h5",background=BackgroundTask(tmp.cleanup))
+            except BaseException:
+                tmp.cleanup()
+                raise
+        if d.native and (op == "cell" or (op == "generate" and p.get("operation"))):
+            raise ValueError("Panda 任务请使用参考工作台")
         if op == "generate":
             prompt = p["prompt"].strip()
             if not 1 <= len(prompt) <= 500:
@@ -288,7 +305,7 @@ def create(root, endpoint="http://127.0.0.1:8000/v1", model="Qwen/Qwen3.8-27B-FP
             d.publish(s, None, "修改关节目标")
         elif op == "train":
             d.train(
-                p["mode"], int(p["updates"]), p.get("backend", "rust"), p.get("worlds")
+                p["mode"], int(p["updates"]), p.get("backend", "contacts" if d.native else "rust"), p.get("worlds")
             )
         elif op == "stop":
             if d.worker and d.worker[0].poll() is None:
@@ -311,12 +328,13 @@ def create(root, endpoint="http://127.0.0.1:8000/v1", model="Qwen/Qwen3.8-27B-FP
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--root", type=Path, default=Path("runs/studio"))
+    p.add_argument("--runtime", choices=["reference","rust"])
     p.add_argument("--port", type=int, default=8096)
     p.add_argument("--endpoint", default="http://127.0.0.1:8000/v1")
     p.add_argument("--model", default="Qwen/Qwen3.8-27B-FP8")
     a = p.parse_args()
     uvicorn.run(
-        create(a.root, a.endpoint, a.model),
+        create(a.root, a.endpoint, a.model, a.runtime),
         host="127.0.0.1",
         port=a.port,
         access_log=False,

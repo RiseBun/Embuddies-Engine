@@ -323,6 +323,29 @@ impl Dynamics {
             .map(|data| pyo3::types::PyBytes::new(py, data))
             .collect())
     }
+    fn detached(&self) -> PyResult<Self> {
+        Ok(Self {
+            session: Some(self.get()?.clone()),
+            dt: self.dt,
+        })
+    }
+    fn replay(&self, q: Vec<f64>) -> PyResult<Self> {
+        let world = self
+            .get()?
+            .world()
+            .replay(&q)
+            .map_err(PyValueError::new_err)?;
+        Ok(Self {
+            session: Some(Session::new(world)),
+            dt: self.dt,
+        })
+    }
+    fn link_frames(&self) -> PyResult<Vec<(V, [V; 3])>> {
+        Ok(self.get()?.world().link_frames())
+    }
+    fn initial_penetration(&self) -> PyResult<f64> {
+        Ok(self.get()?.world().initial_penetration())
+    }
     fn close(&mut self) {
         self.session = None;
     }

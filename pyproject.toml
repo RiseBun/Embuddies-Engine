@@ -14,7 +14,7 @@ dependencies = [
 [project.optional-dependencies]
 learning = ["torch>=2.5"]
 reference = ["mujoco==3.3.1"]
-studio = ["mujoco==3.3.1","fastapi>=0.115","uvicorn>=0.31","pydantic>=2.8","httpx>=0.27"]
+studio = ["fastapi>=0.115","uvicorn>=0.31","pydantic>=2.8","httpx>=0.27"]
 
 [project.scripts]
 emb-engine = "embuddies.__main__:main"

@@ -30,7 +30,7 @@ for(const b of document.querySelectorAll('nav button'))b.onclick=()=>{tab(b.data
 function choose(b,p,btn){
  selected=p;$('finish').value=p.finish||'auto';$('draft').hidden=true;if(loaded===S.key)viewport?.select(p.id);
  document.querySelectorAll('#tree button').forEach(x=>x.classList.toggle('chosen',btn===x));
- $('part').textContent=p.id;$('body').textContent=b.id+' · '+p.kind+' · 刚体质量 '+num(b.mass)+' kg';
+ $('part').textContent=p.id;$('body').textContent=b.id+' · '+p.kind+' · 刚体质量 '+num(b.mass)+' kg'+(S.proxies?.[p.id]?' · 盒体碰撞近似':'');
  $('color').value=paint(p.color);$('scale').value=1;$('density').value=p.density;$('friction').value=p.friction;
  for(const [key,vec] of [['position',p.pos],['origin',b.pos]])$(key).replaceChildren(...vec.map((v,i)=>{
  const label=el('label','XYZ'[i]),input=el('input');input.type='number';input.step=.01;input.value=v;label.append(input);return label
@@ -53,7 +53,14 @@ function renderTree(){
 }
 function setState(state){
  pause();if(!S)$('worlds').value=state.default_worlds;S=state;step=0;
- $('title').textContent=S.name;$('status').textContent='● 引擎在线';
+ const rust=S.runtime==='rust';
+ $('title').textContent=S.name;$('status').textContent=rust?'● Rust 原生':'● MuJoCo 参考';
+ for(const option of $('download').options){
+  option.hidden=rust?['world.xml','paired.json','rust.json','warp.json'].includes(option.value):['physics.json','trajectory.h5'].includes(option.value)
+ }
+ for(const option of $('backend').options)option.hidden=rust&&['rust','warp'].includes(option.value);
+ if(rust&&!$('backend').dataset.initialized){$('backend').value='contacts';$('backend').dataset.initialized='1'}
+ $('viewname').textContent=physical?(rust?'RUST':'MUJOCO'):'STUDIO';
  $('wp').disabled=!S.warp; $('source').textContent=S.meta.note;$('dims').textContent=' / '+S.nu+' DOF';$('count').textContent=S.bodies.length+' 个刚体';
  $('history').replaceChildren(...S.history.map((v,i)=>new Option('v'+(i+1),v,false,v===S.key)).reverse());
  $('joints').replaceChildren(...S.goals.map((v,i)=>{
@@ -129,7 +136,19 @@ $('upload').onchange=async e=>{
  try{if(file.name.toLowerCase().endsWith('.stl'))await action('stl',file);else await action('json',JSON.parse(await file.text()))}
  catch(e){message('文件解析失败：'+e.message)}
 };
-$('download').onchange=e=>{const name=e.target.value;e.target.value='';if((name==='policy.pt'||name==='report.json')&&!S.trained)return message('当前版本没有策略');if(['warp.json','rust.json','paired.json'].includes(name)&&!S.paired)return message('当前版本还没有双后端复测');if(name==='trace.json'&&!S.trace)return message('请先执行一次仿真');if(name)location.href='/file/'+name+'?key='+S.key};
+async function downloadTrajectory(){
+ if(!S.trace)return message('请先执行 RUA 或策略回放');
+ if(busy)return;
+ const key=S.key;busy=true;message('正在重放动作并校验传感器数据…',0);
+ try{
+  const r=await fetch('/action/dataset?key='+key,{method:'POST',headers:{'X-Studio':S.nonce},body:'{}'});
+  if(!r.ok)throw Error((await r.json()).error||r.statusText);
+  const link=el('a');link.href=URL.createObjectURL(await r.blob());link.download=key+'.h5';
+  link.click();setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+  message('轨迹重放验证通过，已提交下载');
+ }catch(e){message(e.message)}finally{busy=false}
+}
+$('download').onchange=e=>{const name=e.target.value;e.target.value='';if(name==='trajectory.h5')return downloadTrajectory();if((name==='policy.pt'||name==='report.json')&&!S.trained)return message('当前版本没有策略');if(['warp.json','rust.json','paired.json'].includes(name)&&!S.paired)return message('当前版本还没有双后端复测');if(name==='trace.json'&&!S.trace)return message('请先执行一次仿真');if(name)location.href='/file/'+name+'?key='+S.key};
 $('backend').onchange=()=>{
  const warp=$('backend').value==='warp';
  $('worlds').max=warp?1024:256;
@@ -199,7 +218,7 @@ $('next').onclick=()=>{pause();seek(Math.min(S.trace.frames.length-1,step+1))};
 let viewport,loaded=null,attempt=0,physical=false;
 function fallback(){
  physical=true;$('modelview').hidden=true;$('render').hidden=false;$('physics').classList.add('on');
- $('physics').textContent='MuJoCo';$('lights').disabled=$('gridbtn').disabled=true;
+ $('physics').textContent=S?.runtime==='rust'?'Rust':'MuJoCo';$('lights').disabled=$('gridbtn').disabled=true;
  if(S)draw()
 }
 function clearPreview(){
@@ -235,10 +254,10 @@ function viewMode(){
  if(!loaded||!viewport)return;
  $('modelview').hidden=physical;$('render').hidden=!physical;
  $('physics').classList.toggle('on',physical);
- $('physics').textContent=physical?'MuJoCo':'材质视图';
+ $('physics').textContent=physical?(S.runtime==='rust'?'Rust':'MuJoCo'):'材质视图';
  $('lights').disabled=$('gridbtn').disabled=physical;
  $('raw').hidden=!physical;
- $('viewname').textContent=physical?'MUJOCO':'STUDIO';
+ $('viewname').textContent=physical?(S.runtime==='rust'?'RUST':'MUJOCO'):'STUDIO';
  draw()
 }
 try{
@@ -251,7 +270,7 @@ try{
   move:(v,free)=>{tab('edit');const b=S.bodies.find(o=>o.id===selected.body);document.querySelectorAll(free?'#origin input':'#position input').forEach((o,i)=>o.value=+(v[i]+(free?b.pos[i]:0)).toFixed(6));$('draft').hidden=false}
  })
 }catch(e){console.warn(e);fallback()}
-$('physics').onclick=()=>{if(!loaded)return message('当前仅支持 MuJoCo 视图');physical=!physical;viewMode()};
+$('physics').onclick=()=>{if(!loaded)return message('当前仅支持物理视图');physical=!physical;viewMode()};
 $('lights').oninput=e=>viewport?.lighting(+e.target.value);
 $('gridbtn').onclick=()=>viewport?.grid($('gridbtn').classList.toggle('on'));
 $('discard').onclick=clearPreview;
