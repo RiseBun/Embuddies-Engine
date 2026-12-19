@@ -65,3 +65,24 @@ Run `python /path/to/scripts/verify_camera_replay.py` from outside the repo
 with the native-only wheel and EMB_PANDA_XML. This records a ten-frame
 Panda motion, unsets the asset location and verifies all four image channels
 and label order for every frame using the embedded meshes.
+
+## Standalone Rust worker
+
+Build with `cargo build --locked --release -p emb-cli` and use the resulting
+binary directly. No Python interpreter is required for these two commands.
+
+```sh
+emb mesh recipe.json part.stl
+emb capture part.stl inspection --finish satin --workers 6
+```
+
+Use --scale 0.001 for millimetre OBJ or STL inputs. The second argument
+must be a new folder. The camera frames the asset in its original coordinate
+system with Z up, above a synthetic support. The surface may be open.
+The 640 by 480 outputs are rgb.bmp, depth.f32, ids.u16, normal.f32 and
+camera.json (written last). Raw files are little-endian, row-major, starting
+at the top left. Background, support and object IDs are 0, 1 and 2.
+The metadata gives pixel intrinsics and world axes. At pixel (u,v) with
+positive depth z the world point is origin + z * (forward + (u-cx)/fx *
+right + (v-cy)/fy * down). No physics step or image generation service
+is involved in this single asset inspection.

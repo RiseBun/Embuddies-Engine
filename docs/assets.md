@@ -65,8 +65,8 @@ cold one) to compare vertex sets, volumes, inertial properties and warm timing.
 ## Standalone Rust CLI
 
 Build with `cargo build --release --locked -p emb-cli`. Use the binary in
-the release directory (not the Python console script). Only the mesh
-subcommand runs independently of Python. For example, put
+the release directory (not the Python console script). The mesh and [capture](camera.md)
+subcommands run independently of Python. For example, put
 `{"kind":"box","size":[0.04,0.06,0.08]}` in recipe.json.
 
 ```sh

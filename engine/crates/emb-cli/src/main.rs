@@ -1,5 +1,13 @@
+mod capture;
 mod mesh;
 fn main() {
+    if std::env::args_os().nth(1).is_some_and(|s| s == "capture") {
+        if let Err(message) = capture::run(std::env::args_os().skip(2)) {
+            eprintln!("emb capture: {message}");
+            std::process::exit(2)
+        }
+        return;
+    }
     if std::env::args_os().nth(1).is_some_and(|s| s == "mesh") {
         if let Err(message) = mesh::run(std::env::args_os().skip(2)) {
             eprintln!("emb mesh: {message}");
