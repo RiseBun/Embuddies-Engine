@@ -17,6 +17,7 @@ pub struct Action {
 pub enum Command {
     Read,
     Step(Action),
+    Advance(Action, u32),
     Pause,
     Resume,
     Restore(Tick, emb_physics::Snapshot),

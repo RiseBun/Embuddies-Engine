@@ -1,12 +1,12 @@
 """Portable scene graph. SI units, local body frames, wxyz rotations."""
 
-import json, re
+import json
 import xml.etree.ElementTree as ET
 from copy import deepcopy
 from pathlib import Path
 import numpy as np
 import trimesh as tm
-from ._native import sweep
+from ._native import sweep, scene_transaction
 
 
 def edit(scene, body, part, **changes):
@@ -53,18 +53,8 @@ def mesh(p, root):
 
 
 def bake(scene, root=Path(".")):
-    out = deepcopy(scene)
-    ids = set()
+    out = json.loads(scene_transaction(json.dumps(scene, allow_nan=False), "{}")[0])
     for b in out["bodies"]:
-        if b.get("parent") and b["parent"] not in ids:
-            raise ValueError("parent must precede child")
-        if not b["parts"]:
-            raise ValueError("empty body")
-        for obj in [b, *b["parts"]]:
-            key = obj["id"]
-            if key in ids or not re.fullmatch("[A-Za-z][A-Za-z0-9_]{0,45}", key):
-                raise ValueError("invalid or duplicate id " + key)
-            ids.add(key)
         for i, p in enumerate(b["parts"]):
             m = mesh(p, Path(root))
             b["parts"][i] = dict(
@@ -147,6 +137,7 @@ def compile_scene(scene, folder, root=Path(".")):
                 axis=fmt(j["axis"]),
                 range=limits,
                 damping=fmt(j.get("damping", 2)),
+                armature=fmt(j.get("armature", 0)),
             )
             if "kp" in j:
                 add(

@@ -1,3 +1,4 @@
+mod batch;
 use emb_agent::{Action, Command, Observation};
 use emb_physics::Snapshot;
 use emb_runtime::Runtime;
@@ -211,6 +212,34 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(joint_spec, m)?)?;
     m.add_function(wrap_pyfunction!(compose_pose, m)?)?;
     m.add_function(wrap_pyfunction!(mug, m)?)?;
+    m.add_function(wrap_pyfunction!(scene_transaction, m)?)?;
+    m.add_function(wrap_pyfunction!(install_asset, m)?)?;
+    m.add_function(wrap_pyfunction!(relocate, m)?)?;
+    m.add_class::<batch::Batch>()?;
     m.add_class::<Native>()?;
     m.add_class::<State>()
+}
+#[pyfunction]
+fn scene_transaction(source: &str, edits: &str) -> PyResult<(String, String)> {
+    emb_world::graph::transaction(source, edits).map_err(PyValueError::new_err)
+}
+#[pyfunction]
+fn install_asset(
+    py: Python<'_>,
+    source: String,
+    cache: String,
+    digest: String,
+) -> PyResult<String> {
+    py.allow_threads(|| emb_world::graph::install(source.as_ref(), cache.as_ref(), &digest))
+        .map_err(PyValueError::new_err)
+}
+#[pyfunction]
+fn relocate(
+    py: Python<'_>,
+    lib: String,
+    path: String,
+    edits: Vec<(String, [f64; 3])>,
+) -> PyResult<String> {
+    py.allow_threads(|| emb_physics::MujocoRuntime::load(lib)?.relocate(&path, edits))
+        .map_err(PyValueError::new_err)
 }

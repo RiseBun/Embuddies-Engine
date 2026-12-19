@@ -35,6 +35,21 @@ impl<'a> World<'a> {
                 self.tick = t;
                 self.epoch += 1;
             }
+            Command::Advance(a, n) => {
+                if self.paused
+                    || a.epoch != self.epoch
+                    || n == 0
+                    || n > 1000
+                    || self.tick.saturating_add(n as u64 - 1) > a.until
+                {
+                    return Err("invalid advance".into());
+                }
+                self.sim.set_ctrl(&a.ctrl)?;
+                for _ in 0..n {
+                    self.sim.step();
+                    self.tick += 1;
+                }
+            }
             Command::Step(a) => {
                 if self.paused || a.epoch != self.epoch || a.until < self.tick {
                     return Err("paused or stale action".into());
@@ -57,3 +72,4 @@ impl<'a> World<'a> {
         ))
     }
 }
+pub mod graph;

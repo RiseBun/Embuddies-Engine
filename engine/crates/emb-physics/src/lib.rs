@@ -224,3 +224,18 @@ impl<'a> Drop for MujocoSim<'a> {
         }
     }
 }
+impl MujocoSim<'_> {
+    pub fn ctrl_limits(&self) -> Vec<[f64; 2]> {
+        extern "C" {
+            fn emb_bounds(m: *const c_void, i: i32, out: *mut f64);
+        }
+        (0..self.nu)
+            .map(|i| {
+                let mut a = [0.; 2];
+                unsafe { emb_bounds(self.model, i as i32, a.as_mut_ptr()) };
+                a
+            })
+            .collect()
+    }
+}
+mod spec;

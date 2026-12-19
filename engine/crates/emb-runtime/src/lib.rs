@@ -43,9 +43,14 @@ impl Runtime {
         })
     }
     pub fn request(&self, c: Command) -> Reply {
+        self.dispatch(c)?
+            .recv()
+            .map_err(|_| "world worker exited")?
+    }
+    pub fn dispatch(&self, c: Command) -> Result<std::sync::mpsc::Receiver<Reply>, String> {
         let (tx, rx) = sync_channel(1);
         self.tx.send((c, tx)).map_err(|_| "world closed")?;
-        rx.recv().map_err(|_| "world worker exited")?
+        Ok(rx)
     }
     pub fn close(&mut self) {
         if let Some(w) = self.worker.take() {

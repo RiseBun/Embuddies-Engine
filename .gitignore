@@ -16,3 +16,9 @@ runs/
 *.bundle
 *.key
 *.pem
+
+*.hdf5
+*.onnx
+*.pth
+*.ckpt
+*.whl
