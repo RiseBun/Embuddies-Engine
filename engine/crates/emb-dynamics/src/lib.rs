@@ -1,5 +1,7 @@
 //! Fixed-base articulated dynamics. SI, local joint axes, symmetric COM inertia.
-//! One hinge or slider per link. No contact constraints or floating joints.
+//! One hinge or slider per link. Use contact::World for coupled rigid bodies.
+mod collision;
+pub mod contact;
 type V = [f64; 3];
 type R = [V; 3];
 const ID: R = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
@@ -79,11 +81,7 @@ pub struct Model {
 }
 impl Model {
     pub fn new(mut links: Vec<Link>, dt: f64, gravity: V) -> Result<Self, &'static str> {
-        if links.is_empty()
-            || links.len() > 64
-            || !(dt > 0. && dt <= 0.1)
-            || !gravity.iter().all(|x| x.is_finite())
-        {
+        if links.len() > 64 || !(dt > 0. && dt <= 0.1) || !gravity.iter().all(|x| x.is_finite()) {
             return Err("invalid model");
         }
         for (i, l) in links.iter_mut().enumerate() {
@@ -132,6 +130,15 @@ impl Model {
         state: &mut State,
         ctrl: &[f64],
         steps: usize,
+    ) -> Result<(), &'static str> {
+        self.integrate(state, ctrl, steps, |_, _, _| Ok(()))
+    }
+    fn integrate(
+        &self,
+        state: &mut State,
+        ctrl: &[f64],
+        steps: usize,
+        mut contact: impl FnMut(&[Frame], &[f64], &mut [f64]) -> Result<(), &'static str>,
     ) -> Result<(), &'static str> {
         let n = self.links.len();
         if steps == 0
@@ -226,8 +233,11 @@ impl Model {
                 }
             }
             solve(&mut m, &mut b, n)?;
-            for (i, l) in self.links.iter().enumerate() {
+            for i in 0..n {
                 next.v[i] += h * b[i];
+            }
+            contact(&f, &m, &mut next.v)?;
+            for (i, l) in self.links.iter().enumerate() {
                 next.q[i] += h * next.v[i];
                 if !next.v[i].is_finite() || !next.q[i].is_finite() {
                     return Err("unstable integration");

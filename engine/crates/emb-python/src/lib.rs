@@ -237,6 +237,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(install_asset, m)?)?;
     m.add_function(wrap_pyfunction!(relocate, m)?)?;
     m.add_function(wrap_pyfunction!(tracking_window, m)?)?;
+    m.add_class::<articulations::ContactBatch>()?;
     m.add_class::<articulations::Articulations>()?;
     m.add_class::<Manipulation>()?;
     m.add_class::<batch::Batch>()?;

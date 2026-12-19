@@ -1,0 +1,330 @@
+//! Two-way rigid/robot impulses. Contact reactions use the articulated
+//! Cholesky factors from the current velocity update, including damping.
+use super::{
+    collision::{hits, Shape},
+    *,
+};
+#[derive(Clone, Debug)]
+pub struct Body {
+    pub link: Option<usize>,
+    pub sphere: bool,
+    pub half: V,
+    pub mass: f64,
+    pub friction: f64,
+    pub p: V,
+    pub quat: [f64; 4],
+    pub v: V,
+    pub w: V,
+}
+fn basis([s, x, y, z]: [f64; 4]) -> R {
+    let u = [x, y, z];
+    ID.map(|e| add(e, mul(cross(u, add(cross(u, e), mul(e, s))), 2.)))
+}
+fn normalize(q: &mut [f64; 4]) -> Result<(), &'static str> {
+    let len = q.iter().map(|x| x * x).sum::<f64>().sqrt();
+    if !len.is_finite() || len < 1e-10 {
+        return Err("invalid orientation");
+    }
+    for v in q {
+        *v /= len
+    }
+    Ok(())
+}
+impl Body {
+    fn shape(&self, f: &[Frame]) -> Shape {
+        let mut s = Shape {
+            p: self.p,
+            r: basis(self.quat),
+            half: self.half,
+            sphere: self.sphere,
+        };
+        if let Some(i) = self.link {
+            s.p = add(f[i].p, rotate(f[i].r, s.p));
+            s.r = s.r.map(|e| rotate(f[i].r, e))
+        }
+        s
+    }
+    fn inertia(&self) -> V {
+        if self.sphere {
+            return [0.4 * self.mass * self.half[0].powi(2); 3];
+        }
+        std::array::from_fn(|i| {
+            self.mass * (self.half[(i + 1) % 3].powi(2) + self.half[(i + 2) % 3].powi(2)) / 3.
+        })
+    }
+    fn inv(&self, x: V) -> V {
+        let r = basis(self.quat);
+        let inertia = self.inertia();
+        rotate(r, std::array::from_fn(|i| dot(x, r[i]) / inertia[i]))
+    }
+    fn integrate(&mut self, h: f64) -> Result<(), &'static str> {
+        let r = basis(self.quat);
+        let inertia = self.inertia();
+        let momentum = rotate(r, std::array::from_fn(|i| dot(self.w, r[i]) * inertia[i]));
+        let [s, x, y, z] = self.quat;
+        let u = [x, y, z];
+        let v = add(u, mul(add(mul(self.w, s), cross(self.w, u)), h * 0.5));
+        self.quat = [s - h * 0.5 * dot(self.w, u), v[0], v[1], v[2]];
+        normalize(&mut self.quat)?;
+        self.w = self.inv(momentum);
+        self.p = add(self.p, mul(self.v, h));
+        if !self
+            .p
+            .iter()
+            .chain(&self.w)
+            .chain(&self.v)
+            .all(|x| x.is_finite())
+        {
+            return Err("invalid rigid state");
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Debug)]
+pub struct Contact {
+    pub a: usize,
+    pub b: usize,
+    pub point: V,
+    pub normal: V,
+    pub depth: f64,
+    pub impulse: V,
+}
+#[derive(Clone)]
+pub struct World {
+    model: Model,
+    pub state: State,
+    bodies: Vec<Body>,
+    pub contacts: Vec<Contact>,
+}
+struct Row {
+    j: Vec<f64>,
+    delta: Vec<f64>,
+    dir: V,
+    arms: [V; 2],
+    angular: [V; 2],
+    den: f64,
+}
+struct Constraint {
+    rows: [Row; 3],
+    lambda: V,
+    mu: f64,
+    bias: f64,
+    hit: Contact,
+}
+fn backsolve(l: &[f64], mut x: Vec<f64>) -> Vec<f64> {
+    let n = x.len();
+    for i in 0..n {
+        for j in 0..i {
+            x[i] -= l[i * n + j] * x[j]
+        }
+        x[i] /= l[i * n + i]
+    }
+    for i in (0..n).rev() {
+        for j in i + 1..n {
+            x[i] -= l[j * n + i] * x[j]
+        }
+        x[i] /= l[i * n + i]
+    }
+    x
+}
+impl Row {
+    fn new(model: &Model, f: &[Frame], l: &[f64], pair: [&Body; 2], p: V, dir: V) -> Self {
+        let mut j = vec![0.; f.len()];
+        let mut den = 0.;
+        let mut arms = [[0.; 3]; 2];
+        let mut angular = arms;
+        for (i, b) in pair.iter().enumerate() {
+            let d = if i == 0 { mul(dir, -1.) } else { dir };
+            if b.mass > 0. {
+                arms[i] = cross(sub(p, b.p), d);
+                angular[i] = b.inv(arms[i]);
+                den += 1. / b.mass + dot(arms[i], angular[i]);
+            }
+            let mut idx = b.link;
+            while let Some(k) = idx {
+                let link = &model.links[k];
+                let axis = f[k].axis;
+                j[k] += dot(
+                    d,
+                    if link.slide {
+                        axis
+                    } else {
+                        cross(axis, sub(p, f[k].p))
+                    },
+                );
+                idx = link.parent;
+            }
+        }
+        let delta = backsolve(l, j.clone());
+        den += delta.iter().zip(&j).map(|(x, y)| x * y).sum::<f64>();
+        Self {
+            j,
+            delta,
+            dir,
+            arms,
+            angular,
+            den,
+        }
+    }
+    fn speed(&self, bodies: &[Body], pair: [usize; 2], v: &[f64]) -> f64 {
+        let mut x = self.j.iter().zip(v).map(|(a, b)| a * b).sum::<f64>();
+        for (i, k) in pair.into_iter().enumerate() {
+            let b = &bodies[k];
+            if b.mass > 0. {
+                x += dot(self.arms[i], b.w) + dot(self.dir, b.v) * if i == 0 { -1. } else { 1. }
+            }
+        }
+        x
+    }
+    fn apply(&self, bodies: &mut [Body], pair: [usize; 2], v: &mut [f64], lambda: f64) {
+        for (a, b) in v.iter_mut().zip(&self.delta) {
+            *a += lambda * b
+        }
+        for (i, k) in pair.into_iter().enumerate() {
+            let b = &mut bodies[k];
+            if b.mass > 0. {
+                b.w = add(b.w, mul(self.angular[i], lambda));
+                b.v = add(
+                    b.v,
+                    mul(self.dir, if i == 0 { -lambda } else { lambda } / b.mass),
+                );
+            }
+        }
+    }
+}
+impl World {
+    pub fn new(model: Model, mut bodies: Vec<Body>) -> Result<Self, &'static str> {
+        if bodies.len() > 512 {
+            return Err("too many colliders");
+        }
+        for b in &mut bodies {
+            if !b
+                .p
+                .iter()
+                .chain(&b.v)
+                .chain(&b.w)
+                .chain(&b.half)
+                .chain([&b.mass, &b.friction])
+                .all(|x| x.is_finite())
+                || b.half.iter().any(|x| *x <= 0.)
+                || b.mass < 0.
+                || b.friction < 0.
+                || b.link
+                    .is_some_and(|k| k >= model.links.len() || b.mass != 0.)
+                || (b.mass == 0. && (b.v != [0.; 3] || b.w != [0.; 3]))
+            {
+                return Err("invalid collider");
+            }
+            normalize(&mut b.quat)?;
+        }
+        Ok(Self {
+            state: model.zero(),
+            model,
+            bodies,
+            contacts: vec![],
+        })
+    }
+    pub fn bodies(&self) -> &[Body] {
+        &self.bodies
+    }
+    pub fn advance(&mut self, u: &[f64], steps: usize) -> Result<(), &'static str> {
+        let mut bodies = self.bodies.clone();
+        let mut contacts = vec![];
+        let m = &self.model;
+        m.integrate(&mut self.state, u, steps, |f, l, v| {
+            let h = m.dt;
+            for b in &mut bodies {
+                if b.mass > 0. {
+                    b.v = add(b.v, mul(m.gravity, h))
+                }
+            }
+            let shapes: Vec<_> = bodies.iter().map(|b| b.shape(f)).collect();
+            let mut constraints = vec![];
+            for a in 0..bodies.len() {
+                for b in a + 1..bodies.len() {
+                    let x = &bodies[a];
+                    let y = &bodies[b];
+                    if x.mass == 0.
+                        && y.mass == 0.
+                        && (x.link == y.link
+                            || x.link.zip(y.link).is_some_and(|(i, j)| {
+                                m.links[i].parent == Some(j) || m.links[j].parent == Some(i)
+                            }))
+                    {
+                        continue;
+                    }
+                    for (point, n, depth) in hits(shapes[a], shapes[b]) {
+                        let t = cross(n, if n[0].abs() < 0.8 { ID[0] } else { ID[1] });
+                        let t = mul(t, 1. / dot(t, t).sqrt());
+                        let rows = [n, t, cross(n, t)].map(|d| Row::new(m, f, l, [x, y], point, d));
+                        if rows[0].den < 1e-12 {
+                            continue;
+                        }
+                        constraints.push(Constraint {
+                            rows,
+                            mu: (x.friction * y.friction).sqrt(),
+                            lambda: [0.; 3],
+                            bias: (0.18 * (depth - 1e-5).max(0.) / h).min(1.),
+                            hit: Contact {
+                                a,
+                                b,
+                                point,
+                                normal: n,
+                                depth,
+                                impulse: [0.; 3],
+                            },
+                        });
+                    }
+                }
+            }
+            for _ in 0..24 {
+                let mut change = 0.0_f64;
+                for c in &mut constraints {
+                    let previous = c.lambda;
+                    let pair = [c.hit.a, c.hit.b];
+                    let r = &c.rows[0];
+                    let old = c.lambda[0];
+                    c.lambda[0] = (old + (c.bias - r.speed(&bodies, pair, v)) / r.den).max(0.);
+                    r.apply(&mut bodies, pair, v, c.lambda[0] - old);
+                    let old = c.lambda;
+                    for i in 1..3 {
+                        let r = &c.rows[i];
+                        if r.den > 1e-12 {
+                            c.lambda[i] -= r.speed(&bodies, pair, v) / r.den
+                        }
+                    }
+                    let length = c.lambda[1].hypot(c.lambda[2]);
+                    let bound = c.mu * c.lambda[0];
+                    for i in 1..3 {
+                        if length > bound {
+                            c.lambda[i] *= bound / length
+                        }
+                        c.rows[i].apply(&mut bodies, pair, v, c.lambda[i] - old[i])
+                    }
+                    for i in 0..3 {
+                        change = change.max((c.lambda[i] - previous[i]).abs())
+                    }
+                }
+                if change < 1e-12 {
+                    break;
+                }
+            }
+            contacts.clear();
+            for mut c in constraints {
+                for i in 0..3 {
+                    c.hit.impulse = add(c.hit.impulse, mul(c.rows[i].dir, c.lambda[i]))
+                }
+                contacts.push(c.hit)
+            }
+            for b in &mut bodies {
+                if b.mass > 0. {
+                    b.integrate(h)?
+                }
+            }
+            Ok(())
+        })?;
+        self.bodies = bodies;
+        self.contacts = contacts;
+        Ok(())
+    }
+}

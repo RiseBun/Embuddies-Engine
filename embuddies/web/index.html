@@ -57,7 +57,7 @@
 <label>摩擦系数<input type="number" id="friction" min="0" max="5" step=".05"></label>
 <p id="draft" hidden>预览中 · 尚未保存</p><button id="discard" class="wide">放弃预览</button><button class="primary wide" id="save">保存并验证</button><p>拖动坐标轴移动，按住 Shift 按厘米吸附。保存后生成新版本。</p></section></div>
 <div id="train" hidden><section><h2>训练策略</h2><p>在当前模型上并行训练，评测使用新关节目标。任务为关节跟踪。</p>
-<label>物理后端<select id="backend"><option value="independent">Rust · 仅关节（无接触）</option><option value="rust">MuJoCo · Rust CPU</option><option value="warp" id="wp">Warp CUDA</option></select></label><label>并行世界<input id="worlds" type="number" min="1" max="256" step="1"></label><label>算法<select id="algo"><option value="ppo">PPO</option><option value="bc">行为克隆</option></select></label>
+<label>物理后端<select id="backend"><option value="independent">Rust · 仅关节（无接触）</option><option value="contacts">Rust · 接触（圆柱用盒近似）</option><option value="rust">MuJoCo · Rust CPU</option><option value="warp" id="wp">Warp CUDA</option></select></label><label>并行世界<input id="worlds" type="number" min="1" max="256" step="1"></label><label>算法<select id="algo"><option value="ppo">PPO</option><option value="bc">行为克隆</option></select></label>
 <label>更新轮数<input type="number" id="updates" min="1" max="300" value="240"></label>
 <button class="primary wide" id="start">开始训练</button>
 <div id="progress"></div><button class="wide" id="stop" hidden>停止训练</button></section>

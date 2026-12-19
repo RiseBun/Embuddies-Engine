@@ -274,7 +274,7 @@ class Desk:
             raise ValueError("已有训练任务正在运行")
         if not self.model.nu:
             raise ValueError("缺少可训练关节")
-        data = self.folder / ("scene.json" if backend == "independent" else "world.xml")
+        data = self.folder / ("scene.json" if backend in ("contacts","independent") else "world.xml")
         out = self.folder / ("job-" + secrets.token_hex(5))
         out.mkdir()
         args = [
@@ -301,7 +301,15 @@ class Desk:
                 os.environ["EMB_WARP_PATH"] + os.pathsep + os.getenv("PYTHONPATH", "")
             )
             args += ["--warp-worlds", str(worlds)]
-        elif backend in ("rust", "independent"):
+        elif backend in ("rust", "independent", "contacts"):
+            if backend == "contacts":
+                from .contact import compile_contact
+                native_scene = dict(self.scene, cylinder_proxy="box")
+                compile_contact(native_scene)
+                native_path = out / "contact-scene.json"
+                atomic(native_path, encoded(native_scene))
+                args = [str(native_path) if x == str(data) else x for x in args]
+                args.append("--contacts")
             if backend == "independent":
                 args.append("--independent")
             args += ["--worlds", str(worlds)]

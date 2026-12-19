@@ -30,7 +30,10 @@ def run(
     warp_worlds=0,
     worlds=None,
     independent=False,
+    contacts=False,
 ):
+    if contacts:
+        independent = "contacts"
     if independent and warp_worlds:
         raise ValueError("independent and warp are exclusive")
     if device == "auto":
@@ -81,6 +84,8 @@ def _train(out, dof, updates, seed, mode, device, train, test_xml, warp_worlds, 
 
     if updates < 1 or bool(train) != bool(test_xml):
         raise ValueError("positive updates and paired train/test paths required")
+    if independent == "contacts" and not train:
+        train = [make(0, 0.15)]
     paths = train or [make(i, l) for i, l in enumerate([0.13, 0.15, 0.17, 0.19][:n])]
     evaluation = test_xml or make(4, 0.16)
     eval_digest = hashlib.sha256(Path(evaluation).read_bytes()).hexdigest()
@@ -102,6 +107,9 @@ def _train(out, dof, updates, seed, mode, device, train, test_xml, warp_worlds, 
         if independent:
             from .dynamics import IndependentReach
             backend = IndependentReach
+            if independent == "contacts":
+                from .contact import ContactReach
+                backend = ContactReach
         env = backend([paths[i % len(paths)] for i in range(n)])
         test = (
             env
@@ -202,7 +210,8 @@ def _train(out, dof, updates, seed, mode, device, train, test_xml, warp_worlds, 
             ]
         )
         result = dict(
-            contacts=not independent,
+            cylinder_proxy=getattr(env, 'cylinder_proxy', None),
+            contacts=independent == "contacts" or not independent,
             eval_sha256=eval_digest,
             policy_sha256=hashlib.sha256((out / "policy.pt").read_bytes()).hexdigest(),
             before=before,

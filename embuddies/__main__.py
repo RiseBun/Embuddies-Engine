@@ -34,6 +34,7 @@ def main():
     train.add_argument("--test-xml", type=Path)
     train.add_argument("--warp-worlds", type=int, default=0)
     train.add_argument("--independent", action="store_true", help="Rust articulated tracking from JSON, no contacts")
+    train.add_argument("--contacts", action="store_true", help="Rust box/sphere contact tracking with Engine JSON")
     a = parser.parse_args()
     if a.op == "train":
         from .learn import run
