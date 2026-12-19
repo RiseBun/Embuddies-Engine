@@ -1,0 +1,9 @@
+[package]
+name = "emb-geometry"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+emb-physics = { path = "../emb-physics" }
+earcutr="0.4"

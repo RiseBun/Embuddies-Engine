@@ -1,0 +1,10 @@
+[package]
+name="emb-world"
+version.workspace=true
+edition.workspace=true
+license.workspace=true
+[dependencies]
+emb-physics={path="../emb-physics"}
+emb-core={path="../emb-core"}
+
+emb-agent={path="../emb-agent"}

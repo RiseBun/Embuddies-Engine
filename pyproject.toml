@@ -1,0 +1,20 @@
+[build-system]
+requires = ["maturin>=1.8,<2"]
+build-backend = "maturin"
+
+[project]
+name = "embuddies-engine"
+version = "0.3.0"
+requires-python = ">=3.10"
+dependencies = [
+  "mujoco==3.3.1", "numpy>=1.26", "scipy>=1.11", "trimesh==5.2.5",
+  "manifold3d==4.0.0", "coacd==1.0.14", "h5py>=3.10"
+]
+
+[project.scripts]
+emb-engine = "embuddies.__main__:main"
+
+[tool.maturin]
+manifest-path = "engine/crates/emb-python/Cargo.toml"
+python-source = "."
+module-name = "embuddies._native"

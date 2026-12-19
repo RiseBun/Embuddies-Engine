@@ -1,0 +1,10 @@
+[package]
+name="emb-cli"
+version.workspace=true
+edition.workspace=true
+license.workspace=true
+[dependencies]
+emb-runtime={path="../emb-runtime"}
+[[bin]]
+name="emb"
+path="src/main.rs"

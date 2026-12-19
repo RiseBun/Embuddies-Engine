@@ -1,0 +1,8 @@
+[package]
+name="emb-runtime"
+version.workspace=true
+edition.workspace=true
+license.workspace=true
+[dependencies]
+emb-world={path="../emb-world"}
+emb-agent={path="../emb-agent"}

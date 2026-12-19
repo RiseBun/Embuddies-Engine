@@ -1,0 +1,55 @@
+# Embuddies Engine
+
+用于具身研究的环境编译、编辑、仿真和轨迹采集工具。输入是带稳定 ID 的零件和关节描述，输出是可编辑场景、可执行 MJCF、批量评测和控制步对齐的 HDF5 数据。
+
+## 快速运行
+
+在 Linux、Python 3.12、Rust 1.88、C 编译器及可用 EGL 环境中运行。以下为源码工作流。CPU 物理接口按 MuJoCo 3.3.1 双精度头文件编译，不能加载 Warp 环境的动态库。
+
+```bash
+python -m pip install mujoco==3.3.1 numpy scipy trimesh==5.2.5 coacd==1.0.14 manifold3d==4.0.0 h5py
+export PYTHONPATH=$PWD MUJOCO_GL=egl
+export BLENDER=/path/to/blender  # 可选，不设置时跳过 Blender 测试
+bash verify.sh
+python examples/demo.py runs/base
+python -m embuddies generate runs/base/scene.json runs/family --seed 9 --count 8
+python -m embuddies collect runs/family/world_0000 runs/train.h5 --episodes 3
+```
+
+`verify.sh` 运行工作区检查、单测、编译 PyO3 模块并放到源码包。安装构建也可先装上述依赖和 maturin，再执行 `pip install --no-build-isolation .`。仓库包含从 Embuddies 主项目 8317eea 提取的 Rust 工作区及独立迁入的表面内核。旧 Sculta 示例无需参与主流程。
+
+## 编译和编辑
+
+[示例](examples/demo.py) 同时包含滑动件、铰链门和自由物体。长度为米，质量为千克，角度为弧度，Z 轴向上，四元数顺序 wxyz。父体先于子体。body 的 pos 和 quat 相对父体，零件几何在 body 局部坐标下。body 和 part 的 id 全局唯一。
+
+- [scene.py](embuddies/scene.py) 提供 edit、bake、compile_scene。支持 box、sphere、cylinder、外部 file、内联三角 mesh、沿递增 Z 路径平移截面的 Rust sweep、Manifold 并交差。外部资产相对于输入文件目录，需闭合且绕序正确。重新编译 file 类型时需保留外部文件，也可直接使用 baked.json。
+- 关节支持 fixed、free、slide、hinge。给标量关节设置 kp 和 range 即创建位置驱动。视觉网格无质量且禁碰撞，碰撞体采用凸包或 CoACD 分解，MuJoCo 按密度估算惯量。近似分解及重叠零件可能引入质量误差，需按任务校准。
+- [generate.py](embuddies/generate.py) 按 variations 声明的字段范围独立采样，记录种子和重试次数，筛掉初始穿透。仅检查能产生接触的碰撞对，不能保证可达性或任务成功。复用已有批次路径会报错。
+- [World](embuddies/__init__.py) 提供 load、step、observe、snapshot、branch、restore 和 close。示例见 [八分支串并行一致性测试](tests/test_engine.py)。Rust 负责 CPU 世界、快照和分支。数据采集使用独立的 Python MuJoCo 实例。
+
+```bash
+"$BLENDER" -b -P embuddies/blender.py -- build runs/base
+# 在 design.blend 中修改现有零件、材质基色或修改器，保存后执行
+"$BLENDER" -b runs/base/design.blend -P embuddies/blender.py -- export runs/base
+python -m embuddies compile runs/base/edited.json runs/recompiled
+```
+
+保留零件 ID 和刚体父子关系。缩放请在零件层操作。增删零件请改 scene.json。回写的是求值后网格，原始参数树仍存放于 scene.json。暂不传递纹理节点或 Blender 刚体求解器设置。
+
+## GPU 与 Isaac Lab
+
+另用 CUDA Python 环境安装 [GPU 依赖](requirements-gpu.txt)，从仓库运行脚本。避免把这个环境的 MuJoCo 放进 CPU 包的搜索路径。
+
+```bash
+python embuddies/warp_batch.py runs/base/world.xml --lab --count 16 --steps 500
+```
+
+[适配层](embuddies/lab_task.py) 用 Isaac Lab 官方 Action、Observation、Event、Reward、Termination、Curriculum 管理器。Torch 直接读写 Warp 的控制量和关节状态。物理由 MuJoCo Warp 推进，无需启动 Isaac Sim。去掉 --lab 可单测 Warp。该脚本针对同一拓扑扫描不同恒定控制量，按首次达标累计回报，全时长对比同版本 CPU 末态。课程等级只在批末计算，未执行多轮训练。没有测量端到端训练加速比。
+
+## 数据约定与验证边界
+
+[采集器](embuddies/dataset.py) 支持自定义 policy(obs, goal)。默认策略直接发送目标关节位置。task.goal 按驱动顺序给出，tolerance 为归一化最大误差，horizon 单位为控制步。默认每 10 个物理步采样一次。控制器可用状态含仿真真值。课程调整初始位置和摩擦扰动范围。
+
+HDF5 根节点保存 scene.json、world.xml、版本。data/demo_i 下有 T 个 actions、rewards、terminated、truncated 和 T+1 帧 observations，包含 time、qpos、qvel、ncon、世界坐标下逐刚体接触合力 contact_force、RGB 和以米计的深度。记录的是控制边界瞬时力，不是区间冲量。文件写完后原子替换，使用不同输出名保留历史批次。此格式为项目自定义。
+
+L40S 验证使用 Blender 4.5.15、CPU MuJoCo 3.3.1、Warp 后端 MuJoCo 4.2.0、Warp 1.20.1 和 Isaac Lab 3.1.0。服务器只加载管理器依赖，复用已有 Torch 2.9.0+cu128，未验证完整 Isaac Lab 安装。13 项 Rust 和 7 项 Python 测试通过。16 路各 500 步的 GPU 与同版本 CPU 末态 qpos 最大绝对差约 1.22e-4。仅验证驱动与数据链路，未验证机器人抓取、真实传感器或策略泛化。

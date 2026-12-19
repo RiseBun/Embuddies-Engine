@@ -1,0 +1,216 @@
+use emb_agent::{Action, Command, Observation};
+use emb_physics::Snapshot;
+use emb_runtime::Runtime;
+use pyo3::{exceptions::PyValueError, prelude::*};
+use std::sync::Mutex;
+type View = (u64, u64, f64, Vec<f64>, Vec<f64>);
+fn view(o: Observation) -> View {
+    (o.tick, o.epoch, o.time, o.qpos, o.qvel)
+}
+#[pyclass]
+struct Native {
+    runtime: Runtime,
+    pool: Mutex<emb_branch::BranchPool>,
+    lib: String,
+    path: String,
+}
+#[pyclass(frozen)]
+struct State {
+    tick: u64,
+    snap: Snapshot,
+}
+#[pymethods]
+impl State {
+    #[getter]
+    fn model(&self) -> Vec<u8> {
+        self.snap.model.to_vec()
+    }
+    #[getter]
+    fn state(&self) -> Vec<f64> {
+        self.snap.state.clone()
+    }
+    #[getter]
+    fn version(&self) -> i32 {
+        self.snap.version
+    }
+}
+#[pymethods]
+impl Native {
+    #[new]
+    fn new(lib: String, path: String, dt: f64) -> PyResult<Self> {
+        let runtime = Runtime::new(lib.clone(), path.clone(), dt).map_err(PyValueError::new_err)?;
+        Ok(Self {
+            runtime,
+            lib,
+            path,
+            pool: Mutex::default(),
+        })
+    }
+    #[getter]
+    fn id(&self) -> u64 {
+        self.runtime.id
+    }
+    fn joint_state(
+        &self,
+        layout: Vec<(usize, usize, usize, usize)>,
+    ) -> PyResult<(u64, Vec<(Vec<f64>, Vec<f64>)>)> {
+        let (tick, _, _, q, v) = self.observe()?;
+        let mut out = Vec::new();
+        for (p, np, r, nr) in layout {
+            let pos = q
+                .get(p..p.saturating_add(np))
+                .ok_or_else(|| PyValueError::new_err("bad qpos address"))?;
+            let vel = v
+                .get(r..r.saturating_add(nr))
+                .ok_or_else(|| PyValueError::new_err("bad qvel address"))?;
+            out.push((pos.to_vec(), vel.to_vec()));
+        }
+        Ok((tick, out))
+    }
+    fn observe(&self) -> PyResult<View> {
+        self.send(Command::Read)
+    }
+    fn step(&self, py: Python<'_>, ctrl: Vec<f64>, epoch: u64, until: u64) -> PyResult<View> {
+        py.allow_threads(|| self.send(Command::Step(Action { ctrl, epoch, until })))
+    }
+    fn pause(&self, paused: bool) -> PyResult<View> {
+        self.send(if paused {
+            Command::Pause
+        } else {
+            Command::Resume
+        })
+    }
+    fn snapshot(&self) -> PyResult<State> {
+        let (o, s) = self
+            .runtime
+            .request(Command::Save)
+            .map_err(PyValueError::new_err)?;
+        Ok(State {
+            tick: o.tick,
+            snap: s.unwrap(),
+        })
+    }
+    // Only seed a freshly compiled candidate. Its model identity never comes from Python.
+    fn _seed_candidate(&self, tick: u64, values: Vec<f64>) -> PyResult<View> {
+        let mut state = self.snapshot()?;
+        if state.tick != 0
+            || tick == u64::MAX
+            || values.len() != state.snap.state.len()
+            || values.iter().any(|x| !x.is_finite())
+        {
+            return Err(PyValueError::new_err("invalid candidate integration state"));
+        }
+        state.tick = tick;
+        state.snap.state = values;
+        self.restore(&state)
+    }
+    fn restore(&self, state: &State) -> PyResult<View> {
+        self.send(Command::Restore(state.tick, state.snap.clone()))
+    }
+    fn rollout(
+        &self,
+        py: Python<'_>,
+        state: &State,
+        actions: Vec<Vec<Vec<f64>>>,
+    ) -> PyResult<Vec<Vec<f64>>> {
+        self.send(Command::Read)?;
+        py.allow_threads(move || {
+            self.pool
+                .lock()
+                .map_err(|_| "branch pool unavailable".to_owned())?
+                .evaluate(&self.lib, &self.path, &state.snap, actions)
+        })
+        .map_err(PyValueError::new_err)
+    }
+    fn close(&mut self) {
+        self.runtime.close();
+        self.pool = Mutex::default()
+    }
+}
+impl Native {
+    fn send(&self, c: Command) -> PyResult<View> {
+        self.runtime
+            .request(c)
+            .map(|(o, _)| view(o))
+            .map_err(PyValueError::new_err)
+    }
+}
+#[pyfunction]
+fn mug(binary: &str, output: &str, panda: &str, radius: f64, height: f64) -> PyResult<String> {
+    let spec = emb_geometry::MugSpec {
+        radius_m: radius,
+        height_m: height,
+        ..Default::default()
+    };
+    let asset = emb_geometry::generate_sculta_mug_for_mujoco(
+        binary.as_ref(),
+        output.as_ref(),
+        &spec,
+        panda.as_ref(),
+    )
+    .map_err(PyValueError::new_err)?;
+    Ok(asset.mjcf_path.display().to_string())
+}
+#[pyfunction]
+fn joint_spec(kind: &str, axis: [f64; 3], limits: [f64; 2]) -> PyResult<([f64; 3], f64, f64)> {
+    let max = match kind {
+        "hinge" => std::f64::consts::PI,
+        "slide" => 2.,
+        _ => return Err(PyValueError::new_err("invalid joint")),
+    };
+    let n = axis.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let [lo, hi] = limits;
+    if !n.is_finite()
+        || n < 1e-6
+        || !(-max..=0.).contains(&lo)
+        || !(0.0..=max).contains(&hi)
+        || hi - lo < 1e-4
+    {
+        return Err(PyValueError::new_err("invalid joint axis or range"));
+    }
+    Ok((axis.map(|x| x / n), lo, hi))
+}
+
+#[pyfunction]
+fn compose_pose(
+    origin: [f64; 3],
+    parent: [f64; 4],
+    offset: [f64; 3],
+    local: [f64; 4],
+) -> ([f64; 3], [f64; 4]) {
+    let [w, x, y, z] = parent;
+    let [a, b, c, d] = local;
+    let [i, j, k] = offset;
+    let (u, v, t) = (
+        2. * (y * k - z * j),
+        2. * (z * i - x * k),
+        2. * (x * j - y * i),
+    );
+    (
+        [
+            origin[0] + i + w * u + y * t - z * v,
+            origin[1] + j + w * v + z * u - x * t,
+            origin[2] + k + w * t + x * v - y * u,
+        ],
+        [
+            w * a - x * b - y * c - z * d,
+            w * b + x * a + y * d - z * c,
+            w * c - x * d + y * a + z * b,
+            w * d + x * c - y * b + z * a,
+        ],
+    )
+}
+
+#[pyfunction]
+fn sweep(profile: Vec<[f64; 2]>, path: Vec<[f64; 3]>) -> PyResult<emb_geometry::sweep::Mesh> {
+    emb_geometry::sweep::sweep(profile, path).map_err(PyValueError::new_err)
+}
+#[pymodule]
+fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(sweep, m)?)?;
+    m.add_function(wrap_pyfunction!(joint_spec, m)?)?;
+    m.add_function(wrap_pyfunction!(compose_pose, m)?)?;
+    m.add_function(wrap_pyfunction!(mug, m)?)?;
+    m.add_class::<Native>()?;
+    m.add_class::<State>()
+}

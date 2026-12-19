@@ -1,0 +1,12 @@
+[package]
+name = "emb-physics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+libloading = "0.8"
+
+sha2="0.10"
+[build-dependencies]
+cc="1"
