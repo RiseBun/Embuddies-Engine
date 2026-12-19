@@ -47,6 +47,7 @@ class NativeStudio(unittest.TestCase):
         self.assertEqual(first[:2],b"\xff\xd8")
         self.assertNotEqual(first,self.get("/frame",step=42).content)
         self.assertEqual(first,self.get("/frame",step=0).content)
+        self.assertNotEqual(first,self.get("/frame",step=0,studio=True).content)
         import h5py, io
         export = self.client.post("/action/dataset",params=dict(key=self.state["key"]),
                                   headers={"X-Studio":self.state["nonce"]},json={})

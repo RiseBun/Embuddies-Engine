@@ -39,7 +39,7 @@ def combine(pieces):
     return dict(mass=m,com=c.tolist(),tensor=I.tolist())
 
 
-def import_arm(path):
+def import_arm(path, *, visuals=None):
     """Trusted local files only. Joint actions use SI position targets."""
     from ._native import decode_mesh
     path=Path(path).resolve()
@@ -48,6 +48,15 @@ def import_arm(path):
     if compiler is None or compiler.get("angle")!="radian" or root.findall(".//include"):
         raise ValueError("expected a self-contained radian arm")
     meshes={m.get("name",Path(m.get("file")).stem):m for m in root.findall("asset/mesh")}
+    materials={m.get("name"):m for m in root.findall("asset/material")}
+    def source(a):
+        asset=meshes[a["mesh"]]
+        file=(path.parent/compiler.get("meshdir","")/asset.get("file")).resolve()
+        if not file.is_relative_to(path.parent) or file.suffix.lower() not in (".stl",".obj"):
+            raise ValueError("expected local STL or OBJ")
+        if file.stat().st_size>32*1024*1024:
+            raise ValueError("mesh exceeds 32 MiB")
+        return file.read_bytes(),file.suffix[1:].lower(),vec(asset.get("scale","1 1 1")).tolist()
     defaults={}
     def register(d,parent):
         values={k:dict(v) for k,v in parent.items()}
@@ -134,19 +143,20 @@ def import_arm(path):
         for idx,g in enumerate(node.findall("geom")):
             a=attrs(g,cls)
             if a.get("contype")=="0" and a.get("conaffinity")=="0":
+                if visuals is not None and a.get("type")=="mesh":
+                    pos,rot=frame(p,r,a)
+                    data,fmt,scale=source(a)
+                    mat=materials.get(a.get("material"),{})
+                    rgb=vec(a.get("rgba",mat.get("rgba","0.7 0.72 0.75 1")))[:3].tolist()
+                    visuals.append(dict(body=body["id"],name=f"{name}_visual{idx}",
+                                        data=data,format=fmt,scale=scale,quat=rot,
+                                        pos=pos.tolist(),color=rgb,finish="coat"))
                 continue
             pos,rot=frame(p,r,a)
             part=dict(id=f"{name}_g{idx}",kind=a["type"],pos=pos.tolist(),quat=rot,
                       rgba=[.68,.71,.75,1.] if not js or drive["type"]=="hinge" else [.14,.16,.19,1.])
             if a["type"]=="mesh":
-                asset=meshes[a["mesh"]]
-                file=(path.parent/compiler.get("meshdir","")/asset.get("file")).resolve()
-                if not file.is_relative_to(path.parent) or file.suffix.lower() not in (".stl",".obj"):
-                    raise ValueError("expected local STL or OBJ")
-                if file.stat().st_size>32*1024*1024:
-                    raise ValueError("mesh exceeds 32 MiB")
-                vertices,faces=decode_mesh(file.read_bytes(),file.suffix[1:].lower(),
-                                           vec(asset.get("scale","1 1 1")),convex=True)
+                vertices,faces=decode_mesh(*source(a),convex=True)
                 part.update(vertices=vertices,faces=faces)
             elif a["type"]=="box":
                 part["size"]=(2*vec(a["size"])).tolist()

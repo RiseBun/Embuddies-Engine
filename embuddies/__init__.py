@@ -87,6 +87,11 @@ def native_library():
     return str(Path(mujoco.__file__).with_name(name).resolve(strict=True))
 
 
+# Metalness and perceptual roughness, shared with the Studio finish presets.
+_FINISH = {"auto": (.22,.46), "steel": (.91,.22), "satin": (.72,.42),
+           "coat": (.28,.29), "polymer": (.04,.64)}
+
+
 class World:
     @classmethod
     def load(cls, path, backend=None, timestep=None, seed=1000):
@@ -99,6 +104,7 @@ class World:
         self.backend = backend or ("rust" if is_scene else "mujoco")
         self.joints = self.labels = self.free_bodies = ()
         self.task = {}
+        self._visual = None
         if self.backend == "rust":
             if not is_scene:
                 raise ValueError("Rust expects Engine scene JSON")
@@ -115,6 +121,10 @@ class World:
             self._axes = scene.get("axes", [1,0,0,0,0.6,0.8])
             self._colors = [part.get("rgba", [0.35,0.55,0.8])[:3]
                             for body in scene["bodies"] for part in body["parts"]]
+            self._materials = [
+                _FINISH[part.get("finish","auto")] for body in scene["bodies"]
+                for part in body["parts"]
+            ]
             self.timestep = spec[0]
             self._native = _native.Dynamics(*spec)
         elif self.backend == "mujoco":
@@ -147,12 +157,37 @@ class World:
             view._epoch = 0
             return view
 
-    def render(self, width=320, height=240, *, intrinsics=None, origin=None, axes=None):
+    def attach_visuals(self, surfaces):
+        """Replace whole fixed-root or driven links in camera output only."""
+        from . import _native
+        if self.backend != "rust":
+            raise ValueError("visual surfaces require Rust")
+        links = {s["body"] for s in surfaces}
+        if links.intersection(self.free_bodies) or not links.issubset({k for k,_ in self.labels}):
+            raise ValueError("expected fixed or joint-mounted surfaces")
+        hidden = [i for i,(k,_) in enumerate(self.labels) if k in links]
+        sources = [(self.joints.index(s["body"]) if s["body"] in self.joints else None,
+                    s["data"], s["format"], s["scale"], s["quat"], s["pos"]) for s in surfaces]
+        names = self.labels + tuple((s["body"],s["name"]) for s in surfaces)
+        if len(set(names)) != len(names):
+            raise ValueError("duplicate camera labels")
+        colors = self._colors + [list(s["color"]) for s in surfaces]
+        finishes = self._materials + [_FINISH[s["finish"]] for s in surfaces]
+        rig = _native.VisualRig(hidden, sources)
+        with self.lock:
+            self._visual = (rig, colors, finishes, names)
+
+    def render(self, width=320, height=240, *, intrinsics=None, origin=None, axes=None,
+               shading="sensor", workers=1, shadow_samples=1, visual=False):
         """Render metric depth, part IDs, world normals and shaded RGB at one tick."""
         import numpy as np
 
         if self.backend != "rust":
             raise ValueError("use the reference renderer for MJCF")
+        if shading not in ("sensor","studio"):
+            raise ValueError("shading must be sensor or studio")
+        if not 1 <= workers <= 32 or not 1 <= shadow_samples <= 16:
+            raise ValueError("invalid workers or shadow_samples")
         if origin is None:
             origin = self._origin
         if axes is None:
@@ -165,12 +200,17 @@ class World:
             f = height / (2*np.tan(np.pi/8))
             intrinsics = (f, f, (width-1)/2, (height-1)/2)
         with self.lock:
+            if visual and self._visual is None:
+                raise ValueError("attach visual surfaces first")
+            rig, colors, materials, names = self._visual if visual else (
+                None, self._colors, self._materials, self.labels)
             rgb, depth, ids, normals = self._native.render(
-                [width,height], intrinsics, origin, axes, self._colors
+                [width,height], intrinsics, origin, axes, colors,
+                materials if shading == "studio" else None, workers, shadow_samples, rig
             )
             tick = self._native.observe()[0]
         return dict(
-            tick=tick,
+            tick=tick, camera_labels=names,
             rgb=np.frombuffer(rgb, "u1").reshape(height,width,3),
             depth=np.frombuffer(depth, "<f4").reshape(height,width),
             part_id=np.frombuffer(ids, "<u2").reshape(height,width),

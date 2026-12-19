@@ -142,11 +142,12 @@ def create(root, endpoint="http://127.0.0.1:8000/v1", model="Qwen/Qwen3.8-27B-FP
         el: float = -26,
         dist: float = 1.6,
         ratio: float = 1.6,
+        studio: bool = False,
     ):
         d.guard(key)
         if not -360 <= az <= 360 or not -89 <= el <= 0 or not 0.25 <= dist <= 6:
             raise ValueError("invalid camera")
-        return Response(d.frame(step, az, el, dist, ratio), media_type="image/jpeg")
+        return Response(d.frame(step, az, el, dist, ratio,studio), media_type="image/jpeg")
 
     @app.post("/action/{op}")
     async def handle(op: str, request: Request, key: str):

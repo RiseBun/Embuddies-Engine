@@ -191,6 +191,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<articulations::Pick>()?;
     m.add_function(wrap_pyfunction!(articulations::pick_batch, m)?)?;
     m.add_function(wrap_pyfunction!(articulations::locate, m)?)?;
+    m.add_class::<articulations::VisualRig>()?;
     m.add_class::<articulations::Dynamics>()?;
     m.add_class::<articulations::Checkpoint>()?;
     m.add_class::<articulations::ContactBatch>()?;

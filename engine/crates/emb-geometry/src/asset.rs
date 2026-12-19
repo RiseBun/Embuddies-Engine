@@ -163,6 +163,33 @@ fn stl(data: &[u8]) -> Result<Mesh, String> {
     let faces = (0..v.len()).step_by(3).map(|i| [i, i + 1, i + 2]).collect();
     Ok((v, faces))
 }
+/// Visual surfaces may be open. Keep the original vertex splits at seams.
+pub fn visual(data: &[u8], format: &str, scale: V, q: [f64; 4], pos: V) -> Result<Mesh, String> {
+    if data.len() > 32 * 1024 * 1024
+        || !scale.iter().all(|x| x.is_finite() && *x != 0.)
+        || !q.iter().all(|x| x.is_finite())
+        || (q.iter().map(|v| v * v).sum::<f64>() - 1.).abs() > 1e-6
+    {
+        return Err("bad visual transform or size".into());
+    }
+    let (mut v, f) = match format {
+        "obj" => obj(data)?,
+        "stl" => stl(data)?,
+        _ => return Err("unknown visual format".into()),
+    };
+    let [w, x, y, z] = q;
+    let u = [x, y, z];
+    for p in &mut v {
+        let a = std::array::from_fn(|i| p[i] * scale[i]);
+        let b = cross(u, a);
+        let c = cross(u, b);
+        *p = std::array::from_fn(|i| pos[i] + a[i] + 2. * (w * b[i] + c[i]));
+        if !p.iter().all(|x| x.is_finite()) {
+            return Err("invalid visual vertex".into());
+        }
+    }
+    Ok((v, f))
+}
 /// Weld exact seams only. Keep the authored surface for editing or explicitly
 /// request a collision hull. Optional fitting is for interactive imports.
 pub fn decode(

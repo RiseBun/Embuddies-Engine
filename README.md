@@ -1,5 +1,7 @@
 # Embuddies Engine
 
+[Rust 材质相机](docs/camera.md) · 机械臂外观网格、并行 RGB-D、分割和 HDF5 采集。
+
 [Rust 资产管线](docs/assets.md) · 导入 OBJ / STL、按需获取远程资产、生成碰撞几何和导出选中零件。
 
 [Standalone Rust build, world API and RGB-D recording](docs/native.md)

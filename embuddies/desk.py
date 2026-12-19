@@ -186,7 +186,7 @@ class Desk:
         if key not in self.revisions:
             raise ValueError("未知版本")
         folder = self.root / key
-        model = (NativeScene(read(folder / "physics.json")) if self.native
+        model = (NativeScene(read(folder / "physics.json"),read(folder / "scene.json")) if self.native
                  else load_model(folder / "world.xml"))
         meta = read(folder / "meta.json")
         scene = read(folder / "scene.json")
@@ -443,7 +443,7 @@ class Desk:
             warp=not self.native and bool(os.getenv("EMB_WARP_PATH")),
         )
 
-    def frame(self, frame, az, el, dist, ratio=1.6):
+    def frame(self, frame, az, el, dist, ratio=1.6, studio=False):
         m = self.model
         ratio = round(max(0.6, min(ratio, 2.6)), 2)
         if self.native:
@@ -451,7 +451,7 @@ class Desk:
             if self.play and frame >= 0:
                 rows = self.play["frames"]
                 row = rows[min(frame,len(rows)-1)]
-            return m.frame(row,az,el,dist,ratio)
+            return m.frame(row,az,el,dist,ratio,studio)
         import mujoco as mj
         height = round(min(1024, 1120 / ratio))
         width = round(ratio * height)

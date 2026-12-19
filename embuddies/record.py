@@ -11,7 +11,8 @@ import numpy as np
 from . import World
 
 
-def record(scene, actions, out, *, stride=1, width=160, height=120, efforts=None):
+def record(scene, actions, out, *, stride=1, width=160, height=120, efforts=None,
+           shading="sensor", workers=1, shadow_samples=1, surfaces=None):
     """Record the post-action observation after each control interval."""
     if not isinstance(stride, int) or not 1 <= stride <= 10000:
         raise ValueError("stride must be in 1..10000")
@@ -25,14 +26,24 @@ def record(scene, actions, out, *, stride=1, width=160, height=120, efforts=None
     world = World.load(json.loads(raw))
     tmp = None
     try:
+        if surfaces:
+            world.attach_visuals(surfaces)
         with tempfile.NamedTemporaryFile(dir=out.parent, delete=False) as f:
             tmp = Path(f.name)
         with h5py.File(tmp, "w") as h:
-            h.attrs.update(schema="embuddies.native.v1",dt=world.timestep,stride=stride,
+            h.attrs.update(schema="embuddies.native.v2" if surfaces else "embuddies.native.v1",dt=world.timestep,stride=stride,
                            scene_sha256=hashlib.sha256(raw).hexdigest(),
                            labels=json.dumps(world.labels),joints=json.dumps(world.joints),
-                           free_bodies=json.dumps(world.free_bodies),alignment="post_action")
+                           free_bodies=json.dumps(world.free_bodies),alignment="post_action",
+                           shading=shading,shadow_samples=shadow_samples,renderer="emb-camera-v2")
             h.create_dataset("scene_json", data=np.frombuffer(raw,"u1"))
+            if surfaces:
+                group=h.create_group("visuals")
+                for index,s in enumerate(surfaces):
+                    mesh=group.create_dataset(str(index),data=np.frombuffer(s["data"],"u1"),
+                                              compression="lzf")
+                    mesh.attrs["surface"]=json.dumps({k:v for k,v in s.items() if k!="data"})
+                    mesh.attrs["sha256"]=hashlib.sha256(s["data"]).hexdigest()
             total = 0
             commands=((a,None) for a in actions) if efforts is None else zip(actions,efforts,strict=True)
             if efforts is not None:
@@ -40,10 +51,12 @@ def record(scene, actions, out, *, stride=1, width=160, height=120, efforts=None
             for i,(u,effort) in enumerate(commands):
                 for _ in range(stride):
                     obs = world.step(u,effort=effort)
-                frame = world.render(width,height)
+                frame = world.render(width,height,shading=shading,workers=workers,
+                                     shadow_samples=shadow_samples,visual=bool(surfaces))
                 if frame["tick"] != obs.tick:
                     raise RuntimeError("sensor tick mismatch")
                 if i == 0:
+                    h.attrs["camera_labels"]=json.dumps(frame["camera_labels"])
                     for key in ("intrinsics","origin","axes"):
                         h.attrs[key] = frame[key]
                 force = np.zeros((len(world.labels),3))

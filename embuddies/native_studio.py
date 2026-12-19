@@ -33,7 +33,7 @@ def bake(scene):
             scale = np.broadcast_to(part.get("scale",1.),(3,)).tolist()
             vertices, faces = solid_mesh(mesh,scale,part.get("quat",[1,0,0,0]),part.get("pos",[0,0,0]))
             body["parts"][i] = dict(kind="mesh",id=part["id"],vertices=vertices,faces=faces,
-                                    rgba=part.get("rgba",[0.35,0.55,0.8,1]),
+                                    finish=part.get("finish","auto"),rgba=part.get("rgba",[0.35,0.55,0.8,1]),
                                     density=part.get("density",600.),friction=part.get("friction",0.7))
     return doc
 
@@ -56,7 +56,7 @@ def compile_native(scene, folder):
                 part.update(deepcopy(mesh))
                 proxies[part["id"]] = "convex_cells"
     physics["collision_proxies"] = proxies
-    model = NativeScene(physics)
+    model = NativeScene(physics,scene)
     if model.world._native.initial_penetration() > 0.002:
         raise ValueError("初始碰撞穿透超过 2 mm，未修改当前版本")
     for name, data in (("scene",scene),("baked",visual),("physics",physics)):
@@ -64,9 +64,43 @@ def compile_native(scene, folder):
     return model
 
 
+def arm_surfaces(scene):
+    """Only resolve a configured local arm, never an asset path from a submitted scene."""
+    import os
+    xml = os.getenv("EMB_PANDA_XML")
+    if not xml or not scene.get("joint_map"):
+        return []
+    from .arm_import import import_arm
+    surfaces = []
+    original = import_arm(xml, visuals=surfaces)
+    if original["joint_map"] != scene["joint_map"]:
+        return []
+    # A changed part must stay visible instead of being masked by the factory skin.
+    by_name = {b["id"]: b for b in scene["bodies"]}
+    allowed = set()
+    for b in original["bodies"]:
+        actual = by_name.get(b["id"])
+        if not actual or actual.get("parent") != b.get("parent"):
+            continue
+        if not b.get("joint") and actual.get("pos", [0,0,0]) != b.get("pos", [0,0,0]):
+            continue
+        if len(actual["parts"]) != len(b["parts"]):
+            continue
+        def same(x,y):
+            attrs = ("rgba","pos","quat","scale","size","vertices","faces")
+            return (x["id"] == y["id"] and x["kind"] == y["kind"]
+                    and x.get("finish","auto") == y.get("finish","auto")
+                    and all(np.array_equal(x.get(k),y.get(k)) for k in attrs))
+        if all(same(x,y) for x,y in zip(actual["parts"],b["parts"])):
+            allowed.add(b["id"])
+    return [s for s in surfaces if s["body"] in allowed]
+
+
 class NativeScene:
-    def __init__(self, scene):
+    def __init__(self, scene, authored=None):
+        self.authored = authored if authored is not None else scene
         self.scene = scene
+        self._skin = None
         self.world = World.load(scene)
         self.dt = self.world.timestep
         self.nu = len(self.world.joints)
@@ -99,7 +133,12 @@ class NativeScene:
             if row:
                 view.close()
 
-    def frame(self, row, az, el, dist, ratio):
+    def frame(self, row, az, el, dist, ratio, studio=False):
+        if studio and self._skin is None:
+            surfaces = arm_surfaces(self.authored)
+            if surfaces:
+                self.world.attach_visuals(surfaces)
+            self._skin = bool(surfaces)
         az,el = np.deg2rad([az,el])
         right = np.array([np.sin(az),-np.cos(az),0])
         forward = np.array([np.cos(az)*np.cos(el),np.sin(az)*np.cos(el),np.sin(el)])
@@ -109,6 +148,8 @@ class NativeScene:
         view = self.world.replay_view(row["q"]) if row else self.world
         try:
             rgb = view.render(round(height*ratio),height,origin=origin.tolist(),
+                              shading="studio" if studio else "sensor",workers=6,shadow_samples=4,
+                              visual=studio and self._skin,
                               axes=np.stack((right,down,forward)).tolist())["rgb"]
             out = io.BytesIO()
             Image.fromarray(rgb).save(out,"JPEG",quality=90)
@@ -127,7 +168,9 @@ def export_trace(folder, trace, output):
                          for i,row in enumerate(frames)):
         raise ValueError("请先重新执行当前场景，生成完整动作序列")
     efforts=[r["effort"] for r in frames] if "effort" in frames[0] else None
-    record(folder/"physics.json", [r["action"] for r in frames], output, stride=10,efforts=efforts)
+    record(folder/"physics.json", [r["action"] for r in frames], output, stride=10,efforts=efforts,
+           shading="studio",workers=4,shadow_samples=4,
+           surfaces=arm_surfaces(json.loads((folder/"scene.json").read_bytes())))
     with h5py.File(output,"r+") as h:
         for name,field in [("qpos","q"),("qvel","v")]:
             if not np.allclose(h[name][:],[r[field] for r in frames],atol=1e-10,rtol=0):

@@ -57,6 +57,7 @@ function renderTree(){
 function setState(state){
  pause();if(!S)$('worlds').value=state.default_worlds;S=state;step=0;
  const rust=S.runtime==='rust';
+ $('rustCamera').hidden=!rust;
  for(const id of ['gripRow','seedRow']){
   $(id).hidden=!S.arm_demo;
   $(id).style.display=S.arm_demo?'flex':'none';
@@ -83,7 +84,7 @@ function setState(state){
    $('backend').value=rust?'contacts':'rust';$('backend').onchange();
  }
  if(rust&&!$('backend').dataset.initialized){$('backend').value='contacts';$('backend').dataset.initialized='1'}
- $('viewname').textContent=physical?(rust?'RUST':'MUJOCO'):'STUDIO';
+ $('viewname').textContent=physical?(studioCamera?'RUST RGB':rust?'RUST':'MUJOCO'):'STUDIO';
  $('wp').disabled=!S.warp; $('source').textContent=S.meta.note;$('dims').textContent=' / '+S.nu+' DOF';$('count').textContent=S.bodies.length+' 个刚体';
  $('history').replaceChildren(...S.history.map((v,i)=>new Option('v'+(i+1),v,false,v===S.key)).reverse());
  $('joints').replaceChildren(...S.goals.map((v,i)=>{
@@ -134,7 +135,7 @@ async function draw(){
  if(pending){queued=true;return}
  pending=true;const id=seq;
  try{
- const r=await fetch('/frame?'+new URLSearchParams({key:S.key,step,az:cam[0],el:cam[1],dist:cam[2],ratio:$('viewer').clientWidth/$('viewer').clientHeight}));
+ const r=await fetch('/frame?'+new URLSearchParams({key:S.key,step,az:cam[0],el:cam[1],dist:cam[2],studio:studioCamera,ratio:$('viewer').clientWidth/$('viewer').clientHeight}));
  if(!r.ok)throw Error('渲染失败，请刷新场景');
  const url=URL.createObjectURL(await r.blob());
  if(id===seq){const old=$('render').src;$('render').src=url;if(old.startsWith('blob:'))URL.revokeObjectURL(old)}
@@ -280,7 +281,7 @@ $('reset').onclick=()=>{cam=[115,-26,1.92];draw()};
 $('prev').onclick=()=>{pause();seek(Math.max(0,step-1))};
 $('next').onclick=()=>{pause();seek(Math.min(S.trace.frames.length-1,step+1))};
 
-let viewport,loaded=null,attempt=0,physical=false;
+let viewport,loaded=null,attempt=0,physical=false,studioCamera=false;
 function fallback(){
  physical=true;$('modelview').hidden=true;$('render').hidden=false;$('physics').classList.add('on');
  $('physics').textContent=S?.runtime==='rust'?'Rust':'MuJoCo';$('lights').disabled=$('gridbtn').disabled=true;
@@ -318,11 +319,12 @@ async function refreshScene(){
 function viewMode(){
  if(!loaded||!viewport)return;
  $('modelview').hidden=physical;$('render').hidden=!physical;
- $('physics').classList.toggle('on',physical);
+ $('physics').classList.toggle('on',physical&&!studioCamera);
+ $('rustCamera').classList.toggle('on',physical&&studioCamera);
  $('physics').textContent=physical?(S.runtime==='rust'?'Rust':'MuJoCo'):'材质视图';
  $('lights').disabled=$('gridbtn').disabled=physical;
  $('raw').hidden=!physical;
- $('viewname').textContent=physical?(S.runtime==='rust'?'RUST':'MUJOCO'):'STUDIO';
+ $('viewname').textContent=physical?(studioCamera?'RUST RGB':S.runtime==='rust'?'RUST':'MUJOCO'):'STUDIO';
  draw()
 }
 try{
@@ -335,7 +337,11 @@ try{
   move:(v,free)=>{tab('edit');const b=S.bodies.find(o=>o.id===selected.body);document.querySelectorAll(free?'#origin input':'#position input').forEach((o,i)=>o.value=+(v[i]+(free?b.pos[i]:0)).toFixed(6));$('draft').hidden=false}
  })
 }catch(e){console.warn(e);fallback()}
-$('physics').onclick=()=>{if(!loaded)return message('当前仅支持物理视图');physical=!physical;viewMode()};
+$('rustCamera').onclick=()=>{
+ pause();studioCamera=!studioCamera;physical=studioCamera||!loaded;
+ if(!loaded){$('rustCamera').classList.toggle('on',studioCamera);draw()}else viewMode()
+};
+$('physics').onclick=()=>{if(!loaded)return message('当前仅支持物理视图');physical=studioCamera||!physical;studioCamera=false;viewMode()};
 $('lights').oninput=e=>viewport?.lighting(+e.target.value);
 $('gridbtn').onclick=()=>viewport?.grid($('gridbtn').classList.toggle('on'));
 $('discard').onclick=clearPreview;

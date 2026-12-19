@@ -1,6 +1,48 @@
 use emb_dynamics::{batch_drive, Link, Model, State};
 use pyo3::{exceptions::PyValueError, prelude::*};
 type V = [f64; 3];
+use emb_dynamics::camera::visual::{Rig, Surface};
+#[pyclass(frozen)]
+pub struct VisualRig(Rig);
+type Source = (
+    Option<usize>,
+    pyo3::pybacked::PyBackedBytes,
+    String,
+    V,
+    [f64; 4],
+    V,
+);
+#[pymethods]
+impl VisualRig {
+    #[new]
+    fn new(py: Python<'_>, hidden: Vec<usize>, sources: Vec<Source>) -> PyResult<Self> {
+        if sources.len() > 1024
+            || sources.iter().map(|s| s.1.len()).sum::<usize>() > 128 * 1024 * 1024
+        {
+            return Err(PyValueError::new_err("visual asset budget"));
+        }
+        py.allow_threads(move || {
+            let mut parts = Vec::new();
+            let mut triangles = 0;
+            let mut points = 0;
+            for (link, data, format, scale, q, pos) in sources {
+                let (vertices, faces) = emb_geometry::asset::visual(&data, &format, scale, q, pos)?;
+                triangles += faces.len();
+                points += vertices.len();
+                if triangles > 1_000_000 || points > 3_000_000 {
+                    return Err("visual geometry budget".to_string());
+                }
+                parts.push(Surface {
+                    link,
+                    vertices,
+                    faces,
+                });
+            }
+            Rig::new(hidden, parts).map(Self).map_err(String::from)
+        })
+        .map_err(PyValueError::new_err)
+    }
+}
 type Spec = (
     Option<usize>,
     bool,
@@ -430,6 +472,7 @@ impl Dynamics {
         })
         .map_err(PyValueError::new_err)
     }
+    #[pyo3(signature=(size,intrinsics,origin,axes,colors,materials=None,workers=1,samples=1,rig=None))]
     fn render<'py>(
         &self,
         py: Python<'py>,
@@ -438,6 +481,10 @@ impl Dynamics {
         origin: V,
         axes: [V; 3],
         colors: Vec<V>,
+        materials: Option<Vec<[f64; 2]>>,
+        workers: usize,
+        samples: usize,
+        rig: Option<&VisualRig>,
     ) -> PyResult<Vec<Bound<'py, pyo3::types::PyBytes>>> {
         let world = self.get()?.world();
         let camera = emb_dynamics::camera::Camera {
@@ -448,7 +495,16 @@ impl Dynamics {
             axes,
         };
         let image = py
-            .allow_threads(|| camera.render(world, &colors))
+            .allow_threads(|| {
+                camera.capture(
+                    world,
+                    &colors,
+                    materials.as_deref(),
+                    workers,
+                    samples,
+                    rig.map(|r| &r.0),
+                )
+            })
             .map_err(PyValueError::new_err)?;
         Ok([image.rgb, image.depth, image.ids, image.normals]
             .iter()
