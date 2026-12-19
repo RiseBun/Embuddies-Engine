@@ -88,14 +88,14 @@ def passive():
 
 
 def overflow():
-    objects=[box(f"load{i}",[i*.12-.48,0,.17],[.08]*3,joint=dict(type="free")) for i in range(9)]
+    objects=[box(f"load{i}",[i*.1-.8,0,.17],[.08]*3,joint=dict(type="free")) for i in range(17)]
     scene=dict(dt=.001,analytic_collisions=True,bodies=[box("table",[0,0,.05],[2,2,.1]),*objects])
     world=ContactWorld(scene,3,cuda=True)
     initial=world.observe()
     try:
         world.step([[]]*3,128)
     except RuntimeError as exc:
-        assert "32 simultaneous" in str(exc)
+        assert "64 simultaneous" in str(exc)
     else:
         raise AssertionError("manifold overflow committed")
     assert initial==world.observe()

@@ -10,6 +10,8 @@ fn main() {
         "contact.rs",
         "fixed.rs",
         "collision.rs",
+        "convex.rs",
+        "convex_device.rs",
         "contact_device.rs",
     ] {
         println!("cargo:rerun-if-changed={}", dir.join(file).display());

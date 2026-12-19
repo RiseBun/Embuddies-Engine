@@ -552,11 +552,13 @@ type PickSample = (
 );
 type PickReport = (V, V, usize, &'static str, Vec<PickSample>);
 #[pyfunction]
+#[pyo3(signature=(worlds,specs,workers,cuda_device=None))]
 pub fn pick_batch(
     py: Python<'_>,
     worlds: Vec<PyRef<'_, Dynamics>>,
     specs: Vec<PickSpec>,
     workers: usize,
+    cuda_device: Option<i32>,
 ) -> PyResult<Vec<PickReport>> {
     use emb_dynamics::pick::{simulate_batch, Trial};
     if worlds.len() != specs.len() || worlds.len() > 256 {
@@ -605,9 +607,13 @@ pub fn pick_batch(
         });
     }
     drop(worlds);
-    let logs = py
-        .allow_threads(|| simulate_batch(&mut trials, workers))
-        .map_err(PyValueError::new_err)?;
+    let logs = if let Some(ordinal) = cuda_device {
+        py.allow_threads(|| crate::cuda::pick(&mut trials, ordinal))
+            .map_err(pyo3::exceptions::PyRuntimeError::new_err)?
+    } else {
+        py.allow_threads(|| simulate_batch(&mut trials, workers))
+            .map_err(PyValueError::new_err)?
+    };
     Ok(logs
         .into_iter()
         .map(|result| match result {

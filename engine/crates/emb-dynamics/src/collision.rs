@@ -9,6 +9,8 @@ pub(super) struct Shape {
     pub sphere: bool,
     #[cfg(not(target_arch = "nvptx64"))]
     pub hull: Option<std::sync::Arc<crate::convex::Hull>>,
+    #[cfg(target_arch = "nvptx64")]
+    pub hull: Option<crate::convex::Hull>,
 }
 fn bounded(x: f64, h: f64) -> f64 {
     if x < -h {
@@ -20,6 +22,16 @@ fn bounded(x: f64, h: f64) -> f64 {
     }
 }
 impl Shape {
+    pub(super) fn complex(&self) -> bool {
+        #[cfg(target_arch = "nvptx64")]
+        {
+            self.hull.is_some_and(|h| !h.simple)
+        }
+        #[cfg(not(target_arch = "nvptx64"))]
+        {
+            self.hull.is_some()
+        }
+    }
     fn radius(&self, d: V) -> f64 {
         if self.sphere {
             return self.half[0];
@@ -135,8 +147,7 @@ pub(super) fn hits(a: &Shape, b: &Shape) -> Vec<Hit> {
     if (0..3).any(|i| d[i].abs() > a.radius(ID[i]) + b.radius(ID[i])) {
         return vec![];
     }
-    #[cfg(not(target_arch = "nvptx64"))]
-    if a.hull.is_some() || b.hull.is_some() {
+    if a.complex() || b.complex() {
         return crate::convex::collide(a, b);
     }
     if a.sphere {

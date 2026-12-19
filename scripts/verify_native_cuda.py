@@ -50,8 +50,8 @@ with tempfile.TemporaryDirectory() as tmp:
             raise RuntimeError((folder/"log").read_text()[-1200:])
         report=desk.job()["report"]
         assert report["contacts"] and report["physics"]=="emb-cuda"
-        assert report["steps"]==2048 and report["cylinder_proxy"]=="box"
-        assert "cylinder_48" not in report["collision_proxies"].values()
+        assert report["steps"]==2048 and report["cylinder_proxy"] is None
+        assert "cylinder_48" in report["collision_proxies"].values()
         print("CUDA_CONTACT_STUDIO_OK",report["after"])
         print("CUDA_STUDIO_OK",report["physics_device"],report["device"])
     finally:

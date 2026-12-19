@@ -60,6 +60,10 @@ function setState(state){
  }
  $('pickRow').hidden=!S.arm_demo;
  $('pickRow').style.display=S.arm_demo?'flex':'none';
+ const gpuPick=S.arm_demo&&S.cuda_pick;
+ $('pickDeviceRow').hidden=!gpuPick;
+ $('pickDeviceRow').style.display=gpuPick?'flex':'none';
+ if(!gpuPick)$('pickDevice').value='cpu';
  $('armRow').hidden=!S.arm_demo;
  $('armRow').style.display=S.arm_demo?'flex':'none';
  $('response').hidden=!rust;
@@ -156,7 +160,7 @@ $('render').onwheel=e=>{e.preventDefault();cam[2]=Math.min(6,Math.max(.25,cam[2]
 $('reset').onclick=()=>{cam=[115,-26,1.92];draw()};
 $('tablePick').onclick=()=>{
  if(!$('pickSeed').reportValidity())return;
- action('tabletop',{kind:$('pickShape').value,mode:$('gripMode').value,
+ action('tabletop',{device:$('pickDevice').value,kind:$('pickShape').value,mode:$('gripMode').value,
   density:+$('pickDensity').value,seed:$('pickSeed').value===''?null:+$('pickSeed').value},'Rust · 深度定位与抓取仿真…');
 };
 $('armDemo').onclick=()=>action('arm_demo',{});

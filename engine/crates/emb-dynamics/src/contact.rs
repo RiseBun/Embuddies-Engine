@@ -11,6 +11,8 @@ pub struct Body {
     pub sphere: bool,
     #[cfg(not(target_arch = "nvptx64"))]
     pub hull: Option<std::sync::Arc<crate::convex::Hull>>,
+    #[cfg(target_arch = "nvptx64")]
+    pub hull: Option<crate::convex::Hull>,
     /// Optional local center and full inertia about it. v is COM velocity.
     pub inertial: Option<(V, R)>,
     pub half: V,
@@ -42,7 +44,6 @@ impl Body {
             r: basis(self.quat),
             half: self.half,
             sphere: self.sphere,
-            #[cfg(not(target_arch = "nvptx64"))]
             hull: self.hull.clone(),
         };
         if let Some(i) = self.link {
@@ -56,7 +57,6 @@ impl Body {
             .map_or(self.p, |(c, _)| add(self.p, rotate(basis(self.quat), c)))
     }
     fn inertia(&self) -> V {
-        #[cfg(not(target_arch = "nvptx64"))]
         if self.hull.as_ref().is_some_and(|h| h.cylinder) {
             let r2 = self.half[0] * self.half[0];
             let xy = self.mass * (r2 / 4. + (self.half[2] * self.half[2]) / 3.);
@@ -138,7 +138,7 @@ pub struct Mount {
     pub quat: [f64; 4],
 }
 #[cfg(not(target_arch = "nvptx64"))]
-type SceneList<T> = Vec<T>;
+type SceneList<T, const N: usize = 32> = Vec<T>;
 #[cfg(not(target_arch = "nvptx64"))]
 fn mounted_shapes(bodies: &[Body], mounts: &[Mount], frames: &[Frame]) -> Vec<Shape> {
     let mut result = Vec::with_capacity(bodies.len());
@@ -476,7 +476,7 @@ fn ignored(model: &Equations, x: &Body, y: &Body) -> bool {
             }))
 }
 
-fn tangent_norm(a: f64, b: f64) -> f64 {
+pub(crate) fn tangent_norm(a: f64, b: f64) -> f64 {
     #[cfg(not(target_arch = "nvptx64"))]
     {
         a.hypot(b)
@@ -499,9 +499,9 @@ fn resolve(
     bodies: &mut [Body],
     mounts: &[Mount],
     compliance: Option<[f64; 2]>,
-    contacts: &mut SceneList<Contact>,
+    contacts: &mut SceneList<Contact, MAX_HITS>,
     #[cfg(target_arch = "nvptx64")] shapes: &mut SceneList<Shape>,
-    #[cfg(target_arch = "nvptx64")] constraints: &mut SceneList<Constraint>,
+    #[cfg(target_arch = "nvptx64")] constraints: &mut SceneList<Constraint, MAX_HITS>,
 ) -> Result<(), &'static str> {
     let h = m.dt;
     for b in bodies.iter_mut() {

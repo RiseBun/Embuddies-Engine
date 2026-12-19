@@ -93,4 +93,6 @@ python -m embuddies.audit world.xml job-dir --backend rust
 启用 CUDA 的原生 Studio 在训练面板提供「Rust CUDA · 仅关节（无接触）」。选择 PPO 或行为克隆并设置 1–4096 个世界。
 建议先用 1024 个世界和 2 次更新验证。仅模拟固定基座的位置驱动关节，忽略自由物体及碰撞。
 查看报告中的 physics_device 确认物理设备，device 表示 PyTorch 设备。回放在 CPU 上执行。
-训练含桌面和自由物体的场景可选「Rust CUDA · 接触（圆柱用包围盒）」。建议从 64 个世界、1 次更新开始。每个世界最多 32 个球体或盒体碰撞体、32 个同时接触点，超限会拒绝整批步进。CPU 回放保留原场景几何，结果可能有差异。网格或高精度圆柱请选择「Rust · 接触动力学」。详见 [CUDA 验证](docs/cuda.md)。
+训练含桌面和自由物体的场景可选「Rust CUDA · 接触动力学」。每个世界最多 32 个分解后的碰撞体、64 个同时接触点。球体、定向盒、圆柱和凸网格使用与 CPU 一致的几何表示。超限会拒绝整批步进。
+
+配置 EMB_PANDA_XML 后，可在「抓取物理」中选择 Rust CPU 或 Rust CUDA，再点击「深度抓取」。单场景建议用 CPU。CUDA 用于并行验证，复杂接触当前可能更慢。深度感知和控制器在 Rust CPU 上运行，GPU 负责物理步进和接触。导出 HDF5 仍要求通过 CPU 重放。详见 [CUDA 验证](docs/cuda.md)。

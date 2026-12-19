@@ -106,3 +106,58 @@ fn combined_effort_is_limited_before_integration() {
     w.advance_drive(&[0.001], Some(&[2.]), 1).unwrap();
     assert!((w.state.v[0] - 0.005).abs() < 1e-12);
 }
+
+#[test]
+fn device_contact_roundtrip_rejects_malformed_rows() {
+    use emb_dynamics::contact::{BODY_WORDS, HIT_WORDS};
+    let mut w = World::new(
+        model(vec![]),
+        vec![floor(), block([0., 0., 0.05], [0.05; 3], 0.2)],
+    )
+    .unwrap();
+    let mut mirror = w.clone();
+    w.advance(&[], 10).unwrap();
+    let (_, row) = w.device_record().unwrap();
+    assert!(row[3] > 0.);
+    let pair = 4 + BODY_WORDS * 2;
+    let initial = mirror.device_record().unwrap().1;
+    for (i, val) in [
+        (3, 1.5),
+        (3, 65.),
+        (pair, 0.1),
+        (pair + 1, 2.),
+        (pair + HIT_WORDS - 1, f64::NAN),
+        (4 + BODY_WORDS + 3, 0.),
+    ] {
+        let mut invalid = row.clone();
+        invalid[i] = val;
+        assert!(mirror.sync_device(&invalid, 10).is_err());
+        assert_eq!(mirror.device_record().unwrap().1, initial);
+        assert_eq!(mirror.state.tick, 0);
+    }
+    mirror.sync_device(&row, 10).unwrap();
+    assert_eq!(mirror.device_record().unwrap().1, row);
+    assert_eq!(mirror.state.tick, 10);
+}
+#[test]
+fn packed_geometry_keeps_topology() {
+    use emb_dynamics::convex::Hull;
+    let mut cyl = block([0., 0., 0.05], [0.02, 0.02, 0.05], 0.2);
+    cyl.hull = Some(Hull::cylinder(0.02, 0.05).unwrap().shared());
+    let w = World::new(model(vec![]), vec![floor(), cyl]).unwrap();
+    let g = w.device_geometry();
+    for (i, header) in [[8, 6, 12, 3, 0, 1], [96, 50, 144, 25, 1, 0]]
+        .iter()
+        .enumerate()
+    {
+        let off = g[i] as usize;
+        assert_eq!(&g[off..off + 6], header);
+        let [v, p, e, d, _, _] = *header;
+        let edges = off + 6 + (3 * v + 4 * p) as usize;
+        assert!(g[edges..edges + 2 * e as usize].iter().all(|&j| j < v));
+        assert_eq!(
+            edges + (2 * e + 3 * d) as usize + 6,
+            if i == 0 { g[1] as usize } else { g.len() }
+        );
+    }
+}

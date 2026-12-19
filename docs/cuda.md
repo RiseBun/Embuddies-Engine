@@ -111,11 +111,45 @@ Run `python -m embuddies train runs/contact --cuda-physics --contacts --worlds 6
 for tracking. Supply --train and --test-xml with Engine JSON paths for custom
 scenes. The tracking reward measures joint error, not grasp success.
 
-Limits per world are 0–12 joints, 32 sphere/box colliders and 32 concurrent
-contact points. One template per batch, 1–4096 worlds and 1–512 ticks per
-call. Invalid actions, overflow or nonfinite output abort the entire step.
-Use the CPU backend for hulls, meshes and cylinders. For cylindrical parts,
-Studio's CUDA contact training explicitly uses box proxies and records them
-in contact-scene.json and report.json. The authored scene and CPU playback
-retain their original collision representation. The Python API requires
-cylinder_proxy="box" in the scene to request the same approximation.
+Limits per world are 0–12 joints, 32 collision cells and 64 simultaneous
+contact points. One immutable geometry table serves a ContactWorld batch.
+The kernel accepts spheres, oriented boxes, cylinders and closed convex hulls
+(up to 512 vertices per hull). Concave assets use the same precomputed
+convex cells as CPU. Cylinders use the same 48-sided fallback and analytic
+face/sphere cases as CPU. A scene can explicitly request cylinder_proxy="box".
+Counts refer to convex cells after decomposition, not the number of objects.
+Invalid input or contact overflow aborts the batch. Use 1–4096 worlds and
+1–512 ticks per call. The CUDA path uses 128 KiB of scratch per world.
+
+## Depth-guided manipulation
+
+Set EMB_PANDA_XML to your local Panda model and assets. In native Studio
+choose Rust CUDA in the grasp control panel. CPU remains the default. In Python:
+
+```python
+from pathlib import Path
+import os
+from embuddies.pick_audit import scenes
+from embuddies.tabletop import batch
+
+cases = list(scenes(Path(os.environ["EMB_PANDA_XML"])))
+traces = batch(cases, mode="adaptive", cuda_device=0)
+print(sum(t["success"] for t in traces))
+```
+
+The Rust CPU camera initializes targets from depth. Each trial has its own
+inverse-kinematics and grip controller. Rust CUDA advances ten physics ticks
+per command, including finger reactions. The CPU controller updates the next
+command using the returned joint state and pad impulses. No precomputed
+trajectory or payload pose enters feedback. The scorer separately checks
+bilateral contact, clearance from the table and lift above 70 mm over the
+last five samples. Trials that fail localization or finish early stop stepping.
+
+Use 1–256 trials with matching joint count, cell count and timestep. Shape,
+mass, initial pose, link parameters and grip mode can differ. A CUDA failure
+is reported without CPU fallback. The installed native wheel can run
+`python -m embuddies.cuda_pick_audit pick.json` to compare 30 seeded scenes
+and two negative controls against Rust CPU. Timing includes scene setup,
+depth acquisition, controllers and host transfers. The GPU solver prioritizes
+parity; complex contacts can be substantially slower than CPU. HDF5 export
+still requires strict CPU replay and may reject divergent CUDA trajectories.

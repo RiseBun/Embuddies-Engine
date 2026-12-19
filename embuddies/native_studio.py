@@ -149,6 +149,7 @@ def export_trace(folder, trace, output):
             g.attrs.update(goal=goal,sensor_tick=0,status=trace["status"])
             for key in ("depth","origin","axes","intrinsics"):
                 g.create_dataset(key,data=frame[key])
+            g.attrs["physics"]=trace.get("physics","emb-dynamics")
             g.attrs["grip_mode"]=trace.get("grip_mode","position")
             for key in ("pad_n","lift_m","bilateral","normal_n","shear_n","shift"):
                 if key not in frames[0]:

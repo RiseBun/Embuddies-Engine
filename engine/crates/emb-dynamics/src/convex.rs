@@ -3,13 +3,17 @@ use super::{
     collision::{Hit, Shape},
     *,
 };
+#[cfg(not(target_arch = "nvptx64"))]
 use std::collections::BTreeMap;
+#[cfg(not(target_arch = "nvptx64"))]
 use std::sync::{Arc, OnceLock};
+#[cfg(not(target_arch = "nvptx64"))]
 type Face = [usize; 3];
 fn unit(d: V) -> Option<V> {
-    let l = dot(d, d).sqrt();
+    let l = root64(dot(d, d));
     (l > 1e-12).then(|| mul(d, 1. / l))
 }
+#[cfg(not(target_arch = "nvptx64"))]
 #[derive(Debug)]
 pub struct Hull {
     pub(crate) points: Vec<V>,
@@ -18,6 +22,7 @@ pub struct Hull {
     directions: Vec<V>,
     pub(crate) cylinder: bool,
 }
+#[cfg(not(target_arch = "nvptx64"))]
 impl Hull {
     pub fn new(points: Vec<V>, faces: Vec<Face>) -> Result<Self, &'static str> {
         if !(4..=512).contains(&points.len())
@@ -108,6 +113,7 @@ impl Hull {
         Arc::new(self)
     }
 }
+#[cfg(not(target_arch = "nvptx64"))]
 fn cube() -> &'static Hull {
     static CUBE: OnceLock<Hull> = OnceLock::new();
     CUBE.get_or_init(|| {
@@ -140,12 +146,14 @@ fn cube() -> &'static Hull {
         }
     })
 }
+#[cfg(not(target_arch = "nvptx64"))]
 struct Poly<'a> {
     vertices: Vec<V>,
     planes: Vec<(V, f64)>,
     edges: &'a [[usize; 2]],
     directions: Vec<V>,
 }
+#[cfg(not(target_arch = "nvptx64"))]
 impl<'a> Poly<'a> {
     fn new(s: &'a Shape) -> Self {
         let h = s.hull.as_deref().unwrap_or_else(|| cube());
@@ -191,13 +199,40 @@ impl<'a> Poly<'a> {
         }
         (lo, hi)
     }
-    fn clip_edges(&self, other: &Poly, points: &mut Vec<V>) {
-        'edge: for &[i, j] in self.edges {
-            let a = self.vertices[i];
-            let b = self.vertices[j];
+    fn point(&self, i: usize) -> V {
+        self.vertices[i]
+    }
+    fn planes(&self) -> impl Iterator<Item = (V, f64)> + '_ {
+        self.planes.iter().copied()
+    }
+    fn dirs(&self) -> impl Iterator<Item = V> + '_ {
+        self.directions.iter().copied()
+    }
+    fn edges(&self) -> &[[usize; 2]] {
+        self.edges
+    }
+}
+#[cfg(not(target_arch = "nvptx64"))]
+impl Hull {
+    fn points(&self) -> &[V] {
+        &self.points
+    }
+    fn edges(&self) -> &[[usize; 2]] {
+        &self.edges
+    }
+    fn planes(&self) -> impl Iterator<Item = (V, f64)> + '_ {
+        self.planes.iter().copied()
+    }
+}
+include!("convex_device.rs");
+impl Poly<'_> {
+    fn clip_edges(&self, other: &Poly, mut emit: impl FnMut(V)) {
+        'edge: for &[i, j] in self.edges() {
+            let a = self.point(i);
+            let b = self.point(j);
             let d = sub(b, a);
             let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
-            for &(n, k) in &other.planes {
+            for (n, k) in other.planes() {
                 let dist = k - dot(a, n);
                 let rate = dot(d, n);
                 if rate.abs() < 1e-13 {
@@ -213,10 +248,12 @@ impl<'a> Poly<'a> {
                     continue 'edge;
                 }
             }
-            points.extend([add(a, mul(d, lo)), add(a, mul(d, hi))])
+            emit(add(a, mul(d, lo)));
+            emit(add(a, mul(d, hi)))
         }
     }
 }
+#[cfg(not(target_arch = "nvptx64"))]
 fn patch(points: Vec<V>, n: V, mid: f64, depth: f64) -> Vec<Hit> {
     let mut chosen: Vec<Hit> = vec![];
     // Project the overlap polygon on the midplane, keeping widely spaced constraints.
@@ -258,12 +295,12 @@ pub(super) fn collide(a: &Shape, b: &Shape) -> Vec<Hit> {
             .map(|(p, n, h)| (p, mul(n, -1.), h))
             .collect();
     }
-    if a.hull.is_none() && b.hull.as_ref().is_some_and(|h| h.cylinder) {
+    if !a.complex() && b.hull.as_ref().is_some_and(|h| h.cylinder) {
         if let Some(hits) = cylinder_face(a, b) {
             return hits;
         }
     }
-    if b.hull.is_none() && a.hull.as_ref().is_some_and(|h| h.cylinder) {
+    if !b.complex() && a.hull.as_ref().is_some_and(|h| h.cylinder) {
         if let Some(hits) = cylinder_face(b, a) {
             return hits
                 .into_iter()
@@ -271,8 +308,20 @@ pub(super) fn collide(a: &Shape, b: &Shape) -> Vec<Hit> {
                 .collect();
         }
     }
-    let a = Poly::new(a);
-    let b = Poly::new(b);
+    #[cfg(target_arch = "nvptx64")]
+    if let (Some(x), Some(y)) = (&a.hull, &b.hull) {
+        let (p, r) = x.bounds(a);
+        let (q, t) = y.bounds(b);
+        if (0..3).any(|i| (p[i] - q[i]).abs() > r[i] + t[i] + 1e-10) {
+            return vec![];
+        }
+    }
+    #[cfg(target_arch = "nvptx64")]
+    let (Some(a), Some(b)) = (Poly::new(a), Poly::new(b)) else {
+        return vec![];
+    };
+    #[cfg(not(target_arch = "nvptx64"))]
+    let (a, b) = (Poly::new(a), Poly::new(b));
     let mut depth = f64::INFINITY;
     let mut normal = ID[0];
     let mut mid = 0.;
@@ -297,13 +346,13 @@ pub(super) fn collide(a: &Shape, b: &Shape) -> Vec<Hit> {
         }
         true
     };
-    for &(n, _) in a.planes.iter().chain(&b.planes) {
+    for (n, _) in a.planes().chain(b.planes()) {
         if !axis(n) {
             return vec![];
         }
     }
-    for &u in &a.directions {
-        for &v in &b.directions {
+    for u in a.dirs() {
+        for v in b.dirs() {
             if let Some(n) = unit(cross(u, v)) {
                 if !axis(n) {
                     return vec![];
@@ -311,16 +360,22 @@ pub(super) fn collide(a: &Shape, b: &Shape) -> Vec<Hit> {
             }
         }
     }
+    manifold(&a, &b, normal, mid, depth)
+}
+#[cfg(not(target_arch = "nvptx64"))]
+fn manifold(a: &Poly, b: &Poly, normal: V, mid: f64, depth: f64) -> Vec<Hit> {
     let mut points = vec![];
-    a.clip_edges(&b, &mut points);
-    b.clip_edges(&a, &mut points);
+    a.clip_edges(b, |p| points.push(p));
+    b.clip_edges(a, |p| points.push(p));
     patch(points, normal, mid, depth)
 }
 fn sphere(ball: &Shape, solid: &Shape) -> Vec<Hit> {
-    let h = solid.hull.as_ref().unwrap();
+    let Some(h) = solid.hull.as_ref() else {
+        return vec![];
+    };
     let p = solid.r.map(|e| dot(e, sub(ball.p, solid.p)));
     let (outward, dist) = if h.cylinder {
-        let radial = p[0].hypot(p[1]);
+        let radial = crate::contact::tangent_norm(p[0], p[1]);
         let dr = radial - solid.half[0];
         let dz = p[2].abs() - solid.half[2];
         let u = if radial > 1e-14 {
@@ -330,7 +385,7 @@ fn sphere(ball: &Shape, solid: &Shape) -> Vec<Hit> {
         };
         let v = mul(ID[2], p[2].signum());
         if dr > 0. && dz > 0. {
-            let l = dr.hypot(dz);
+            let l = crate::contact::tangent_norm(dr, dz);
             (add(mul(u, dr / l), mul(v, dz / l)), l)
         } else if dr > dz {
             (u, dr)
@@ -340,7 +395,7 @@ fn sphere(ball: &Shape, solid: &Shape) -> Vec<Hit> {
     } else {
         let mut dist = f64::NEG_INFINITY;
         let mut normal = ID[0];
-        for &(n, k) in &h.planes {
+        for (n, k) in h.planes() {
             let gap = dot(p, n) - k;
             if gap > dist {
                 dist = gap;
@@ -360,25 +415,25 @@ fn sphere(ball: &Shape, solid: &Shape) -> Vec<Hit> {
                     best = t
                 }
             };
-            for &(n, k) in &h.planes {
+            for (n, k) in h.planes() {
                 let gap = dot(p, n) - k;
                 if gap < 0. {
                     continue;
                 }
                 let q = sub(p, mul(n, gap));
-                if h.planes.iter().all(|&(m, t)| dot(q, m) <= t + 1e-10) {
+                if h.planes().all(|(m, t)| dot(q, m) <= t + 1e-10) {
                     candidate(q)
                 }
             }
-            for &[i, j] in &h.edges {
-                let a = h.points[i];
-                let d = sub(h.points[j], a);
+            for &[i, j] in h.edges() {
+                let a = h.points()[i];
+                let d = sub(h.points()[j], a);
                 candidate(add(
                     a,
-                    mul(d, (dot(sub(p, a), d) / dot(d, d)).clamp(0., 1.)),
+                    mul(d, (dot(sub(p, a), d) / dot(d, d)).max(0.).min(1.)),
                 ))
             }
-            (unit(delta).unwrap_or(normal), best.sqrt())
+            (unit(delta).unwrap_or(normal), root64(best))
         }
     };
     let depth = ball.half[0] - dist;
@@ -401,7 +456,7 @@ fn cylinder_face(box_shape: &Shape, cyl: &Shape) -> Option<Vec<Hit>> {
     let mut contained = [false; 3];
     for (i, &e) in box_shape.r.iter().enumerate() {
         let c = dot(axis, e).abs().min(1.);
-        let extent = half * c + radius * (1. - c * c).sqrt();
+        let extent = half * c + radius * root64(1. - c * c);
         let distance = dot(offset, e).abs();
         contained[i] = extent + distance <= box_shape.half[i] + 1e-12;
         let depth = box_shape.half[i] + extent - distance;

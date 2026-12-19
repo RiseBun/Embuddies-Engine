@@ -1,20 +1,20 @@
 // Per-world transfer format: [q, v, k, d, collider count, contact count,
 // collider records, contact records]. All offsets measured in f64 words.
 // Validated by the CPU constructor. Contact slots are outputs, never inputs.
-pub const SCRATCH_BYTES: usize = 80 * 1024;
+pub const SCRATCH_BYTES: usize = 128 * 1024;
 #[cfg(target_arch = "nvptx64")]
 struct Workspace {
     bodies: SceneList<Body>,
     mounts: SceneList<Mount>,
-    contacts: SceneList<Contact>,
+    contacts: SceneList<Contact, MAX_HITS>,
     shapes: SceneList<Shape>,
-    constraints: SceneList<Constraint>,
+    constraints: SceneList<Constraint, MAX_HITS>,
 }
 #[cfg(target_arch = "nvptx64")]
 const _: () = assert!(
     core::mem::size_of::<Workspace>() <= SCRATCH_BYTES && core::mem::align_of::<Workspace>() <= 8
 );
-pub const MAX_HITS: usize = 32;
+pub const MAX_HITS: usize = 64;
 pub const BODY_WORDS: usize = 43;
 pub const HIT_WORDS: usize = 12;
 pub fn width(n: usize, bodies: usize) -> usize {
@@ -23,9 +23,65 @@ pub fn width(n: usize, bodies: usize) -> usize {
 
 #[cfg(not(target_arch = "nvptx64"))]
 impl World {
+    /// Import only dynamic coordinates and reactions. Never overwrite geometry,
+    /// actuator limits or mass properties with device output.
+    pub fn sync_device(&mut self, x: &[f64], steps: u64) -> Result<(), &'static str> {
+        let n = self.state.q.len();
+        let count = self.bodies.len();
+        if x.len() != width(n, count)
+            || !x.iter().all(|v| v.is_finite())
+            || x[2 * n + 2] != count as f64
+            || x[2 * n + 3].fract() != 0.
+            || !(0.0..=MAX_HITS as f64).contains(&x[2 * n + 3])
+        {
+            return Err("invalid device state");
+        }
+        let tick = self.state.tick.checked_add(steps).ok_or("tick overflow")?;
+        let (bodies, hits) = x[2 * n + 4..].split_at(count * BODY_WORDS);
+        for (b, a) in self.bodies.iter().zip(bodies.chunks_exact(BODY_WORDS)) {
+            if b.mass > 0. && (a[3..7].iter().map(|x| x * x).sum::<f64>() - 1.).abs() > 1e-8 {
+                return Err("invalid device orientation");
+            }
+        }
+        let mut contacts = Vec::new();
+        for a in hits.chunks_exact(HIT_WORDS).take(x[2 * n + 3] as usize) {
+            let (i, j) = (a[0] as usize, a[1] as usize);
+            if a[0] != i as f64
+                || a[1] != j as f64
+                || i >= self.part_count()
+                || j >= self.part_count()
+            {
+                return Err("invalid contact pair");
+            }
+            contacts.push(Contact {
+                a: i,
+                b: j,
+                point: triple(a, 2),
+                normal: triple(a, 5),
+                depth: a[8],
+                impulse: triple(a, 9),
+            })
+        }
+        self.state.tick = tick;
+        self.state.q.copy_from_slice(&x[..n]);
+        self.state.v.copy_from_slice(&x[n..2 * n]);
+        for (b, a) in self.bodies.iter_mut().zip(bodies.chunks_exact(BODY_WORDS)) {
+            if b.mass > 0. {
+                b.p = triple(a, 0);
+                b.quat = quat(a, 3);
+                b.v = triple(a, 7);
+                b.w = triple(a, 10);
+            }
+        }
+        self.contacts = contacts;
+        Ok(())
+    }
+    pub fn device_geometry(&self) -> Vec<u64> {
+        crate::convex::pack(&self.bodies)
+    }
     pub fn device_record(&self) -> Result<(&Model, Vec<f64>), &'static str> {
-        if self.bodies.len() > 32 || self.bodies.iter().any(|b| b.hull.is_some()) {
-            return Err("CUDA contacts require at most 32 sphere/box colliders; use CPU for hulls or cylinders");
+        if self.bodies.len() > 32 {
+            return Err("CUDA contacts require at most 32 colliders");
         }
         if self.contacts.len() > MAX_HITS {
             return Err("too many initial contacts");
@@ -74,17 +130,16 @@ impl World {
     }
 }
 
-#[cfg(target_arch = "nvptx64")]
 fn triple(a: &[f64], i: usize) -> V {
     [a[i], a[i + 1], a[i + 2]]
 }
-#[cfg(target_arch = "nvptx64")]
 fn quat(a: &[f64], i: usize) -> [f64; 4] {
     [a[i], a[i + 1], a[i + 2], a[i + 3]]
 }
 #[cfg(target_arch = "nvptx64")]
 fn simulate(
     ws: &mut Workspace,
+    geometry: *const u64,
     m: &Equations,
     x: &mut [f64],
     commands: &[f64],
@@ -111,6 +166,7 @@ fn simulate(
     for j in 0..count {
         let a = &x[2 * n + 4 + j * BODY_WORDS..];
         bodies.push(Body {
+            hull: Some(unsafe { crate::convex::Hull::read(geometry, j) }),
             p: triple(a, 0),
             quat: quat(a, 3),
             v: triple(a, 7),
@@ -134,7 +190,9 @@ fn simulate(
     let mut frames = [m.root(); GPU_LIMIT];
     let mut l = [0.; GPU_LIMIT * GPU_LIMIT];
     let mut b = [0.; GPU_LIMIT];
-    let (q, v) = x[..2 * n].split_at_mut(n);
+    let Some((q, v)) = x[..2 * n].split_at_mut_checked(n) else {
+        return Err("bad joint stride");
+    };
     for _ in 0..steps {
         m.velocity(
             q,
@@ -191,6 +249,7 @@ pub unsafe extern "ptx-kernel" fn advance_contact(
     dt: f64,
     stride: u32,
     scratch: *mut u8,
+    geometry: *const u64,
 ) {
     let tid: u32;
     let block: u32;
@@ -223,6 +282,12 @@ pub unsafe extern "ptx-kernel" fn advance_contact(
     } else if !x[0].is_finite() {
         return;
     }
+    // A finished or unobservable trial retains the last state, even when
+    // other controllers need more ticks.
+    if *commands.add(count as usize * 2 * n + i as usize) != 0. {
+        return;
+    }
+    let geometry = geometry.add(*geometry.add(i as usize) as usize);
     // Each world has a distinct aligned region. Initialize the length fields
     // before borrowing. All remaining fields are MaybeUninit arrays.
     let ptr = scratch.add(i as usize * SCRATCH_BYTES).cast::<Workspace>();
@@ -233,6 +298,7 @@ pub unsafe extern "ptx-kernel" fn advance_contact(
     core::ptr::addr_of_mut!((*ptr).constraints.len).write(0);
     if simulate(
         &mut *ptr,
+        geometry,
         &m,
         x,
         core::slice::from_raw_parts(commands.add(2 * base), 2 * n),

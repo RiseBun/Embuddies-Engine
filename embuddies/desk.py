@@ -337,13 +337,9 @@ class Desk:
             if backend in ("contacts","cuda_contacts"):
                 from .contact import compile_contact
                 native_scene = self.model.scene if self.native else self.scene
-                if backend=="cuda_contacts":
-                    proxies = {k: ("cylinder_box" if v == "cylinder_48" else v)
-                               for k,v in native_scene.get("collision_proxies",{}).items()}
-                    native_scene = dict(native_scene, cylinder_proxy="box",collision_proxies=proxies)
                 _,_,spec = compile_contact(native_scene)
-                if backend=="cuda_contacts" and (len(spec[2])>32 or any(c[1] not in ("box","sphere") for c in spec[2])):
-                    raise ValueError("CUDA contacts require at most 32 sphere/box colliders")
+                if backend=="cuda_contacts" and len(spec[2])>32:
+                    raise ValueError("CUDA contacts require at most 32 colliders")
                 native_path = out / "contact-scene.json"
                 atomic(native_path, encoded(native_scene))
                 args = [str(native_path) if x == str(data) else x for x in args]
@@ -430,6 +426,7 @@ class Desk:
                 if self.scene.get("robot") == "panda"
                 else None
             ),
+            cuda_pick=self.native and _native.HAS_CUDA_KERNEL,
             cuda_physics=self.native and _native.HAS_CUDA_KERNEL and m.nu<=12,
             arm_demo=self.native and bool(os.getenv("EMB_PANDA_XML")),
             coupled={i:m.world.joints.index(b["joint"]["coupled"])

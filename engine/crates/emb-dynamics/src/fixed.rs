@@ -4,11 +4,11 @@
 pub type Vec<T> = Stack<T, 12>;
 // The contact workspace lives in global memory allocated per world.
 // Only the initialized prefix is ever made visible as a slice.
-pub struct SceneList<T: Copy> {
-    data: [core::mem::MaybeUninit<T>; 32],
+pub struct SceneList<T: Copy, const N: usize = 32> {
+    data: [core::mem::MaybeUninit<T>; N],
     pub(crate) len: usize,
 }
-impl<T: Copy> SceneList<T> {
+impl<T: Copy, const N: usize> SceneList<T, N> {
     pub fn clear(&mut self) {
         self.len = 0
     }
@@ -17,14 +17,14 @@ impl<T: Copy> SceneList<T> {
         self.len += 1
     }
 }
-impl<T: Copy> core::ops::Deref for SceneList<T> {
+impl<T: Copy, const N: usize> core::ops::Deref for SceneList<T, N> {
     type Target = [T];
     fn deref(&self) -> &[T] {
         // SAFETY: push initializes the prefix and clear resets its length.
         unsafe { core::slice::from_raw_parts(self.data.as_ptr().cast(), self.len) }
     }
 }
-impl<T: Copy> core::ops::DerefMut for SceneList<T> {
+impl<T: Copy, const N: usize> core::ops::DerefMut for SceneList<T, N> {
     fn deref_mut(&mut self) -> &mut [T] {
         // SAFETY: as above, exclusive ownership of this world's scratch.
         unsafe { core::slice::from_raw_parts_mut(self.data.as_mut_ptr().cast(), self.len) }
@@ -45,9 +45,6 @@ impl<T: Copy + Default, const CAP: usize> Stack<T, CAP> {
     pub fn push(&mut self, x: T) {
         self.data[self.len] = x;
         self.len += 1
-    }
-    pub fn clear(&mut self) {
-        self.len = 0
     }
 }
 impl<T: Copy + Default, const CAP: usize> core::ops::Deref for Stack<T, CAP> {

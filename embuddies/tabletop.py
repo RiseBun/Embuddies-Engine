@@ -34,7 +34,7 @@ def locate(frame,bounds):
                           frame["origin"],frame["axes"],bounds)
 
 
-def batch(scenes,workers=4,*,mode=None):
+def batch(scenes,workers=4,*,mode=None,cuda_device=None):
     """Independent native worlds, in input order. A miss never drops a trial."""
     if not 1<=len(scenes)<=256:
         raise ValueError("expected 1 to 256 scenes")
@@ -49,8 +49,11 @@ def batch(scenes,workers=4,*,mode=None):
             specs.append(([cam["width"],cam["height"]],cam["intrinsics"],
                           cam["origin"],cam["axes"],cfg["bounds"],w.joints.index(cfg["link"]),
                           cfg["tip"],[w.joints.index(k) for k in cfg["fingers"]],.115,.10,cfg.get("mode","position") if mode is None else mode))
-        logs=_native.pick_batch([w._native for w in worlds],specs,workers)
-        return [score(w,s["pick"],log,spec[-1]) for w,s,log,spec in zip(worlds,scenes,logs,specs,strict=True)]
+        logs=_native.pick_batch([w._native for w in worlds],specs,workers,cuda_device)
+        return [dict(score(w,s["pick"],log,spec[-1]),
+                     physics="emb-cuda" if cuda_device is not None else "emb-dynamics",
+                     cuda_device=cuda_device)
+                for w,s,log,spec in zip(worlds,scenes,logs,specs,strict=True)]
     finally:
         for w in worlds:
             w.close()
@@ -80,5 +83,5 @@ def score(w,cfg,log,mode):
                 localization_m=float(np.linalg.norm(np.array(goal)-initial.qpos[offset:offset+3])) if pixels else None)
 
 
-def run(scene,*,mode=None):
-    return batch([scene],1,mode=mode)[0]
+def run(scene,*,mode=None,cuda_device=None):
+    return batch([scene],1,mode=mode,cuda_device=cuda_device)[0]

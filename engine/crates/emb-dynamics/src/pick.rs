@@ -489,9 +489,17 @@ pub struct ResultLog {
     pub status: &'static str,
     pub rows: Vec<Sample>,
 }
+/// Identical feedback loop for CPU worlds and downloaded CUDA observations.
+pub struct PickLoop {
+    controller: Pick,
+    grip: Grip,
+    pads: Vec<Option<usize>>,
+    forces: [f64; 2],
+    log: ResultLog,
+}
 impl Trial {
-    pub fn simulate(&mut self) -> Result<ResultLog, &'static str> {
-        let world = &mut self.world;
+    pub fn begin(&self) -> Result<PickLoop, &'static str> {
+        let world = &self.world;
         let camera = &self.camera;
         let image = camera.render(world, &vec![[0.5; 3]; world.part_count()])?;
         let depth: Vec<_> = image
@@ -508,7 +516,7 @@ impl Trial {
             self.bounds,
         )?;
         let dt = world.model.dt;
-        let mut controller = Pick::new(
+        let controller = Pick::new(
             world.model.clone(),
             world.state.q.clone(),
             self.link,
@@ -523,64 +531,93 @@ impl Trial {
         for (i, b) in world.bodies().iter().enumerate() {
             pads[world.part(i)] = self.fingers.iter().position(|&k| Some(k) == b.link);
         }
-        let mut rows = vec![];
-        let mut forces = [0.; 2];
-        let mut grip = Grip::default();
+
+        Ok(PickLoop {
+            controller,
+            grip: Grip::default(),
+            pads,
+            forces: [0.; 2],
+            log: ResultLog {
+                target,
+                extent,
+                pixels,
+                status: "ready",
+                rows: vec![],
+            },
+        })
+    }
+    pub fn simulate(&mut self) -> Result<ResultLog, &'static str> {
+        let mut runner = self.begin()?;
         for _ in 0..600 {
-            let Some((action, effort)) =
-                grip.next(&mut controller, &world.state, self.mode, forces)?
-            else {
+            let Some((action, effort)) = runner.command(self)? else {
                 break;
             };
-            world.advance_drive(&action, Some(&effort), 10)?;
-            let mut net = [[0.; 3]; 2];
-            let mut pairs = vec![];
-            for c in &world.contacts {
-                if let Some(i) = pads[c.a] {
-                    net[i] = sub(net[i], c.impulse)
-                }
-                if let Some(i) = pads[c.b] {
-                    net[i] = add(net[i], c.impulse)
-                }
-                if dot(c.impulse, c.impulse) > 1e-18 && !pairs.contains(&[c.a, c.b]) {
-                    pairs.push([c.a, c.b])
-                }
-            }
-            forces = net.map(|f| dot(f, f).sqrt() / dt);
-            grip.sense(
-                &world.model,
-                &world.state,
-                self.fingers,
-                net.map(|f| mul(f, 1. / dt)),
-            );
-            let mut q = world.state.q.clone();
-            let mut v = world.state.v.clone();
-            for b in world.bodies().iter().filter(|b| b.mass > 0.) {
-                q.extend(b.p);
-                q.extend(b.quat);
-                v.extend(b.v);
-                v.extend(b.w);
-            }
-            rows.push(Sample {
-                stage: controller.stage(),
-                effort,
-                shift: grip.shift,
-                normal: grip.normal,
-                shear: grip.shear,
-                action,
-                forces,
-                q,
-                v,
-                pairs,
-            });
+            self.world.advance_drive(&action, Some(&effort), 10)?;
+            runner.observe(self, action, effort);
         }
-        Ok(ResultLog {
-            target,
-            extent,
-            pixels,
-            status: controller.stage(),
-            rows,
-        })
+        Ok(runner.finish())
+    }
+}
+impl PickLoop {
+    pub fn command(&mut self, trial: &Trial) -> Result<Option<(Vec<f64>, Vec<f64>)>, &'static str> {
+        self.grip.next(
+            &mut self.controller,
+            &trial.world.state,
+            trial.mode,
+            self.forces,
+        )
+    }
+    pub fn observe(&mut self, trial: &Trial, action: Vec<f64>, effort: Vec<f64>) {
+        let world = &trial.world;
+        let dt = world.model.dt;
+        let pads = &self.pads;
+        let grip = &mut self.grip;
+        let controller = &self.controller;
+        let rows = &mut self.log.rows;
+        let mut net = [[0.; 3]; 2];
+        let mut pairs = vec![];
+        for c in &world.contacts {
+            if let Some(i) = pads[c.a] {
+                net[i] = sub(net[i], c.impulse)
+            }
+            if let Some(i) = pads[c.b] {
+                net[i] = add(net[i], c.impulse)
+            }
+            if dot(c.impulse, c.impulse) > 1e-18 && !pairs.contains(&[c.a, c.b]) {
+                pairs.push([c.a, c.b])
+            }
+        }
+        self.forces = net.map(|f| dot(f, f).sqrt() / dt);
+        grip.sense(
+            &world.model,
+            &world.state,
+            trial.fingers,
+            net.map(|f| mul(f, 1. / dt)),
+        );
+        let mut q = world.state.q.clone();
+        let mut v = world.state.v.clone();
+        for b in world.bodies().iter().filter(|b| b.mass > 0.) {
+            q.extend(b.p);
+            q.extend(b.quat);
+            v.extend(b.v);
+            v.extend(b.w);
+        }
+        rows.push(Sample {
+            stage: controller.stage(),
+            effort,
+            shift: grip.shift,
+            normal: grip.normal,
+            shear: grip.shear,
+            action,
+            forces: self.forces,
+            q,
+            v,
+            pairs,
+        });
+    }
+    pub fn finish(mut self) -> ResultLog {
+        self.log.status = self.controller.stage();
+        self.log
     }
 }
 pub fn simulate_batch(

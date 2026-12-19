@@ -236,10 +236,13 @@ def create(root, endpoint="http://127.0.0.1:8000/v1", model="Qwen/Qwen3.8-27B-FP
                            rng.uniform([.34,-.145],[.55,.145]).tolist(),kind,
                            float(rng.uniform(.032,.056)),density)
             scene["pick"]["mode"]=mode
-            result=run(scene)
+            device=p.get("device","cpu")
+            if device not in ("cpu","cuda"):
+                raise ValueError("unknown pick device")
+            result=run(scene,cuda_device=0 if device=="cuda" else None)
             if not result["pixels"]:
                 raise ValueError(result["status"])
-            d.publish(scene,None,f"Rust · {mode} · {density:g} kg/m³")
+            d.publish(scene,None,f"Rust {device.upper()} · {mode} · {density:g} kg/m³")
             atomic(d.folder/"trace.json",encoded(result))
             d.play=result
         elif op == "arm_demo":

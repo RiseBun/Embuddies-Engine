@@ -114,3 +114,4 @@ mod fixed;
 use fixed::*;
 mod collision;
 mod contact;
+mod convex;

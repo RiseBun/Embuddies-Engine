@@ -20,7 +20,8 @@ with tempfile.TemporaryDirectory() as tmp, TestClient(create(tmp,runtime="rust")
         r=client.post("/action/"+op,params={"key":s["key"]},headers={"X-Studio":s["nonce"]},json=params or {})
         assert r.status_code==200,r.content[:300]
         return r
-    s=post("tabletop",{"kind":"box","seed":5241,"density":8000,"mode":"adaptive"}).json()
+    device="cuda" if "--cuda" in sys.argv else "cpu"
+    s=post("tabletop",{"device":device,"kind":"box","seed":5241,"density":8000,"mode":"adaptive"}).json()
     trace=s["trace"]
     frames=trace["frames"]
     assert {f["stage"] for f in frames}=={"sense","approach","descend","close","lift","hold"}
@@ -29,6 +30,7 @@ with tempfile.TemporaryDirectory() as tmp, TestClient(create(tmp,runtime="rust")
     assert all(f["bilateral"] and f["lift_m"]>.07 for f in frames[-5:])
     with h5py.File(io.BytesIO(post("dataset").content)) as h:
         assert h.attrs["replay_verified"]
+        assert h["pick"].attrs["physics"]==("emb-cuda" if device=="cuda" else "emb-dynamics")
         np.testing.assert_allclose(h["qpos"][:],[f["q"] for f in frames[1:]])
         assert h["pick/depth"].shape==(240,240)
         assert h["pick/pad_n"].shape==(len(frames)-1,2)

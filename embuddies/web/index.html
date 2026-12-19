@@ -25,6 +25,7 @@
 <div id="gripRow" class="row pad" hidden>
 <select id="gripMode" aria-label="夹持控制"><option value="adaptive">自适应</option><option value="constant">固定加力</option><option value="position">位置控制</option></select>
 <select id="pickDensity" aria-label="密度 (kg/m³)"><option value="300">300 kg/m³</option><option value="1000">1000 kg/m³</option><option value="2700">2700 kg/m³</option><option value="8000" selected>8000 kg/m³</option></select></div>
+<div id="pickDeviceRow" class="row pad" hidden><label for="pickDevice">抓取物理</label><select id="pickDevice" class="flex"><option value="cpu">Rust CPU</option><option value="cuda">Rust CUDA · 实验</option></select></div>
 <div id="seedRow" class="row pad" hidden><label for="pickSeed">场景种子</label><input class="flex" id="pickSeed" type="number" min="0" max="2147483647" step="1" value="5241" placeholder="随机" style="width:70px"></div>
 <div id="pickRow" class="row pad" hidden><select id="pickShape" aria-label="目标几何"><option value="box">方块</option><option value="sphere">球体</option><option value="cylinder">圆柱</option></select><button class="flex" id="tablePick" title="随机生成单物体场景，由深度图定位并抓取">深度抓取</button></div>
 <p id="source"></p></section>
@@ -70,7 +71,7 @@
 <label>摩擦系数<input type="number" id="friction" min="0" max="5" step=".05"></label>
 <p id="draft" hidden>预览中 · 尚未保存</p><button id="discard" class="wide">放弃预览</button><button class="primary wide" id="save">保存并验证</button><p>拖动坐标轴移动，按住 Shift 按厘米吸附。保存后生成新版本。</p></section></div>
 <div id="train" hidden><section><h2>训练策略</h2><p>在当前模型上并行训练，评测使用新关节目标。任务为关节跟踪。</p>
-<label>物理后端<select id="backend"><option value="independent">Rust · 仅关节（无接触）</option><option value="cuda">Rust CUDA · 仅关节（无接触）</option><option value="cuda_contacts">Rust CUDA · 接触（圆柱用包围盒）</option><option value="contacts">Rust · 接触动力学</option><option value="rust">MuJoCo · Rust CPU</option><option value="warp" id="wp">Warp CUDA</option></select></label><label>并行世界<input id="worlds" type="number" min="1" max="256" step="1"></label><label>算法<select id="algo"><option value="ppo">PPO</option><option value="bc">行为克隆</option></select></label>
+<label>物理后端<select id="backend"><option value="independent">Rust · 仅关节（无接触）</option><option value="cuda">Rust CUDA · 仅关节（无接触）</option><option value="cuda_contacts">Rust CUDA · 接触动力学</option><option value="contacts">Rust · 接触动力学</option><option value="rust">MuJoCo · Rust CPU</option><option value="warp" id="wp">Warp CUDA</option></select></label><label>并行世界<input id="worlds" type="number" min="1" max="256" step="1"></label><label>算法<select id="algo"><option value="ppo">PPO</option><option value="bc">行为克隆</option></select></label>
 <label>更新轮数<input type="number" id="updates" min="1" max="300" value="240"></label>
 <button class="primary wide" id="start">开始训练</button>
 <div id="progress"></div><button class="wide" id="stop" hidden>停止训练</button></section>
