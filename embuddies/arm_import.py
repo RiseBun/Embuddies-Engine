@@ -5,7 +5,11 @@ from pathlib import Path
 import json
 import xml.etree.ElementTree as ET
 import numpy as np
-from scipy.spatial.transform import Rotation
+from ._native import compose_pose
+
+IDENTITY = [1.,0.,0.,0.]
+ZERO = [0.,0.,0.]
+
 
 
 def vec(text):
@@ -15,11 +19,16 @@ def vec(text):
 def rotation(a):
     if set(a).intersection(("axisangle","xyaxes","zaxis","euler")):
         raise ValueError("use quaternion frames")
-    return Rotation.from_quat(np.roll(vec(a.get("quat","1 0 0 0")),-1))
+    q=vec(a.get("quat","1 0 0 0"))
+    norm=np.linalg.norm(q)
+    if q.shape!=(4,) or not np.isfinite(norm) or norm<1e-12:
+        raise ValueError("invalid quaternion frame")
+    return (q/norm).tolist()
 
 
-def quat(r):
-    return np.roll(r.as_quat(),1).tolist()
+def frame(p,r,a):
+    pos,q=compose_pose(p,r,vec(a.get("pos","0 0 0")),rotation(a))
+    return np.array(pos),q
 
 
 def combine(pieces):
@@ -32,7 +41,7 @@ def combine(pieces):
 
 def import_arm(path):
     """Trusted local files only. Joint actions use SI position targets."""
-    import trimesh
+    from ._native import decode_mesh
     path=Path(path).resolve()
     root=ET.parse(path).getroot()
     compiler=root.find("compiler")
@@ -84,8 +93,7 @@ def import_arm(path):
     def visit(node,parent,p,r,cls):
         name=node.attrib["name"]
         cls=node.get("childclass",cls)
-        p=p+r.apply(vec(node.get("pos","0 0 0")))
-        r=r*rotation(node.attrib)
+        p,r=frame(p,r,node.attrib)
         js=node.findall("joint")
         if node.find("freejoint") is not None or len(js)>1:
             raise ValueError("one hinge or slide per moving frame")
@@ -104,10 +112,10 @@ def import_arm(path):
                 if joint in pairs:
                     drive["coupled"]=names[pairs[joint]]
                 names[joint]=name
-                body.update(joint=drive,pos=p.tolist(),quat=quat(r))
+                body.update(joint=drive,pos=p.tolist(),quat=r)
                 if parent is not None:
                     body["parent"]=parent["id"]
-                p,r=np.zeros(3),Rotation.identity()
+                p,r=np.zeros(3),IDENTITY
             tensors[name]=[]
             bodies.append(body)
         owners[name]=body
@@ -115,8 +123,8 @@ def import_arm(path):
         if inertia is None:
             raise ValueError("explicit link inertia required")
         it=inertia.attrib
-        c=p+r.apply(vec(it["pos"]))
-        M=(r*rotation(it)).as_matrix()
+        c,orientation=frame(p,r,it)
+        M=np.array([compose_pose(ZERO,orientation,axis,IDENTITY)[0] for axis in np.eye(3)]).T
         if "fullinertia" in it:
             x,y,z,a,b,d=vec(it["fullinertia"])
             I=np.array([[x,a,b],[a,y,d],[b,d,z]])
@@ -127,19 +135,19 @@ def import_arm(path):
             a=attrs(g,cls)
             if a.get("contype")=="0" and a.get("conaffinity")=="0":
                 continue
-            pos=p+r.apply(vec(a.get("pos","0 0 0")))
-            rot=r*rotation(a)
-            part=dict(id=f"{name}_g{idx}",kind=a["type"],pos=pos.tolist(),quat=quat(rot),
+            pos,rot=frame(p,r,a)
+            part=dict(id=f"{name}_g{idx}",kind=a["type"],pos=pos.tolist(),quat=rot,
                       rgba=[.68,.71,.75,1.] if not js or drive["type"]=="hinge" else [.14,.16,.19,1.])
             if a["type"]=="mesh":
                 asset=meshes[a["mesh"]]
                 file=(path.parent/compiler.get("meshdir","")/asset.get("file")).resolve()
                 if not file.is_relative_to(path.parent) or file.suffix.lower() not in (".stl",".obj"):
                     raise ValueError("expected local STL or OBJ")
-                mesh=trimesh.load(file,force="mesh",process=False,skip_materials=True)
-                mesh.apply_scale(vec(asset.get("scale","1 1 1")))
-                hull=mesh.convex_hull
-                part.update(vertices=hull.vertices.tolist(),faces=hull.faces.tolist())
+                if file.stat().st_size>32*1024*1024:
+                    raise ValueError("mesh exceeds 32 MiB")
+                vertices,faces=decode_mesh(file.read_bytes(),file.suffix[1:].lower(),
+                                           vec(asset.get("scale","1 1 1")),convex=True)
+                part.update(vertices=vertices,faces=faces)
             elif a["type"]=="box":
                 part["size"]=(2*vec(a["size"])).tolist()
             else:
@@ -148,7 +156,7 @@ def import_arm(path):
         for child in node.findall("body"):
             visit(child,body,p,r,cls)
     for node in root.findall("worldbody/body"):
-        visit(node,None,np.zeros(3),Rotation.identity(),"")
+        visit(node,None,np.zeros(3),IDENTITY,"")
     for b in bodies:
         b["inertial"]=combine(tensors[b["id"]])
     for e in root.findall("contact/exclude"):

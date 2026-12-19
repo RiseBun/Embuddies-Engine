@@ -1,5 +1,7 @@
 # Embuddies Engine
 
+[Rust 资产管线](docs/assets.md) · 导入 OBJ / STL、按需获取远程资产、生成碰撞几何和导出选中零件。
+
 [Standalone Rust build, world API and RGB-D recording](docs/native.md)
 
 [打开 Engine Studio 使用指南](STUDIO.md) · 自然语言创建、导入、编辑、RUA 回放、PPO 与行为克隆。

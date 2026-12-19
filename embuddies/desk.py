@@ -29,24 +29,13 @@ def encoded(obj):
     return json.dumps(obj, ensure_ascii=False, allow_nan=False).encode()
 
 
-def geometry(data):
-    """Binary STL only. Do not load paths, scripts, textures or external references."""
-    import trimesh as tm
-
-    n = int.from_bytes(data[80:84], "little")
-    if not 4 <= n <= 10000 or len(data) != 84 + 50 * n:
-        raise ValueError("请上传 4–10000 面的二进制 STL")
-    m = tm.load_mesh(io.BytesIO(data), file_type="stl")
-    if not m.is_volume or not np.isfinite(m.vertices).all():
-        raise ValueError("需要封闭、法向一致的实体网格")
-    m.apply_translation(-m.bounds.mean(axis=0))
-    m.apply_scale(0.12 / m.extents.max())
-    return dict(
-        kind="mesh",
-        vertices=m.vertices.tolist(),
-        faces=m.faces.tolist(),
-        rgba=rgba("#BD96FB"),
-    )
+def geometry(data,format="stl",unit="fit"):
+    """Fit the authored surface in a 120 mm cube for interactive placement."""
+    if unit not in ("fit","m","mm"):
+        raise ValueError("expected fit, m or mm")
+    vertices,faces = _native.decode_mesh(data,format,scale=[.001 if unit=="mm" else 1.]*3,
+                                         fit=.12 if unit=="fit" else None)
+    return dict(kind="mesh",vertices=vertices,faces=faces,rgba=rgba("#BD96FB"))
 
 
 def check(scene):

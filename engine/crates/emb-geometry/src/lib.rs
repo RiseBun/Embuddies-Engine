@@ -2,6 +2,8 @@
 //! Invokes the standalone Sculta CLI binary via subprocess (preserving strict
 //! GPL process isolation) and compiles watertight meshes into MuJoCo MJCF scenes.
 
+pub mod asset;
+pub mod hull;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;

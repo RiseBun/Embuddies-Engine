@@ -86,10 +86,33 @@ class NativeStudio(unittest.TestCase):
         self.assertIsNone(self.state["response"])
 
     def test_stl(self):
-        import trimesh as tm
+        from embuddies import _native
         resp = self.client.post("/action/stl",params=dict(key=self.state["key"]),
-             headers={"X-Studio":self.state["nonce"]},content=tm.creation.box().export(file_type="stl"))
+             headers={"X-Studio":self.state["nonce"]},content=_native.encode_mesh(_native.primitive("box",[1.]*3),"stl"))
         self.assertEqual(resp.status_code,200,resp.content[:160])
         self.state = resp.json()
         self.assertIn("convex_cells",self.state["proxies"].values())
         self.assertEqual(self.get("/visual").json()["scene"]["bodies"][-1]["parts"][0]["kind"],"mesh")
+
+    def test_obj_roundtrip(self):
+        from embuddies import _native
+        original = self.state["key"]
+        def upload(raw):
+            return self.client.post("/action/obj", params=dict(key=self.state["key"],unit="mm"),
+                headers={"X-Studio":self.state["nonce"]},content=raw)
+        self.assertEqual(upload(b"mtllib ignore\nf 1 2 3").status_code,422)
+        self.assertEqual(self.client.get("/state").json()["key"],original)
+        data = _native.encode_mesh(_native.primitive("box",[40,50,60]),"obj")
+        result = upload(data)
+        self.assertEqual(result.status_code,200,result.content[:256])
+        self.state = result.json()
+        part = self.state["bodies"][-1]["parts"][0]
+        for fmt in ("obj","stl"):
+            resp = self.client.post("/action/export_mesh",params=dict(key=self.state["key"]),
+                headers={"X-Studio":self.state["nonce"]},
+                json=dict(format=fmt,body=part["body"],id=part["id"]))
+            self.assertEqual(resp.status_code,200,resp.content[:128])
+            v,f = _native.decode_mesh(resp.content,fmt)
+            np.testing.assert_allclose(np.ptp(v,axis=0),[.04,.05,.06],atol=1e-8)
+            self.assertEqual(len(f),12)
+        self.assertEqual(self.client.get("/state").json()["key"],self.state["key"])

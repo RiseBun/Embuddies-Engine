@@ -6,7 +6,7 @@ import json
 
 import numpy as np
 from PIL import Image
-from scipy.spatial.transform import Rotation
+from ._native import frame_quat
 
 from . import World
 from .dynamics import body_properties
@@ -82,8 +82,7 @@ class NativeScene:
             q = view.observe().qpos
             transforms = {}
             for name,(pos,axes) in zip(view.joints,view._native.link_frames(),strict=True):
-                xyzw = Rotation.from_matrix(np.array(axes).T).as_quat()
-                transforms[name] = [*pos,*np.roll(xyzw,1).tolist()]
+                transforms[name] = [*pos,*frame_quat(axes)]
             for i,name in enumerate(view.free_bodies):
                 offset = self.nu + i*7
                 transforms[name] = q[offset:offset+7]

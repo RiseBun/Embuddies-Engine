@@ -4,7 +4,8 @@ version.workspace=true
 edition.workspace=true
 license.workspace=true
 [dependencies]
-emb-runtime={path="../emb-runtime"}
+emb-geometry={path="../emb-geometry"}
+serde_json="1"
 [[bin]]
 name="emb"
 path="src/main.rs"

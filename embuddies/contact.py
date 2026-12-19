@@ -10,23 +10,9 @@ from .dynamics import mechanism, properties, IndependentReach, local_mesh
 
 def convex_geometry(part):
     """Triangulate the convex envelope once during scene preparation."""
-    from scipy.spatial import ConvexHull, QhullError
-    vertices, _ = local_mesh(part)
-    v = np.asarray(vertices)
-    try:
-        hull = ConvexHull(v)
-    except QhullError as error:
-        raise ValueError("degenerate collision hull") from error
-    if len(hull.vertices)>512:
-        raise ValueError("collision hull exceeds 512 vertices. Simplify the surface first.")
-    faces = hull.simplices.copy()
-    a,b,c = v[faces].transpose(1,0,2)
-    flip = (np.cross(b-a,c-a)*hull.equations[:,:3]).sum(axis=1)<0
-    faces[flip] = faces[flip,::-1]
-    index = np.full(len(v),-1)
-    index[hull.vertices] = np.arange(len(hull.vertices))
-    return v[hull.vertices].tolist(), index[faces].tolist()
-
+    from ._native import convex_hull
+    vertices,_=local_mesh(part)
+    return convex_hull(vertices)
 
 
 def compile_contact(scene):

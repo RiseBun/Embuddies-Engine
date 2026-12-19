@@ -13,8 +13,8 @@
 <header><button id="side" title="切换场景树与 EUA" aria-label="场景树与 EUA"><svg viewBox="0 0 24 24"><path d="M3 4h18v16H3zM10 4v16M5 8h3m-3 4h3"/></svg>场景</button><div class="sep"></div><div class="brand"><svg><use href="#cube"/></svg>Embuddies <span>Studio</span></div><div class="sep"></div>
 <strong id="title">正在连接</strong><select id="history" aria-label="切换历史版本"></select>
 <div class="flex"></div><span id="status">连接中</span>
-<button id="import" title="导入自包含场景 JSON 或二进制 STL"><svg><use href="#up"/></svg>导入</button><input type="file" hidden id="upload" accept=".json,.stl">
-<select id="download" aria-label="导出文件"><option value="">导出</option><option>scene.json</option><option>world.xml</option><option>physics.json</option><option>baked.json</option><option>trace.json</option><option value="trajectory.h5">训练轨迹 · HDF5</option><option>report.json</option><option>paired.json</option><option>rust.json</option><option>warp.json</option><option>policy.pt</option></select></header>
+<button id="import" title="导入场景 JSON 或实体 OBJ / STL"><svg><use href="#up"/></svg>导入</button><input type="file" hidden id="upload" accept=".json,.stl,.obj">
+<select id="download" aria-label="导出文件"><option value="">导出</option><option value="part.obj">已保存的选中零件 · OBJ</option><option value="part.stl">已保存的选中零件 · STL</option><option>scene.json</option><option>world.xml</option><option>physics.json</option><option>baked.json</option><option>trace.json</option><option value="trajectory.h5">训练轨迹 · HDF5</option><option>report.json</option><option>paired.json</option><option>rust.json</option><option>warp.json</option><option>policy.pt</option></select></header>
 <main>
 <aside id="left">
 <section><h2>EUA  /  场景设计</h2>
@@ -28,6 +28,7 @@
 <div id="pickDeviceRow" class="row pad" hidden><label for="pickDevice">抓取物理</label><select id="pickDevice" class="flex"><option value="cpu">Rust CPU</option><option value="cuda">Rust CUDA · 实验</option></select></div>
 <div id="seedRow" class="row pad" hidden><label for="pickSeed">场景种子</label><input class="flex" id="pickSeed" type="number" min="0" max="2147483647" step="1" value="5241" placeholder="随机" style="width:70px"></div>
 <div id="pickRow" class="row pad" hidden><select id="pickShape" aria-label="目标几何"><option value="box">方块</option><option value="sphere">球体</option><option value="cylinder">圆柱</option></select><button class="flex" id="tablePick" title="随机生成单物体场景，由深度图定位并抓取">深度抓取</button></div>
+<label class="row pad">网格导入尺寸<select id="assetUnits" class="flex"><option value="fit">居中 · 最大边 120 mm</option><option value="m">保留坐标 · 米</option><option value="mm">保留坐标 · 毫米</option></select></label>
 <p id="source"></p></section>
 <div id="treeheading"><h2><svg><use href="#cube"/></svg>场景层级</h2><span id="count"></span></div>
 <input type="search" id="filter" placeholder="搜索刚体或零件" aria-label="筛选场景树"><div id="tree"></div>

@@ -97,7 +97,8 @@ dependencies = [
 name = "emb-cli"
 version = "0.3.0"
 dependencies = [
- "emb-runtime",
+ "emb-geometry",
+ "serde_json",
 ]
 
 [[package]]

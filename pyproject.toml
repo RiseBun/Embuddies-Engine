@@ -7,13 +7,12 @@ name = "embuddies-engine"
 version = "0.3.0"
 requires-python = ">=3.10"
 dependencies = [
-  "numpy>=1.26", "scipy>=1.11", "trimesh==5.2.5",
-  "manifold3d==4.0.0", "coacd==1.0.14", "h5py>=3.10", "Pillow>=10"
+  "numpy>=1.26", "h5py>=3.10", "Pillow>=10"
 ]
 
 [project.optional-dependencies]
-learning = ["torch>=2.5"]
-reference = ["mujoco==3.3.1"]
+learning = ["torch>=2.5","scipy>=1.11"]
+reference = ["mujoco==3.3.1","scipy>=1.11","trimesh==5.2.5","manifold3d==4.0.0","coacd==1.0.14"]
 studio = ["fastapi>=0.115","uvicorn>=0.31","pydantic>=2.8","httpx>=0.27"]
 
 [project.scripts]

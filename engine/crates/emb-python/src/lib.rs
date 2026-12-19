@@ -92,10 +92,85 @@ fn convex_cells(mesh: emb_geometry::sweep::Mesh) -> PyResult<Vec<emb_geometry::s
 fn mesh_moments(mesh: emb_geometry::sweep::Mesh) -> PyResult<(f64, [f64; 3], [[f64; 3]; 3])> {
     emb_geometry::solid::moments(mesh).map_err(PyValueError::new_err)
 }
+type Mesh = emb_geometry::sweep::Mesh;
+#[pyfunction]
+#[pyo3(signature=(data,format,scale=[1.;3],convex=false,fit=None))]
+fn decode_mesh(
+    py: Python<'_>,
+    data: &[u8],
+    format: &str,
+    scale: [f64; 3],
+    convex: bool,
+    fit: Option<f64>,
+) -> PyResult<Mesh> {
+    py.allow_threads(|| emb_geometry::asset::decode(data, format, scale, convex, fit))
+        .map_err(PyValueError::new_err)
+}
+#[pyfunction]
+fn encode_mesh<'py>(
+    py: Python<'py>,
+    mesh: Mesh,
+    format: &str,
+) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
+    let data = py
+        .allow_threads(|| emb_geometry::asset::encode(mesh, format))
+        .map_err(PyValueError::new_err)?;
+    Ok(pyo3::types::PyBytes::new(py, &data))
+}
+#[pyfunction]
+fn convex_hull(py: Python<'_>, points: Vec<[f64; 3]>) -> PyResult<Mesh> {
+    py.allow_threads(|| emb_geometry::hull::hull(points))
+        .map_err(PyValueError::new_err)
+}
+/// Convert an orthonormal frame (world-space column axes) to wxyz.
+/// Select the largest component to remain stable at half-turns.
+#[pyfunction]
+fn frame_quat(axes: [[f64; 3]; 3]) -> PyResult<[f64; 4]> {
+    let a = axes;
+    for i in 0..3 {
+        let j = (i + 1) % 3;
+        let k = (i + 2) % 3;
+        for u in 0..3 {
+            let v = (u + 1) % 3;
+            let w = (u + 2) % 3;
+            let error = a[i][v] * a[j][w] - a[i][w] * a[j][v] - a[k][u];
+            if !error.is_finite() || error.abs() > 1e-6 {
+                return Err(PyValueError::new_err("improper frame"));
+            }
+        }
+        if (a[i].iter().map(|x| x * x).sum::<f64>() - 1.).abs() > 1e-6 {
+            return Err(PyValueError::new_err("non-unit frame"));
+        }
+    }
+    let t = a[0][0] + a[1][1] + a[2][2];
+    let mut q = [0.; 4];
+    if t > 0. {
+        q[0] = 1. + t;
+        for i in 0..3 {
+            let j = (i + 1) % 3;
+            let k = (i + 2) % 3;
+            q[i + 1] = a[j][k] - a[k][j]
+        }
+    } else {
+        let i = (0..3).max_by(|&i, &j| a[i][i].total_cmp(&a[j][j])).unwrap();
+        let j = (i + 1) % 3;
+        let k = (i + 2) % 3;
+        q[0] = a[j][k] - a[k][j];
+        q[i + 1] = 1. + 2. * a[i][i] - t;
+        q[j + 1] = a[i][j] + a[j][i];
+        q[k + 1] = a[i][k] + a[k][i];
+    }
+    let len = q.iter().map(|x| x * x).sum::<f64>().sqrt();
+    Ok(q.map(|x| x / len))
+}
 mod articulations;
 mod cuda;
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(decode_mesh, m)?)?;
+    m.add_function(wrap_pyfunction!(frame_quat, m)?)?;
+    m.add_function(wrap_pyfunction!(encode_mesh, m)?)?;
+    m.add_function(wrap_pyfunction!(convex_hull, m)?)?;
     m.add_function(wrap_pyfunction!(convex_cells, m)?)?;
     m.add_function(wrap_pyfunction!(mesh_moments, m)?)?;
     m.add_function(wrap_pyfunction!(primitive, m)?)?;

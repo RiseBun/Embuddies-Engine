@@ -156,7 +156,20 @@ def create(root, endpoint="http://127.0.0.1:8000/v1", model="Qwen/Qwen3.8-27B-FP
             if len(data) > 3_000_000:
                 return Response(status_code=413)
         d.guard(key)
-        p = {} if op == "stl" else json.loads(data)
+        p = {} if op in ("stl","obj") else json.loads(data)
+        if op=="export_mesh":
+            from ._native import encode_mesh
+            fmt=p["format"]
+            if fmt not in ("obj","stl"):
+                raise ValueError("expected OBJ or STL")
+            baked=json.loads((d.folder/"baked.json").read_bytes())
+            part=next((item for b in baked["bodies"] if b["id"]==p["body"]
+                       for item in b["parts"] if item["id"]==p["id"]),None)
+            if part is None:
+                raise ValueError("select a saved part")
+            payload=await asyncio.to_thread(encode_mesh,(part["vertices"],part["faces"]),fmt)
+            return Response(payload,media_type="application/octet-stream",
+                            headers={"Content-Disposition":f'attachment; filename="part.{fmt}"'})
         if op == "dataset":
             import tempfile
             from starlette.background import BackgroundTask
@@ -270,8 +283,9 @@ def create(root, endpoint="http://127.0.0.1:8000/v1", model="Qwen/Qwen3.8-27B-FP
             d.select(p["revision"])
         elif op == "json":
             d.publish(p, None, "导入场景")
-        elif op == "stl":
-            part = geometry(bytes(data))
+        elif op in ("stl","obj"):
+            unit=request.query_params.get("unit","fit")
+            part=geometry(bytes(data),op,unit)
             suffix = secrets.token_hex(3)
             part["id"] = "asset" + suffix
             import copy
@@ -285,7 +299,7 @@ def create(root, endpoint="http://127.0.0.1:8000/v1", model="Qwen/Qwen3.8-27B-FP
                     parts=[part],
                 )
             )
-            d.publish(s, None, "导入 STL")
+            d.publish(s, None, f"导入 {op.upper()} · {unit}")
         elif op == "edit":
             if not re.fullmatch("#[0-9a-fA-F]{6}", p["color"]):
                 raise ValueError("invalid color")

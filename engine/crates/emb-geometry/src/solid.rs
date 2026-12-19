@@ -2,13 +2,13 @@
 use crate::sweep::Mesh;
 use std::collections::HashMap;
 type V = [f64; 3];
-fn cross([x, y, z]: V, [a, b, c]: V) -> V {
+pub(crate) fn cross([x, y, z]: V, [a, b, c]: V) -> V {
     [y * c - z * b, z * a - x * c, x * b - y * a]
 }
-fn sub(a: V, b: V) -> V {
+pub(crate) fn sub(a: V, b: V) -> V {
     std::array::from_fn(|i| a[i] - b[i])
 }
-fn dot(a: V, b: V) -> f64 {
+pub(crate) fn dot(a: V, b: V) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 

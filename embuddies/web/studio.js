@@ -16,7 +16,10 @@ async function action(op,p={},note='正在验证场景…'){
  if(busy)return;
  busy=true;pause();message(note,0);
  try{
- const state=await api('/action/'+op+'?key='+S.key,{method:'POST',headers:{'X-Studio':S.nonce},body:p instanceof File?p:JSON.stringify(p)});
+ const query=new URLSearchParams({key:S.key});
+  if(op==='obj'||op==='stl')query.set('unit',$('assetUnits').value);
+  const state=await api('/action/'+op+'?'+query,{method:'POST',headers:{'X-Studio':S.nonce},body:p instanceof File?p:JSON.stringify(p)});
+ if(op==='obj'||op==='stl')selected=state.bodies.at(-1).parts[0];
  setState(state);message('');
  if(['rua','policy','tabletop','arm_demo'].includes(op))play()
  }catch(e){message(e.message,8000)}
@@ -180,9 +183,23 @@ $('import').onclick=()=>$('upload').click();
 $('upload').onchange=async e=>{
  const file=e.target.files[0];if(!file)return;e.target.value='';
  if(file.size>3000000)return message('场景或网格过大');
- try{if(file.name.toLowerCase().endsWith('.stl'))await action('stl',file);else await action('json',JSON.parse(await file.text()))}
+ try{const fmt=file.name.toLowerCase().split('.').pop();if(['stl','obj'].includes(fmt))await action(fmt,file);else await action('json',JSON.parse(await file.text()))}
  catch(e){message('文件解析失败：'+e.message)}
 };
+async function downloadPart(format){
+ if(busy||!selected)return;
+ if(!$('draft').hidden)return message('请先保存编辑再导出零件');
+ busy=true;
+ try{
+  const body=JSON.stringify({id:selected.id,body:selected.body,format});
+  const r=await fetch('/action/export_mesh?key='+encodeURIComponent(S.key),{method:'POST',headers:{'X-Studio':S.nonce},body});
+  if(!r.ok)throw Error((await r.json()).error||r.statusText);
+  const a=el('a');a.href=URL.createObjectURL(await r.blob());
+  a.download=selected.id.replace(/[^A-Za-z0-9_-]/g,'_')+'.'+format;
+  a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+  message('导出已保存的零件 · 刚体局部坐标（米）');
+ }catch(e){message(e.message)}finally{busy=false}
+}
 async function downloadTrajectory(){
  if(!S.trace)return message('请先执行 RUA 或策略回放');
  if(busy)return;
@@ -195,7 +212,7 @@ async function downloadTrajectory(){
   message('轨迹重放验证通过，已提交下载');
  }catch(e){message(e.message)}finally{busy=false}
 }
-$('download').onchange=e=>{const name=e.target.value;e.target.value='';if(name==='trajectory.h5')return downloadTrajectory();if((name==='policy.pt'||name==='report.json')&&!S.trained)return message('当前版本没有策略');if(['warp.json','rust.json','paired.json'].includes(name)&&!S.paired)return message('当前版本还没有双后端复测');if(name==='trace.json'&&!S.trace)return message('请先执行一次仿真');if(name)location.href='/file/'+name+'?key='+S.key};
+$('download').onchange=e=>{const name=e.target.value;e.target.value='';if(name.startsWith('part.'))return downloadPart(name.slice(5));if(name==='trajectory.h5')return downloadTrajectory();if((name==='policy.pt'||name==='report.json')&&!S.trained)return message('当前版本没有策略');if(['warp.json','rust.json','paired.json'].includes(name)&&!S.paired)return message('当前版本还没有双后端复测');if(name==='trace.json'&&!S.trace)return message('请先执行一次仿真');if(name)location.href='/file/'+name+'?key='+S.key};
 $('backend').onchange=()=>{
  const warp=$('backend').value==='warp';
  const cuda=$('backend').value.startsWith('cuda');
