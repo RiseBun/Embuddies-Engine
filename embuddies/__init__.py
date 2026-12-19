@@ -40,7 +40,7 @@ class Branches:
             raise ValueError("branch count outside 1..64")
         self.world, self.snapshot, self.count = world, snapshot, count
 
-    def rollout(self, action_sequences, steps):
+    def rollout(self, action_sequences, steps, *, efforts=None):
         if (
             steps <= 0
             or len(action_sequences) != self.count
@@ -51,7 +51,12 @@ class Branches:
         if self.world.backend == "rust":
             with self.world.lock:
                 native = native.detached()
-        results = native.rollout(self.snapshot.physics, action_sequences)
+        if efforts is None:
+            results = native.rollout(self.snapshot.physics, action_sequences)
+        elif self.world.backend=="rust":
+            results = native.rollout(self.snapshot.physics, action_sequences,efforts)
+        else:
+            raise ValueError("joint effort requires the native backend")
         return [BranchOutcome(i, tuple(q)) for i, q in enumerate(results)]
 
 
@@ -193,14 +198,15 @@ class World:
         with self.lock:
             return self._record("observe", self._native.observe())
 
-    def step(self, action, *, epoch=None, until=2**64 - 1):
+    def step(self, action, *, epoch=None, until=2**64 - 1, effort=None):
+        """Hold a position target for one tick with optional per-joint N or Nm."""
         with self.lock:
-            return self._record(
-                "step",
-                self._native.step(
-                    action, self._epoch if epoch is None else epoch, until
-                ),
-            )
+            args=(action, self._epoch if epoch is None else epoch, until)
+            if effort is not None:
+                if self.backend!="rust":
+                    raise ValueError("joint effort requires the native backend")
+                return self._record("step",self._native.step(*args,effort=effort))
+            return self._record("step",self._native.step(*args))
 
     def pause(self, paused=True):
         with self.lock:

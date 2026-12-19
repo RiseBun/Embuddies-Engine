@@ -37,3 +37,56 @@ class NativeDrives(unittest.TestCase):
         np.testing.assert_allclose(result["jacobian"].ravel(),[0,0,1,0,0,0])
         with self.assertRaises(ValueError):
             dyn.evaluate("a",[np.nan])
+
+    def test_feedforward_and_epoch(self):
+        from embuddies import World
+        w=World.load(dict(dt=.001,bodies=[slide("a",0,[1,0,0])]))
+        self.addCleanup(w.close)
+        snap=w.snapshot()
+        for bad in ([],[1,2],[np.nan],[np.inf]):
+            with self.assertRaises(ValueError):
+                w.step([.03],effort=bad)
+            self.assertEqual(w.observe().tick,0)
+        saturated=w.step([.03],effort=[20.])
+        self.assertAlmostEqual(saturated.qvel[0],.0005)
+        w.restore(snap)
+        with self.assertRaises(ValueError):
+            w.step([.03],effort=[.25],epoch=0)
+        self.assertAlmostEqual(w.step([.03],effort=[-.25]).qvel[0],-.00025/1.001)
+
+    def test_effort_alignment(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from embuddies.record import record
+        import h5py
+        with TemporaryDirectory() as tmp:
+            scene=dict(dt=.001,bodies=[slide("a",0,[1,0,0])])
+            out=Path(tmp)/"test.h5"
+            for bad in ([],[[.25],[.25]]):
+                with self.assertRaises(ValueError):
+                    record(scene,[[.03]],out,width=4,height=4,efforts=bad)
+                self.assertFalse(out.exists())
+            record(scene,[[.03]],out,width=4,height=4,efforts=[[.25]])
+            with h5py.File(out) as h:
+                self.assertEqual(h["effort"][0,0],.25)
+                self.assertAlmostEqual(h["qvel"][0,0],.00025/1.001)
+
+    def test_effort_futures(self):
+        from embuddies import World
+        w=World.load(dict(dt=.001,bodies=[slide("a",0,[1,0,0])]))
+        self.addCleanup(w.close)
+        start=w.snapshot()
+        paths=[[[.03]]*10 for _ in range(8)]
+        effort=[[[.02*i]]*10 for i in range(8)]
+        branches=w.branch(start)
+        for invalid in [effort[:-1],effort[:7]+[[[np.nan]]*10],effort[:7]+[[]]]:
+            with self.assertRaises(ValueError):
+                branches.rollout(paths,10,efforts=invalid)
+        result=branches.rollout(paths,10,efforts=effort)
+        self.assertEqual(w.observe().tick,0)
+        self.assertEqual(len({r.qpos for r in result}),8)
+        for k,future in enumerate(result):
+            w.restore(start)
+            for a,f in zip(paths[k],effort[k]):
+                o=w.step(a,effort=f)
+            self.assertEqual(future.qpos,o.qpos)

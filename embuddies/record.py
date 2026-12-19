@@ -11,7 +11,7 @@ import numpy as np
 from . import World
 
 
-def record(scene, actions, out, *, stride=1, width=160, height=120):
+def record(scene, actions, out, *, stride=1, width=160, height=120, efforts=None):
     """Record the post-action observation after each control interval."""
     if not isinstance(stride, int) or not 1 <= stride <= 10000:
         raise ValueError("stride must be in 1..10000")
@@ -34,9 +34,12 @@ def record(scene, actions, out, *, stride=1, width=160, height=120):
                            free_bodies=json.dumps(world.free_bodies),alignment="post_action")
             h.create_dataset("scene_json", data=np.frombuffer(raw,"u1"))
             total = 0
-            for i, u in enumerate(actions):
+            commands=((a,None) for a in actions) if efforts is None else zip(actions,efforts,strict=True)
+            if efforts is not None:
+                h.attrs.update(drive="position_plus_effort",effort_units="N for slides, Nm for hinges")
+            for i,(u,effort) in enumerate(commands):
                 for _ in range(stride):
-                    obs = world.step(u)
+                    obs = world.step(u,effort=effort)
                 frame = world.render(width,height)
                 if frame["tick"] != obs.tick:
                     raise RuntimeError("sensor tick mismatch")
@@ -50,6 +53,8 @@ def record(scene, actions, out, *, stride=1, width=160, height=120):
                 row = dict(action=np.asarray(u,dtype=float),qpos=np.asarray(obs.qpos),
                            qvel=np.asarray(obs.qvel),time=np.asarray(obs.time),
                            contact_force=force, tick=np.asarray(obs.tick))
+                if efforts is not None:
+                    row["effort"]=np.asarray(effort,dtype=float)
                 row.update({k:frame[k] for k in ("rgb","depth","part_id","normal")})
                 for key, a in row.items():
                     if not i:

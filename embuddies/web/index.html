@@ -22,6 +22,10 @@
 <button class="primary wide" id="generate">生成场景</button>
 <div class="row pad"><select id="dof" aria-label="自由度"><option>2</option><option selected>3</option><option>4</option><option>5</option><option>6</option></select>轴<button class="flex" id="preset">按参数新建</button></div>
 <div class="row pad" id="armRow" hidden><button class="flex" id="armDemo">Panda · 夹持与抬升</button></div>
+<div id="gripRow" class="row pad" hidden>
+<select id="gripMode" aria-label="夹持控制"><option value="adaptive">自适应</option><option value="constant">固定加力</option><option value="position">位置控制</option></select>
+<select id="pickDensity" aria-label="密度 (kg/m³)"><option value="300">300 kg/m³</option><option value="1000">1000 kg/m³</option><option value="2700">2700 kg/m³</option><option value="8000" selected>8000 kg/m³</option></select></div>
+<div id="seedRow" class="row pad" hidden><label for="pickSeed">场景种子</label><input class="flex" id="pickSeed" type="number" min="0" max="2147483647" step="1" value="5241" placeholder="随机" style="width:70px"></div>
 <div id="pickRow" class="row pad" hidden><select id="pickShape" aria-label="目标几何"><option value="box">方块</option><option value="sphere">球体</option><option value="cylinder">圆柱</option></select><button class="flex" id="tablePick" title="随机生成单物体场景，由深度图定位并抓取">深度抓取</button></div>
 <p id="source"></p></section>
 <div id="treeheading"><h2><svg><use href="#cube"/></svg>场景层级</h2><span id="count"></span></div>

@@ -127,7 +127,8 @@ def export_trace(folder, trace, output):
     if not frames or any(not row.get("action") or row["tick"] != 10*(i+1)
                          for i,row in enumerate(frames)):
         raise ValueError("请先重新执行当前场景，生成完整动作序列")
-    record(folder/"physics.json", [r["action"] for r in frames], output, stride=10)
+    efforts=[r["effort"] for r in frames] if "effort" in frames[0] else None
+    record(folder/"physics.json", [r["action"] for r in frames], output, stride=10,efforts=efforts)
     with h5py.File(output,"r+") as h:
         for name,field in [("qpos","q"),("qvel","v")]:
             if not np.allclose(h[name][:],[r[field] for r in frames],atol=1e-10,rtol=0):
@@ -148,7 +149,10 @@ def export_trace(folder, trace, output):
             g.attrs.update(goal=goal,sensor_tick=0,status=trace["status"])
             for key in ("depth","origin","axes","intrinsics"):
                 g.create_dataset(key,data=frame[key])
-            for key in ("pad_n","lift_m","bilateral"):
+            g.attrs["grip_mode"]=trace.get("grip_mode","position")
+            for key in ("pad_n","lift_m","bilateral","normal_n","shear_n","shift"):
+                if key not in frames[0]:
+                    continue
                 g.create_dataset(key,data=[row[key] for row in frames])
             g.create_dataset("stage",data=np.asarray([r["stage"] for r in frames],dtype="S16"))
         h.attrs.update(revision=folder.name,controller=trace["mode"],

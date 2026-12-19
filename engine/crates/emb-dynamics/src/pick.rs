@@ -305,6 +305,158 @@ impl Pick {
     }
 }
 
+/// Feedback uses only slide-axis projections of tactile reactions and encoders.
+/// No mass, material, contact identity or payload state enters this controller.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GripMode {
+    Position,
+    Constant,
+    Adaptive,
+}
+#[derive(Default)]
+pub struct Grip {
+    hold_time: f64,
+    normal: [f64; 2],
+    shear: [f64; 2],
+    extra: f64,
+    load: f64,
+    shift: V,
+}
+impl Grip {
+    /// World-space contact reactions on the two pads at the previous tick.
+    pub fn feedback(
+        &mut self,
+        controller: &mut Pick,
+        q: Vec<f64>,
+        force: [V; 2],
+        mode: GripMode,
+    ) -> Result<Option<(Vec<f64>, Vec<f64>)>, &'static str> {
+        let n = controller.model.links.len();
+        if q.len() != n
+            || !q
+                .iter()
+                .chain(force.iter().flatten())
+                .all(|x| x.is_finite())
+        {
+            return Err("invalid feedback sample");
+        }
+        let state = State {
+            q,
+            v: vec![0.; n],
+            tick: 0,
+        };
+        self.sense(&controller.model, &state, controller.fingers, force);
+        self.next(controller, &state, mode, force.map(|v| dot(v, v).sqrt()))
+    }
+    fn next(
+        &mut self,
+        controller: &mut Pick,
+        state: &State,
+        mode: GripMode,
+        forces: [f64; 2],
+    ) -> Result<Option<(Vec<f64>, Vec<f64>)>, &'static str> {
+        if mode != GripMode::Position {
+            self.balance(controller, state);
+            if controller.phase == Stage::Hold {
+                self.hold_time += controller.period;
+                if self.hold_time > 1.1 {
+                    controller.phase = Stage::Lost;
+                    return Ok(None);
+                }
+                if self.normal.iter().any(|&f| f < 0.03) {
+                    controller.time = 0.;
+                }
+            }
+        }
+        let Some((action, _)) = controller.command(state.q.clone(), forces)? else {
+            return Ok(None);
+        };
+        let effort = self.action(controller, state, mode)?;
+        Ok(Some((action, effort)))
+    }
+
+    fn sense(&mut self, m: &Model, state: &State, fingers: [usize; 2], force: [V; 2]) {
+        let mut frames = vec![m.root(); m.links.len()];
+        m.frames(state, &mut frames);
+        for (i, k) in fingers.into_iter().enumerate() {
+            let axis = frames[k].axis;
+            let normal = dot(force[i], axis);
+            self.normal[i] = normal.max(0.);
+            let tangential = sub(force[i], mul(axis, normal));
+            self.shear[i] = dot(tangential, tangential).sqrt();
+        }
+        // Filter the vertical wrist reaction to avoid feeding impact spikes back.
+        let load = (-(force[0][2] + force[1][2])).clamp(0., 20.);
+        self.load += 0.35 * (load - self.load);
+    }
+    // A coupled gripper cannot close the far pad if the near pad is blocked.
+    // Translate the wrist toward the loaded pad, bounded by 8 mm of travel.
+    fn balance(&mut self, controller: &mut Pick, state: &State) {
+        if controller.phase != Stage::Close {
+            return;
+        }
+        let [a, b] = self.normal;
+        if a.max(b) < 0.1 || a.min(b) > 0.1 {
+            return;
+        }
+        let mut frames = vec![controller.model.root(); state.q.len()];
+        controller.model.frames(state, &mut frames);
+        let axis = frames[controller.fingers[usize::from(b > a)]].axis;
+        let next = add(self.shift, mul(axis, 0.012 * controller.period));
+        if dot(next, next) <= 0.008_f64.powi(2) {
+            controller.goal = add(controller.goal, sub(next, self.shift));
+            self.shift = next;
+        }
+    }
+    fn action(
+        &mut self,
+        controller: &Pick,
+        state: &State,
+        mode: GripMode,
+    ) -> Result<Vec<f64>, &'static str> {
+        let mut u = vec![0.; state.q.len()];
+        let paired = self.normal.iter().all(|&f| f > 0.03);
+        if mode == GripMode::Position
+            || !matches!(controller.phase, Stage::Close | Stage::Lift | Stage::Hold)
+        {
+            return Ok(u);
+        }
+        if paired {
+            // Limit the loading rate and retain the peak request until release.
+            // The margin is a controller setting independent of scene friction.
+            let required = if controller.phase == Stage::Close {
+                2.
+            } else {
+                (self.shear[0].max(self.shear[1]) / 0.40).max(2.)
+            };
+            let deficit = required - self.normal[0].min(self.normal[1]);
+            let target = if mode == GripMode::Constant {
+                12.
+            } else {
+                (self.extra + deficit).clamp(0., 12.)
+            };
+            self.extra += (target - self.extra).clamp(0., controller.period * 90.);
+        }
+        for i in controller.fingers {
+            u[i] = -self.extra;
+        }
+        if mode == GripMode::Adaptive && matches!(controller.phase, Stage::Lift | Stage::Hold) {
+            let (_, _, jac, _) = controller.model.evaluate(
+                state,
+                &vec![0.; u.len()],
+                controller.link,
+                controller.tip,
+            )?;
+            for (i, j) in jac.iter().enumerate() {
+                if !controller.fingers.contains(&i) {
+                    u[i] = j[2] * self.load;
+                }
+            }
+        }
+        Ok(u)
+    }
+}
+
 /// One independent sensor/control rollout. Truth channels in the returned
 /// samples are for offline scoring and never fed back to the controller.
 pub struct Trial {
@@ -316,11 +468,16 @@ pub struct Trial {
     pub fingers: [usize; 2],
     pub clearance: f64,
     pub lift: f64,
+    pub mode: GripMode,
 }
 pub struct Sample {
     pub stage: &'static str,
     pub action: Vec<f64>,
     pub forces: [f64; 2],
+    pub effort: Vec<f64>,
+    pub shift: V,
+    pub normal: [f64; 2],
+    pub shear: [f64; 2],
     pub q: Vec<f64>,
     pub v: Vec<f64>,
     pub pairs: Vec<[usize; 2]>,
@@ -368,11 +525,14 @@ impl Trial {
         }
         let mut rows = vec![];
         let mut forces = [0.; 2];
+        let mut grip = Grip::default();
         for _ in 0..600 {
-            let Some((action, _)) = controller.command(world.state.q.clone(), forces)? else {
+            let Some((action, effort)) =
+                grip.next(&mut controller, &world.state, self.mode, forces)?
+            else {
                 break;
             };
-            world.advance(&action, 10)?;
+            world.advance_drive(&action, Some(&effort), 10)?;
             let mut net = [[0.; 3]; 2];
             let mut pairs = vec![];
             for c in &world.contacts {
@@ -387,6 +547,12 @@ impl Trial {
                 }
             }
             forces = net.map(|f| dot(f, f).sqrt() / dt);
+            grip.sense(
+                &world.model,
+                &world.state,
+                self.fingers,
+                net.map(|f| mul(f, 1. / dt)),
+            );
             let mut q = world.state.q.clone();
             let mut v = world.state.v.clone();
             for b in world.bodies().iter().filter(|b| b.mass > 0.) {
@@ -397,6 +563,10 @@ impl Trial {
             }
             rows.push(Sample {
                 stage: controller.stage(),
+                effort,
+                shift: grip.shift,
+                normal: grip.normal,
+                shear: grip.shear,
                 action,
                 forces,
                 q,

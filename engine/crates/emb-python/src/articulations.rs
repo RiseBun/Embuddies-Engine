@@ -107,7 +107,7 @@ impl Articulations {
             height,
             period,
         )
-        .map(Pick)
+        .map(|pick| Pick(pick, Default::default()))
         .map_err(PyValueError::new_err)
     }
     fn observe(&self) -> Vec<View> {
@@ -363,9 +363,16 @@ impl Dynamics {
             .map(|c| (c.a, c.b, c.point, c.normal, c.depth, c.impulse))
             .collect())
     }
-    fn step(&mut self, action: Vec<f64>, epoch: u64, until: u64) -> PyResult<Frame> {
+    #[pyo3(signature=(action,epoch,until,effort=None))]
+    fn step(
+        &mut self,
+        action: Vec<f64>,
+        epoch: u64,
+        until: u64,
+        effort: Option<Vec<f64>>,
+    ) -> PyResult<Frame> {
         self.edit()?
-            .step(&action, epoch, until)
+            .drive(&action, effort.as_deref(), epoch, until)
             .map_err(PyValueError::new_err)?;
         self.observe()
     }
@@ -380,16 +387,18 @@ impl Dynamics {
         self.edit()?.restore(&s.0).map_err(PyValueError::new_err)?;
         self.observe()
     }
+    #[pyo3(signature=(s,paths,efforts=None))]
     fn rollout(
         &self,
         py: Python<'_>,
         s: &Checkpoint,
         paths: Vec<Vec<Vec<f64>>>,
+        efforts: Option<Vec<Vec<Vec<f64>>>>,
     ) -> PyResult<Vec<Vec<f64>>> {
         let session = self.get()?;
         py.allow_threads(|| {
             session
-                .rollout(&s.0, &paths)
+                .rollout_drive(&s.0, &paths, efforts.as_deref())
                 .map(|ws| ws.iter().map(|w| coordinates(w).0).collect())
         })
         .map_err(PyValueError::new_err)
@@ -459,10 +468,28 @@ pub fn locate(
     emb_dynamics::pick::locate(&depth, size, intrinsics, origin, axes, bounds)
         .map_err(PyValueError::new_err)
 }
+fn grip_mode(mode: &str) -> PyResult<emb_dynamics::pick::GripMode> {
+    Ok(match mode {
+        "position" => emb_dynamics::pick::GripMode::Position,
+        "constant" => emb_dynamics::pick::GripMode::Constant,
+        "adaptive" => emb_dynamics::pick::GripMode::Adaptive,
+        _ => return Err(PyValueError::new_err("unknown grip mode")),
+    })
+}
 #[pyclass]
-pub struct Pick(emb_dynamics::pick::Pick);
+pub struct Pick(emb_dynamics::pick::Pick, emb_dynamics::pick::Grip);
 #[pymethods]
 impl Pick {
+    fn feedback(
+        &mut self,
+        q: Vec<f64>,
+        reaction: [V; 2],
+        mode: &str,
+    ) -> PyResult<Option<(Vec<f64>, Vec<f64>)>> {
+        self.1
+            .feedback(&mut self.0, q, reaction, grip_mode(mode)?)
+            .map_err(PyValueError::new_err)
+    }
     fn command(&mut self, q: Vec<f64>, forces: [f64; 2]) -> PyResult<Option<(Vec<f64>, V)>> {
         self.0.command(q, forces).map_err(PyValueError::new_err)
     }
@@ -482,6 +509,7 @@ type PickSpec = (
     [usize; 2],
     f64,
     f64,
+    String,
 );
 type PickSample = (
     &'static str,
@@ -490,6 +518,10 @@ type PickSample = (
     Vec<f64>,
     Vec<f64>,
     Vec<[usize; 2]>,
+    Vec<f64>,
+    [f64; 2],
+    [f64; 2],
+    V,
 );
 type PickReport = (V, V, usize, &'static str, Vec<PickSample>);
 #[pyfunction]
@@ -506,7 +538,19 @@ pub fn pick_batch(
     let mut trials = vec![];
     for (
         w,
-        ([width, height], intrinsics, origin, axes, bounds, link, tip, fingers, clearance, lift),
+        (
+            [width, height],
+            intrinsics,
+            origin,
+            axes,
+            bounds,
+            link,
+            tip,
+            fingers,
+            clearance,
+            lift,
+            mode,
+        ),
     ) in worlds.iter().zip(specs)
     {
         if width.saturating_mul(height) > 512 * 512 {
@@ -530,6 +574,7 @@ pub fn pick_batch(
             fingers,
             clearance,
             lift,
+            mode: grip_mode(&mode)?,
         });
     }
     drop(worlds);
@@ -546,7 +591,12 @@ pub fn pick_batch(
                 r.status,
                 r.rows
                     .into_iter()
-                    .map(|s| (s.stage, s.action, s.forces, s.q, s.v, s.pairs))
+                    .map(|s| {
+                        (
+                            s.stage, s.action, s.forces, s.q, s.v, s.pairs, s.effort, s.normal,
+                            s.shear, s.shift,
+                        )
+                    })
                     .collect(),
             ),
             Err(e) => ([0.; 3], [0.; 3], 0, e, vec![]),

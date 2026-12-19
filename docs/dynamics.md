@@ -163,3 +163,35 @@ populations, not matched pairs for causal estimation. The reference script
 replays identical native controls, including any early stop, and scores its
 final five samples. Success agreement does not imply identical contact forces.
 HDF5 stores the initial input depth separately from post-action camera frames.
+
+## Effort control and matched grip trials
+
+Use world.step(position_targets, effort=feedforward) on a native world. Each array
+has one entry per joint, including followers. Position targets are coupled, but
+feedforward applies to each coordinate separately before constraint projection.
+Rust adds the input to PD drive output before the effort limit. Units are N on
+slides and Nm on hinges. Omission preserves legacy commands. record(...,
+efforts=sequence) stores the per-step input beside action, held over each stride.
+Only add effort when replaying files containing that dataset.
+
+For embuddies.tabletop.batch use mode="position" (default for legacy studies),
+"constant" or "adaptive". Both augmented modes use tactile wrist centering
+during closure and a closing force slew limit of 90 N/s per finger. The constant
+mode ramps to 12 N additional closing effort after bilateral contact. Adaptive
+uses axial reaction and shear to raise a bounded preload with a 0.40 target
+shear/normal ratio and compensates vertical load via the tool Jacobian.
+This is a friction margin heuristic, not a direct measurement of slip. The
+effort bound is not a bound on total contact force. The controller receives
+world-frame pad reactions, not density or object state. Mode differences include
+wrist compensation, so success gains do not isolate a single causal factor.
+
+Run scripts/grip_audit.py report.json --seed 9317 --density 8000 with
+EMB_PANDA_XML set. Add --reference in the MuJoCo environment for open-loop
+replay and closed-loop control driven by reference contacts and encoders.
+The same depth target is used in all modes. The reference adds generalized
+forces through qfrc_applied outside the XML actuator clamp. This is an
+augmented simulation, not validation of stock actuator authority or hardware.
+Scores require a bilateral hold and at least 70 mm lift over the final five
+samples. The study does not test object damage or real grasp safety.
+
+For parallel counterfactuals pass efforts shaped [branch, step, joint] to branches.rollout(paths, steps, efforts=efforts). Each branch starts from the same snapshot. Invalid requests leave the live world unchanged.

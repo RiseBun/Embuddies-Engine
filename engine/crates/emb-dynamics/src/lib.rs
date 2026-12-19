@@ -156,7 +156,7 @@ impl Model {
         ctrl: &[f64],
         steps: usize,
     ) -> Result<(), &'static str> {
-        self.integrate(state, ctrl, steps, |_, _, _| Ok(()))
+        self.integrate(state, ctrl, None, steps, |_, _, _| Ok(()))
     }
     fn root(&self) -> Frame {
         Frame {
@@ -296,6 +296,7 @@ impl Model {
         &self,
         state: &mut State,
         ctrl: &[f64],
+        effort: Option<&[f64]>,
         steps: usize,
         mut contact: impl FnMut(&[Frame], &[f64], &mut [f64]) -> Result<(), &'static str>,
     ) -> Result<(), &'static str> {
@@ -304,6 +305,7 @@ impl Model {
             || steps > 100000
             || state.tick.checked_add(steps as u64).is_none()
             || ctrl.len() != n
+            || effort.is_some_and(|u| u.len() != n || !u.iter().all(|x| x.is_finite()))
             || state.q.len() != n
             || state.v.len() != n
             || !ctrl
@@ -324,7 +326,7 @@ impl Model {
             for (i, l) in self.links.iter().enumerate() {
                 let v = next.v[i];
                 let target = ctrl[l.coupled.unwrap_or(i)].clamp(l.limits[0], l.limits[1]);
-                let drive = l.kp * (target - next.q[i]) - l.kd * v;
+                let drive = l.kp * (target - next.q[i]) - l.kd * v + effort.map_or(0., |u| u[i]);
                 b[i] += drive.clamp(-l.effort, l.effort) - l.damping * v;
                 m[i * n + i] += h * (l.damping + if drive.abs() < l.effort { l.kd } else { 0. });
             }

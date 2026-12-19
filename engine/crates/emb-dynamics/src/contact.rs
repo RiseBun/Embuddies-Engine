@@ -421,10 +421,19 @@ impl World {
         &self.bodies
     }
     pub fn advance(&mut self, u: &[f64], steps: usize) -> Result<(), &'static str> {
+        self.advance_drive(u, None, steps)
+    }
+    /// Add per-coordinate efforts to the position servos before actuator saturation.
+    pub fn advance_drive(
+        &mut self,
+        u: &[f64],
+        effort: Option<&[f64]>,
+        steps: usize,
+    ) -> Result<(), &'static str> {
         let mut bodies = self.bodies.clone();
         let mut contacts = vec![];
         let m = &self.model;
-        m.integrate(&mut self.state, u, steps, |f, l, v| {
+        m.integrate(&mut self.state, u, effort, steps, |f, l, v| {
             let h = m.dt;
             for b in &mut bodies {
                 if b.mass > 0. {

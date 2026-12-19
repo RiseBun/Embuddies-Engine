@@ -34,10 +34,19 @@ impl Session {
         self.paused = value;
     }
     pub fn step(&mut self, action: &[f64], epoch: u64, until: u64) -> Result<(), &'static str> {
+        self.drive(action, None, epoch, until)
+    }
+    pub fn drive(
+        &mut self,
+        action: &[f64],
+        effort: Option<&[f64]>,
+        epoch: u64,
+        until: u64,
+    ) -> Result<(), &'static str> {
         if self.paused || epoch != self.epoch || until < self.world.state.tick {
             return Err("paused or stale action");
         }
-        self.world.advance(action, 1)
+        self.world.advance_drive(action, effort, 1)
     }
     pub fn snapshot(&self) -> Snapshot {
         Snapshot {
@@ -62,11 +71,28 @@ impl Session {
         s: &Snapshot,
         paths: &[Vec<Vec<f64>>],
     ) -> Result<Vec<World>, &'static str> {
+        self.rollout_drive(s, paths, None)
+    }
+    pub fn rollout_drive(
+        &self,
+        s: &Snapshot,
+        paths: &[Vec<Vec<f64>>],
+        efforts: Option<&[Vec<Vec<f64>>]>,
+    ) -> Result<Vec<World>, &'static str> {
         self.check(s)?;
         let steps = paths.first().map_or(0, Vec::len);
         if !(1..=64).contains(&paths.len())
             || !(1..=100000).contains(&steps)
             || paths.iter().any(|p| p.len() != steps)
+            || efforts.is_some_and(|e| {
+                e.len() != paths.len()
+                    || e.iter().any(|p| {
+                        p.len() != steps
+                            || p.iter().any(|u| {
+                                u.len() != s.world.state.q.len() || !u.iter().all(|x| x.is_finite())
+                            })
+                    })
+            })
         {
             return Err("invalid branch count or horizon");
         }
@@ -75,14 +101,20 @@ impl Session {
             .min(16);
         std::thread::scope(|scope| {
             let mut handles = vec![];
-            for group in paths.chunks(paths.len().div_ceil(workers)) {
+            let chunk = paths.len().div_ceil(workers);
+            for (g, group) in paths.chunks(chunk).enumerate() {
                 handles.push(scope.spawn(move || {
                     group
                         .iter()
-                        .map(|path| {
+                        .enumerate()
+                        .map(|(i, path)| {
                             let mut w = s.world.clone();
-                            for u in path {
-                                w.advance(u, 1)?;
+                            for (k, u) in path.iter().enumerate() {
+                                w.advance_drive(
+                                    u,
+                                    efforts.map(|e| e[g * chunk + i][k].as_slice()),
+                                    1,
+                                )?;
                             }
                             Ok(w)
                         })

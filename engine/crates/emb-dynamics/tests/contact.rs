@@ -91,3 +91,18 @@ fn friction_required_for_pick() {
     assert!(lift(0.8) > 0.13);
     assert!(lift(0.) < 0.041)
 }
+
+#[test]
+fn combined_effort_is_limited_before_integration() {
+    let mut l = slide([1., 0., 0.], [0.; 3]);
+    l.effort = 1.;
+    l.damping = 0.;
+    let mut w = World::new(model(vec![l]), vec![]).unwrap();
+    let before = w.state.clone();
+    assert!(w.advance_drive(&[0.], Some(&[f64::NAN]), 1).is_err());
+    assert_eq!(w.state, before);
+    w.advance_drive(&[0.001], Some(&[-2.]), 1).unwrap();
+    assert_eq!(w.state.v, [0.]);
+    w.advance_drive(&[0.001], Some(&[2.]), 1).unwrap();
+    assert!((w.state.v[0] - 0.005).abs() < 1e-12);
+}

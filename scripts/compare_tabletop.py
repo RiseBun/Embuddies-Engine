@@ -10,7 +10,7 @@ from embuddies.pick_audit import scenes
 from embuddies.tabletop import batch
 
 
-def reference(xml,scene,trace):
+def reference(xml,scene,trace,*,feedback=False):
     root=ET.parse(xml).getroot()
     root.find("compiler").set("meshdir",str(xml.parent/"assets"))
     root.remove(root.find("keyframe"))
@@ -33,23 +33,53 @@ def reference(xml,scene,trace):
     z0=d.qpos[11]
     held=[]
     errors=[]
-    for row in trace["frames"][1:]:
+    fingers=scene["pick"]["fingers"]
+    reaction=np.zeros((2,3))
+    if feedback:
+        from embuddies.dynamics import Dynamics
+        dyn=Dynamics(scene)
+        cfg=scene["pick"]
+        policy=dyn.model.pick(d.qpos[:9],dyn.names.index(cfg["link"]),cfg["tip"],
+                              [dyn.names.index(k) for k in fingers],trace["estimate"],
+                              .115,.10,m.opt.timestep*10)
+    def commands():
+        if feedback:
+            for _ in range(600):
+                pair=policy.feedback(d.qpos[:9],reaction,trace["grip_mode"])
+                if pair is None:
+                    break
+                yield dict(action=pair[0],effort=pair[1])
+        else:
+            yield from trace["frames"][1:]
+    for row in commands():
         u=row["action"]
         d.ctrl[:7]=u[:7]
         d.ctrl[7]=u[7]*255/.04
+        # The reference uses generalized external forces alongside the original
+        # tendon servo. It does not change the XML motor gains or position range.
+        d.qfrc_applied[:9]=row.get("effort",0.)
         mj.mj_step(m,d,nstep=10)
+        reaction.fill(0.)
         touching=set()
         for i,c in enumerate(d.contact):
             a,b=[m.body(m.geom_bodyid[k]).name for k in c.geom]
+            wrench=np.zeros(6)
+            mj.mj_contactForce(m,d,i,wrench)
+            force=c.frame.reshape(3,3).T@wrench[:3]
+            for k,pad in enumerate(fingers):
+                if a==pad:
+                    reaction[k]-=force
+                if b==pad:
+                    reaction[k]+=force
             if "payload" in (a,b):
-                wrench=np.zeros(6)
-                mj.mj_contactForce(m,d,i,wrench)
                 if wrench[0]>1e-6:
                     touching.add(b if a=="payload" else a)
         held.append(bool(d.qpos[11]-z0>.07 and {"left_finger","right_finger"}<=touching
                          and "desk" not in touching))
-        errors.append(float(np.linalg.norm(d.qpos[9:12]-row["q"][9:12])))
-    return dict(native=trace["success"],reference=len(held)>=5 and all(held[-5:]),
+        if not feedback:
+            errors.append(float(np.linalg.norm(d.qpos[9:12]-row["q"][9:12])))
+    return dict(native=trace["success"],reference=len(held)>=5 and all(held[-5:]) and (not feedback or policy.stage()=="done"),
+                reference_stop=policy.stage() if feedback else "replay",
                 kind=p["kind"],density=p["density"],native_lift_m=trace["frames"][-1]["lift_m"],
                 reference_lift_m=float(d.qpos[11]-z0),max_position_difference_m=max(errors,default=None))
 

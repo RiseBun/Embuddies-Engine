@@ -227,14 +227,19 @@ def create(root, endpoint="http://127.0.0.1:8000/v1", model="Qwen/Qwen3.8-27B-FP
             from .tabletop import tabletop,run
             from .desk import atomic
             kind=p["kind"]
+            mode=p.get("mode","adaptive")
+            density=float(p.get("density",300))
+            if mode not in ("position","constant","adaptive") or not 1<=density<=20000:
+                raise ValueError("无效控制模式或密度")
             rng=np.random.default_rng(p.get("seed"))
             scene=tabletop(os.environ["EMB_PANDA_XML"],
                            rng.uniform([.34,-.145],[.55,.145]).tolist(),kind,
-                           float(rng.uniform(.032,.056)))
+                           float(rng.uniform(.032,.056)),density)
+            scene["pick"]["mode"]=mode
             result=run(scene)
             if not result["pixels"]:
                 raise ValueError(result["status"])
-            d.publish(scene,None,"Rust · 深度抓取")
+            d.publish(scene,None,f"Rust · {mode} · {density:g} kg/m³")
             atomic(d.folder/"trace.json",encoded(result))
             d.play=result
         elif op == "arm_demo":

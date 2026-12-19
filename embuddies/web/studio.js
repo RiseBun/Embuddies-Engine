@@ -54,6 +54,10 @@ function renderTree(){
 function setState(state){
  pause();if(!S)$('worlds').value=state.default_worlds;S=state;step=0;
  const rust=S.runtime==='rust';
+ for(const id of ['gripRow','seedRow']){
+  $(id).hidden=!S.arm_demo;
+  $(id).style.display=S.arm_demo?'flex':'none';
+ }
  $('pickRow').hidden=!S.arm_demo;
  $('pickRow').style.display=S.arm_demo?'flex':'none';
  $('armRow').hidden=!S.arm_demo;
@@ -107,7 +111,9 @@ function seek(i){
  if(row?.stage){
   const stage={sense:'定位',approach:'接近',descend:'下降',close:'夹持',lift:'抬升',hold:'保持'};
   $('mode').textContent=stage[row.stage]+' · 抬升误差';
-  $('note').textContent='左右指受力 '+row.pad_n.map(x=>x.toFixed(2)).join(' / ')+' N · 抬升 '+(row.lift_m*1000).toFixed(1)+' mm';
+  $('note').textContent=row.normal_n?
+   '法向 '+row.normal_n.map(x=>x.toFixed(1)).join('/')+' N · 切向 '+row.shear_n.map(x=>x.toFixed(1)).join('/')+' N · 对中 '+(Math.hypot(...row.shift)*1000).toFixed(1)+' mm':
+   '左右指受力 '+row.pad_n.map(x=>x.toFixed(2)).join(' / ')+' N · 抬升 '+(row.lift_m*1000).toFixed(1)+' mm';
  }
  $('cursor').setAttribute('d','M'+600*i/Math.max(1,+$('time').max)+' 0V52');
  draw()
@@ -145,7 +151,11 @@ $('render').onpointermove=e=>{if(!drag)return;cam[0]=(drag[2]-(e.clientX-drag[0]
 $('render').onlostpointercapture=()=>drag=null;
 $('render').onwheel=e=>{e.preventDefault();cam[2]=Math.min(6,Math.max(.25,cam[2]*Math.exp(e.deltaY*.001)));draw()};
 $('reset').onclick=()=>{cam=[115,-26,1.92];draw()};
-$('tablePick').onclick=()=>action('tabletop',{kind:$('pickShape').value},'Rust · 深度定位与抓取仿真…');
+$('tablePick').onclick=()=>{
+ if(!$('pickSeed').reportValidity())return;
+ action('tabletop',{kind:$('pickShape').value,mode:$('gripMode').value,
+  density:+$('pickDensity').value,seed:$('pickSeed').value===''?null:+$('pickSeed').value},'Rust · 深度定位与抓取仿真…');
+};
 $('armDemo').onclick=()=>action('arm_demo',{});
 $('preset').onclick=()=>action('preset',{joints:+$('dof').value});
 $('generate').onclick=()=>action('generate',{prompt:$('prompt').value},'EUA 正在设计并验证新场景…');
