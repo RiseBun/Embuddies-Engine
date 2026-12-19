@@ -9,7 +9,7 @@ from PIL import Image
 from scipy.spatial.transform import Rotation
 
 from . import World
-from .dynamics import properties
+from .dynamics import body_properties
 
 
 def bake(scene):
@@ -70,7 +70,7 @@ class NativeScene:
         self.world = World.load(scene)
         self.dt = self.world.timestep
         self.nu = len(self.world.joints)
-        self.mass = {b["id"]:float(properties(b["parts"])[0]) for b in scene["bodies"]}
+        self.mass = {b["id"]:float(body_properties(b)[0]) for b in scene["bodies"]}
         drives = {b["id"]:b.get("joint",{}) for b in scene["bodies"]}
         self.limits = np.array([drives[k]["range"] for k in self.world.joints],float).reshape(-1,2)
         self.indices = np.arange(self.nu)

@@ -122,6 +122,7 @@ pub struct Contact {
 pub struct Mount {
     pub owner: usize,
     pub part: usize,
+    pub exclude_link: Option<usize>,
     pub offset: V,
     pub quat: [f64; 4],
 }
@@ -199,7 +200,7 @@ impl Row {
             while let Some(k) = idx {
                 let link = &model.links[k];
                 let axis = f[k].axis;
-                j[k] += dot(
+                j[link.coupled.unwrap_or(k)] += dot(
                     d,
                     if link.slide {
                         axis
@@ -295,6 +296,7 @@ impl World {
                 .map(|i| Mount {
                     owner: i,
                     part: i,
+                    exclude_link: None,
                     offset: [0.; 3],
                     quat: [1., 0., 0., 0.],
                 })
@@ -388,6 +390,7 @@ impl World {
         for (i, a) in self.mounts.iter().enumerate() {
             for (j, b) in self.mounts.iter().enumerate().skip(i + 1) {
                 if a.owner == b.owner
+                    || Self::excluded(&self.mounts, &self.bodies, i, j)
                     || Self::ignored(&self.model, &self.bodies[a.owner], &self.bodies[b.owner])
                 {
                     continue;
@@ -398,6 +401,13 @@ impl World {
             }
         }
         depth
+    }
+    fn excluded(mounts: &[Mount], bodies: &[Body], i: usize, j: usize) -> bool {
+        [(i, j), (j, i)].iter().any(|&(a, b)| {
+            mounts[a]
+                .exclude_link
+                .is_some_and(|k| bodies[b].link == Some(k))
+        })
     }
     fn ignored(model: &Model, x: &Body, y: &Body) -> bool {
         x.mass == 0.
@@ -428,7 +438,10 @@ impl World {
                     let [i, j] = [self.mounts[a].owner, self.mounts[b].owner];
                     let x = &bodies[i];
                     let y = &bodies[j];
-                    if i == j || Self::ignored(m, x, y) {
+                    if i == j
+                        || Self::excluded(&self.mounts, &bodies, a, b)
+                        || Self::ignored(m, x, y)
+                    {
                         continue;
                     }
                     for (point, n, depth) in hits(&shapes[a], &shapes[b]) {

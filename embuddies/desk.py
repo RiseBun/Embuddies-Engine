@@ -417,6 +417,11 @@ class Desk:
                 if self.scene.get("robot") == "panda"
                 else None
             ),
+            arm_demo=self.native and bool(os.getenv("EMB_PANDA_XML")),
+            coupled={i:m.world.joints.index(b["joint"]["coupled"])
+                     for i,b in enumerate([x for x in self.scene["bodies"]
+                                          if x.get("joint",{}).get("type") in ("hinge","slide")])
+                     if "coupled" in b["joint"]} if self.native else {},
             panda=not self.native and bool(os.getenv("EMB_PANDA_XML")),
             nu=m.nu,
             bodies=[

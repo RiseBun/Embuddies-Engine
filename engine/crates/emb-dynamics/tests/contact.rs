@@ -54,6 +54,10 @@ fn slide(axis: [f64; 3], offset: [f64; 3]) -> Link {
         armature: 0.,
         damping: 40.,
         kp: 2000.,
+        home: 0.,
+        kd: 0.,
+        effort: f64::MAX,
+        coupled: None,
         limits: [-0.1, 0.3],
     }
 }

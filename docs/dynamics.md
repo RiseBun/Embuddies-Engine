@@ -2,7 +2,7 @@
 
 `emb-dynamics` is a Rust-only library, with no build script, FFI or third-party
 dependencies. Run `cargo test --locked -p emb-dynamics` without any simulator
-installation. The default Python build omits MuJoCo. The reference build uses 3.3.1 headers. See [native.md](native.md). Reference Studio rendering and Panda tasks
+installation. The default Python build omits MuJoCo. The reference build uses 3.3.1 headers. See [native.md](native.md). Reference Studio rendering and legacy Panda tasks
 continue to require MuJoCo. Blender is a separate authoring bridge.
 
 ## Position tracking
@@ -90,3 +90,40 @@ drift. Do not assume numerical parity with MuJoCo in contact.
 Run `cargo test -p emb-dynamics --test contact` and
 `python -m unittest discover -s tests -p test_contact.py` for independent
 and reference checks, including grip/release and zero-friction controls.
+
+## Native arms and the Panda benchmark
+
+Set EMB_PANDA_XML to a trusted local Menagerie panda.xml with its adjacent assets.
+Only the import step reads those files. The standalone wheel works without MuJoCo.
+Run these from outside the source tree after installing the studio dependencies.
+
+```sh
+python -m embuddies.arm_import "$EMB_PANDA_XML" arm.json
+python /path/to/scripts/verify_native_arm.py
+# In the separate reference environment
+python -m embuddies.arm_audit "$EMB_PANDA_XML"
+```
+
+The importer targets the Panda MJCF dialect. It reads radian, fixed-base trees
+with explicit link inertias, origin joints, affine PD motors, boxes and convex
+collision meshes. It welds fixed children, uses collision geometry for display
+and drops cosmetic meshes. It is not a general MJCF converter. Do not use
+untrusted XML. Imported inertia stays fixed during geometry edits. Recompute
+it explicitly if editing mass distribution. No Menagerie assets are bundled.
+
+The Rust solver accepts joint.home, kd, positive symmetric effort limits and
+coupled (an earlier body ID, identical limits, type and home). It projects
+the inertia, forces and contact Jacobians to unit-ratio shared coordinates.
+Panda uses nine joint positions in radians/metres. The ninth target follows
+the eighth. This hard equality differs from the reference soft tendon.
+For dynamics queries use embuddies.dynamics.Dynamics(scene).evaluate(link,
+q, v, acc, point). The query returns a world pose, 6 by n geometric Jacobian
+at the link-local point and M(q) acc + bias before contacts, passive damping
+or joint coupling. The audit compares these quantities at 32 seeded postures
+and compares a 500-step contact-free trajectory separately.
+
+The Studio benchmark starts with a block on a post between open fingers.
+Gravity compensation and differential IK command the arm. Success requires
+over 70 mm lift and nonzero bilateral finger impulses without support for
+five consecutive recorded samples. No attachment constraints are used.
+This tests retention, not perception, reaching, real hardware or contact parity.

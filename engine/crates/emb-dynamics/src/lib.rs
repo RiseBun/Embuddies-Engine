@@ -51,6 +51,10 @@ pub struct Link {
     pub armature: f64,
     pub damping: f64,
     pub kp: f64,
+    pub home: f64,
+    pub kd: f64,
+    pub effort: f64,
+    pub coupled: Option<usize>,
     pub limits: [f64; 2],
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -87,6 +91,18 @@ impl Model {
         if links.len() > 64 || !(dt > 0. && dt <= 0.1) || !gravity.iter().all(|x| x.is_finite()) {
             return Err("invalid model");
         }
+        for (i, l) in links.iter().enumerate() {
+            if let Some(j) = l.coupled {
+                if j >= i
+                    || links[j].coupled.is_some()
+                    || links[j].limits != l.limits
+                    || links[j].home != l.home
+                    || links[j].slide != l.slide
+                {
+                    return Err("invalid coupled joint pair");
+                }
+            }
+        }
         for (i, l) in links.iter_mut().enumerate() {
             let norm = dot(l.axis, l.axis).sqrt();
             let qnorm = l.rest.iter().map(|x| x * x).sum::<f64>().sqrt();
@@ -110,8 +126,13 @@ impl Model {
                 || ![l.damping, l.kp, l.armature]
                     .iter()
                     .all(|x| x.is_finite() && *x >= 0.)
-                || l.limits[0] > 0.
-                || l.limits[1] < 0.
+                || !l.home.is_finite()
+                || l.home < l.limits[0]
+                || l.home > l.limits[1]
+                || !l.kd.is_finite()
+                || l.kd < 0.
+                || !l.effort.is_finite()
+                || l.effort <= 0.
                 || l.limits[0] >= l.limits[1]
             {
                 return Err("invalid link or parent order");
@@ -123,7 +144,7 @@ impl Model {
     }
     pub fn zero(&self) -> State {
         State {
-            q: vec![0.; self.links.len()],
+            q: self.links.iter().map(|l| l.home).collect(),
             v: vec![0.; self.links.len()],
             tick: 0,
         }
@@ -183,6 +204,93 @@ impl Model {
             f[i] = t;
         }
     }
+    fn assemble(&self, next: &State, f: &mut [Frame], m: &mut [f64], b: &mut [f64]) {
+        let n = self.links.len();
+        m.fill(0.);
+        self.frames(next, f);
+        for (i, l) in self.links.iter().enumerate() {
+            let t = f[i];
+            let c = rotate(t.r, l.com);
+            let center = add(t.p, c);
+            let inertia = |x: V| rotate(t.r, rotate(l.inertia, t.r.map(|e| dot(e, x))));
+            let force = mul(add(t.at(c), mul(self.gravity, l.gravcomp)), l.mass);
+            let torque = add(inertia(t.alpha), cross(t.w, inertia(t.w)));
+            m[i * n + i] += l.armature;
+            b[i] = 0.;
+            // Project each COM wrench and spatial inertia onto ancestor Jacobians.
+            let jac = |j: usize| {
+                if self.links[j].slide {
+                    (f[j].axis, [0.; 3])
+                } else {
+                    (cross(f[j].axis, sub(center, f[j].p)), f[j].axis)
+                }
+            };
+            let mut row = Some(i);
+            while let Some(j) = row {
+                let (u, w) = jac(j);
+                let iw = inertia(w);
+                b[j] -= dot(u, force) + dot(w, torque);
+                let mut col = row;
+                while let Some(k) = col {
+                    let (x, y) = jac(k);
+                    m[j * n + k] += l.mass * dot(u, x) + dot(iw, y);
+                    col = self.links[k].parent;
+                }
+                row = self.links[j].parent;
+            }
+        }
+    }
+    /// Unconstrained drive effort, excluding passive damping and contacts.
+    /// Jacobian columns are expressed in world axes, linear then angular.
+    pub fn evaluate(
+        &self,
+        state: &State,
+        acc: &[f64],
+        link: usize,
+        point: V,
+    ) -> Result<(V, R, Vec<[f64; 6]>, Vec<f64>), &'static str> {
+        let n = self.links.len();
+        if link >= n
+            || state.q.len() != n
+            || state.v.len() != n
+            || acc.len() != n
+            || !state
+                .q
+                .iter()
+                .chain(&state.v)
+                .chain(acc)
+                .chain(&point)
+                .all(|x| x.is_finite())
+        {
+            return Err("invalid dynamics query");
+        }
+        let mut f = vec![self.root(); n];
+        let mut m = vec![0.; n * n];
+        let mut b = vec![0.; n];
+        self.assemble(state, &mut f, &mut m, &mut b);
+        let tau = (0..n)
+            .map(|i| {
+                (0..n)
+                    .map(|j| m[i.max(j) * n + i.min(j)] * acc[j])
+                    .sum::<f64>()
+                    - b[i]
+            })
+            .collect();
+        let p = add(f[link].p, rotate(f[link].r, point));
+        let mut jac = vec![[0.; 6]; n];
+        let mut k = Some(link);
+        while let Some(i) = k {
+            let a = f[i].axis;
+            let (v, w) = if self.links[i].slide {
+                (a, [0.; 3])
+            } else {
+                (cross(a, sub(p, f[i].p)), a)
+            };
+            jac[i] = [v[0], v[1], v[2], w[0], w[1], w[2]];
+            k = self.links[i].parent;
+        }
+        Ok((p, f[link].r, jac, tau))
+    }
     fn integrate(
         &self,
         state: &mut State,
@@ -211,39 +319,32 @@ impl Model {
         let mut b = vec![0.; n];
         let h = self.dt;
         for _ in 0..steps {
-            m.fill(0.);
-            self.frames(&next, &mut f);
+            self.assemble(&next, &mut f, &mut m, &mut b);
             for (i, l) in self.links.iter().enumerate() {
-                let q = next.q[i];
                 let v = next.v[i];
-                let t = f[i];
-                let c = rotate(t.r, l.com);
-                let center = add(t.p, c);
-                let inertia = |x: V| rotate(t.r, rotate(l.inertia, t.r.map(|e| dot(e, x))));
-                let force = mul(add(t.at(c), mul(self.gravity, l.gravcomp)), l.mass);
-                let torque = add(inertia(t.alpha), cross(t.w, inertia(t.w)));
-                m[i * n + i] += l.armature + h * l.damping;
-                b[i] = l.kp * (ctrl[i].clamp(l.limits[0], l.limits[1]) - q) - l.damping * v;
-                // Project each COM wrench and spatial inertia onto ancestor Jacobians.
-                let jac = |j: usize| {
-                    if self.links[j].slide {
-                        (f[j].axis, [0.; 3])
-                    } else {
-                        (cross(f[j].axis, sub(center, f[j].p)), f[j].axis)
+                let target = ctrl[l.coupled.unwrap_or(i)].clamp(l.limits[0], l.limits[1]);
+                let drive = l.kp * (target - next.q[i]) - l.kd * v;
+                b[i] += drive.clamp(-l.effort, l.effort) - l.damping * v;
+                m[i * n + i] += h * (l.damping + if drive.abs() < l.effort { l.kd } else { 0. });
+            }
+            // Eliminate unit-ratio mimic coordinates using P^T M P and P^T b.
+            // Keep a dummy diagonal for followers so the factor remains full size.
+            for (i, l) in self.links.iter().enumerate() {
+                if let Some(j) = l.coupled {
+                    b[j] += b[i];
+                    b[i] = 0.;
+                    m[j * n + j] += m[i * n + i] + 2. * m[i * n + j];
+                    for k in 0..n {
+                        if k == i {
+                            continue;
+                        }
+                        let src = i.max(k) * n + i.min(k);
+                        if k != j {
+                            m[j.max(k) * n + j.min(k)] += m[src];
+                        }
+                        m[src] = 0.;
                     }
-                };
-                let mut row = Some(i);
-                while let Some(j) = row {
-                    let (u, w) = jac(j);
-                    let iw = inertia(w);
-                    b[j] -= dot(u, force) + dot(w, torque);
-                    let mut col = row;
-                    while let Some(k) = col {
-                        let (x, y) = jac(k);
-                        m[j * n + k] += l.mass * dot(u, x) + dot(iw, y);
-                        col = self.links[k].parent;
-                    }
-                    row = self.links[j].parent;
+                    m[i * n + i] = 1.;
                 }
             }
             solve(&mut m, &mut b, n)?;
@@ -251,6 +352,12 @@ impl Model {
                 next.v[i] += h * b[i];
             }
             contact(&f, &m, &mut next.v)?;
+            for (i, l) in self.links.iter().enumerate() {
+                if let Some(j) = l.coupled {
+                    next.v[i] = next.v[j];
+                    next.q[i] = next.q[j];
+                }
+            }
             for (i, l) in self.links.iter().enumerate() {
                 next.q[i] += h * next.v[i];
                 if !next.v[i].is_finite() || !next.q[i].is_finite() {

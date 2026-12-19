@@ -21,6 +21,7 @@
 <textarea id="prompt" maxlength="500" placeholder="描述机械臂、关节目标、物体与布局…">生成一个四关节蓝色机械臂，桌面放两个橙色圆柱。</textarea>
 <button class="primary wide" id="generate">生成场景</button>
 <div class="row pad"><select id="dof" aria-label="自由度"><option>2</option><option selected>3</option><option>4</option><option>5</option><option>6</option></select>轴<button class="flex" id="preset">按参数新建</button></div>
+<div class="row pad" id="armRow" hidden><button class="flex" id="armDemo">Panda · 夹持与抬升</button></div>
 <p id="source"></p></section>
 <div id="treeheading"><h2><svg><use href="#cube"/></svg>场景层级</h2><span id="count"></span></div>
 <input type="search" id="filter" placeholder="搜索刚体或零件" aria-label="筛选场景树"><div id="tree"></div>

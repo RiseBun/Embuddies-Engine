@@ -10,6 +10,7 @@ type Spec = (
     [f64; 4],
     [V; 3],
     [f64; 5],
+    (f64, f64, f64, Option<usize>),
     [f64; 2],
 );
 type View = (u64, Vec<f64>, Vec<f64>);
@@ -40,6 +41,7 @@ impl Articulations {
                         rest,
                         inertia,
                         [mass, armature, damping, kp, gravcomp],
+                        (home, kd, effort, coupled),
                         limits,
                     )| Link {
                         parent,
@@ -54,6 +56,10 @@ impl Articulations {
                         damping,
                         kp,
                         gravcomp,
+                        home,
+                        kd,
+                        effort,
+                        coupled,
                         limits,
                     },
                 )
@@ -66,6 +72,18 @@ impl Articulations {
             states,
             workers,
         })
+    }
+    fn evaluate(
+        &self,
+        q: Vec<f64>,
+        v: Vec<f64>,
+        acc: Vec<f64>,
+        link: usize,
+        point: V,
+    ) -> PyResult<(V, [V; 3], Vec<[f64; 6]>, Vec<f64>)> {
+        self.models[0]
+            .evaluate(&State { q, v, tick: 0 }, &acc, link, point)
+            .map_err(PyValueError::new_err)
     }
     fn observe(&self) -> Vec<View> {
         self.states
@@ -111,7 +129,7 @@ type Collider = (
     V,
     Option<Convex>,
     Option<(V, [V; 3])>,
-    (usize, usize, V, [f64; 4]),
+    (usize, usize, V, [f64; 4], Option<usize>),
 );
 type Free = (usize, V, [f64; 4], V, V);
 type Reaction = (usize, usize, V, V, f64, V);
@@ -140,9 +158,10 @@ impl ContactBatch {
         let mounts = geometry
             .iter()
             .map(|g| {
-                let (owner, part, offset, quat) = g.11;
+                let (owner, part, offset, quat, exclude_link) = g.11;
                 emb_dynamics::contact::Mount {
                     owner,
+                    exclude_link,
                     part,
                     offset,
                     quat,

@@ -19,6 +19,8 @@ suite.addTests(unittest.defaultTestLoader.discover(str(Path(__file__).resolve().
                                                 "test_native_geometry.py"))
 suite.addTests(unittest.defaultTestLoader.discover(str(Path(__file__).resolve().parents[1]/"tests"),
                                                 "test_native_compound.py"))
+suite.addTests(unittest.defaultTestLoader.discover(str(Path(__file__).resolve().parents[1]/"tests"),
+                                                "test_native_drives.py"))
 if not suite.countTestCases() or not unittest.TextTestRunner().run(suite).wasSuccessful():
     raise SystemExit(1)
 with tempfile.TemporaryDirectory() as tmp:

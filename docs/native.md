@@ -3,7 +3,7 @@
 The default Python build contains Rust dynamics, scene transactions, geometry
 sweeps, branching and the CPU sensor. It does not compile the MuJoCo bridge.
 The native wheel supports [Studio](../STUDIO.md) via the studio extra. The reference build adds the MJCF bridge for
-Panda, legacy collection and verification. Both wheels use the same package
+legacy Panda tasks, collection and verification. Both wheels use the same package
 name and version. Install only one per environment. Run installed commands
 outside the source tree to avoid loading a stale local extension.
 
@@ -78,3 +78,5 @@ physics substep only. Joint positions precede each free body's xyz and wxyz.
 Joint velocities precede world linear and angular velocities. For full-rate
 contact histories use stride 1. No sensor noise or real-world calibration is
 implied by these samples.
+
+[Native Panda arm import and verification](dynamics.md#native-arms-and-the-panda-benchmark)

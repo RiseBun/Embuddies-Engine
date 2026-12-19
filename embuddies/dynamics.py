@@ -72,8 +72,29 @@ def properties(parts):
     return total, com.tolist(), inertia.tolist()
 
 
+def body_properties(b):
+    if "inertial" not in b:
+        return properties(b["parts"])
+    data=b["inertial"]
+    return float(data["mass"]), data["com"], data["tensor"]
+
+
+class Dynamics:
+    """Rust kinematics and unconstrained inverse dynamics in joint order."""
+    def __init__(self,scene):
+        self.names,spec=mechanism(scene)
+        self.model=Articulations([spec],1)
+
+    def evaluate(self,link,q,v=None,acc=None,point=(0,0,0)):
+        zero=[0.]*len(self.names)
+        p,r,j,tau=self.model.evaluate(q,zero if v is None else v,zero if acc is None else acc,
+                                      self.names.index(link),point)
+        return dict(position=np.array(p),rotation=np.array(r).T,
+                    jacobian=np.array(j).T,effort=np.array(tau))
+
+
 def mechanism(scene):
-    names, fixed, links = {}, {None}, []
+    names, fixed, links = {}, {None:np.zeros(3)}, []
     for b in scene["bodies"]:
         j = b.get("joint", {})
         kind = j.get("type","fixed")
@@ -82,16 +103,20 @@ def mechanism(scene):
         if key in names or key in fixed:
             raise ValueError("duplicate link")
         if kind == "fixed" and parent in fixed and b.get("quat",[1,0,0,0]) == [1,0,0,0]:
-            fixed.add(key)
+            fixed[key] = fixed[parent]+b.get("pos",[0]*3)
             continue
         if kind == "free" and parent is None:
             continue  # isolated tracking intentionally excludes loose props
-        if kind not in ("slide","hinge") or "kp" not in j or parent not in fixed | names.keys():
+        if kind not in ("slide","hinge") or "kp" not in j or parent not in fixed.keys() | names.keys():
             raise ValueError("expected ordered fixed-base position drives")
-        m,c,I = properties(b["parts"])
-        links.append((names.get(parent),kind=="slide",b.get("pos",[0]*3),j["axis"],c,
+        m,c,I = body_properties(b)
+        offset = (fixed.get(parent,np.zeros(3))+b.get("pos",[0]*3)).tolist()
+        coupling = names[j["coupled"]] if "coupled" in j else None
+        links.append((names.get(parent),kind=="slide",offset,j["axis"],c,
                       b.get("quat",[1,0,0,0]),I,[m,j.get("armature",0),j.get("damping",2),
-                      j["kp"],b.get("gravcomp",0)],j["range"]))
+                      j["kp"],b.get("gravcomp",0)],
+                      (j.get("home",0.),j.get("kd",0.),j.get("effort",np.finfo(float).max),coupling),
+                      j["range"]))
         names[key] = len(links)-1
     if not links:
         raise ValueError("no drives")

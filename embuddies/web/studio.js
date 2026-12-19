@@ -54,6 +54,8 @@ function renderTree(){
 function setState(state){
  pause();if(!S)$('worlds').value=state.default_worlds;S=state;step=0;
  const rust=S.runtime==='rust';
+ $('armRow').hidden=!S.arm_demo;
+ $('armRow').style.display=S.arm_demo?'flex':'none';
  $('response').hidden=!rust;
  $('law').value=S.response?'soft':'rigid';
  $('coefficients').hidden=!S.response;
@@ -70,7 +72,15 @@ function setState(state){
  $('history').replaceChildren(...S.history.map((v,i)=>new Option('v'+(i+1),v,false,v===S.key)).reverse());
  $('joints').replaceChildren(...S.goals.map((v,i)=>{
  const l=el('label','J'+(i+1)),a=el('input'),out=el('output',num(v));
- a.type='range';[a.min,a.max]=S.limits[i];a.step=.01;a.value=v;a.oninput=()=>out.value=num(a.value);l.append(a,out);return l
+ a.type='range';[a.min,a.max]=S.limits[i];a.step=(a.max-a.min)<.2 ? .0001 : .001;a.value=v;
+ a.disabled=i in (S.coupled||{});
+ a.oninput=()=>{
+   out.value=num(a.value);
+   for(const [follower,parent] of Object.entries(S.coupled||{}))if(parent===i){
+     const row=$('joints').children[follower];
+     row.querySelector('input').value=a.value;row.querySelector('output').value=num(a.value);
+   }
+ };l.append(a,out);return l
  }));
  for(const id of ['apply','rua','start'])$(id).disabled=!S.nu;
  $('note').textContent=S.trace?.mode==='RUA'?'每轮选中分支 / 预测末端关节误差':'';
@@ -79,8 +89,8 @@ function setState(state){
  }));
  $('time').max=(S.trace?.frames.length||1)-1;
  $('play').disabled=$('time').disabled=!S.trace;
- $('mode').textContent=S.trace?S.trace.mode+' · 最大关节误差':'仿真时间线';
- $('pass').textContent=S.trace?(S.trace.success?'连续 5 帧达标':'未达标'):'';
+ $('mode').textContent=S.trace?S.trace.mode+(S.trace.mode==='Panda'?' · 抬升误差 (m)':' · 最大关节误差'):'仿真时间线';
+ $('pass').textContent=S.trace?(S.trace.success?(S.trace.mode==='Panda'?'双指保持 · '+(S.trace.frames.at(-1).lift_m*1000).toFixed(1)+' mm':'连续 5 帧达标'):'未达标'):'';
  const data=S.trace?.frames.map(r=>r.error)||[],hi=Math.max(.01,...data);
  $('curve').setAttribute('d',data.map((v,i)=>(i?'L':'M')+600*i/(data.length-1)+' '+(51-50*v/hi)).join(' '));
  refreshScene();renderTree();job(S.job);seek(0);
@@ -128,6 +138,7 @@ $('render').onpointermove=e=>{if(!drag)return;cam[0]=(drag[2]-(e.clientX-drag[0]
 $('render').onlostpointercapture=()=>drag=null;
 $('render').onwheel=e=>{e.preventDefault();cam[2]=Math.min(6,Math.max(.25,cam[2]*Math.exp(e.deltaY*.001)));draw()};
 $('reset').onclick=()=>{cam=[115,-26,1.92];draw()};
+$('armDemo').onclick=()=>action('arm_demo',{});
 $('preset').onclick=()=>action('preset',{joints:+$('dof').value});
 $('generate').onclick=()=>action('generate',{prompt:$('prompt').value},'EUA 正在设计并验证新场景…');
 $('history').onchange=e=>action('restore',{revision:e.target.value});

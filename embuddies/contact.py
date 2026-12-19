@@ -31,6 +31,7 @@ def convex_geometry(part):
 
 def compile_contact(scene):
     scene = deepcopy(scene)
+    drives = [b["id"] for b in scene["bodies"] if b.get("joint",{}).get("type") in ("slide","hinge")]
     origins = {None: np.zeros(3)}
     robot = []
     names = []
@@ -111,6 +112,8 @@ def compile_contact(scene):
                         inertial = (center,tensor)
                     else:
                         p,q,v,w = [0]*3,[1,0,0,0],[0]*3,[0]*3
+                excluded = drives.index(body["exclude_link"]) if "exclude_link" in body else None
+                mount = (*mount,excluded)
                 colliders.append((link,shape,half.tolist(),mass,
                                   part.get("friction",0.7),p,q,v,w,
                                   geometry,inertial,mount))
