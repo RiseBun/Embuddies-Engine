@@ -29,7 +29,10 @@ def run(
     test_xml=None,
     warp_worlds=0,
     worlds=None,
+    independent=False,
 ):
+    if independent and warp_worlds:
+        raise ValueError("independent and warp are exclusive")
     if device == "auto":
         device = "cuda" if torch.cuda.is_available() else "cpu"
     if device == "cuda" and not torch.cuda.is_available():
@@ -55,11 +58,11 @@ def run(
                 worlds,
             )
     return _train(
-        out, dof, updates, seed, mode, device, train, test_xml, warp_worlds, worlds
+        out, dof, updates, seed, mode, device, train, test_xml, warp_worlds, worlds, independent
     )
 
 
-def _train(out, dof, updates, seed, mode, device, train, test_xml, warp_worlds, worlds):
+def _train(out, dof, updates, seed, mode, device, train, test_xml, warp_worlds, worlds, independent=False):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     torch.manual_seed(seed)
@@ -68,6 +71,11 @@ def _train(out, dof, updates, seed, mode, device, train, test_xml, warp_worlds, 
 
     def make(i, length):
         p = out / f"arm{i}"
+        if independent:
+            p.mkdir(exist_ok=True)
+            path = p / "scene.json"
+            path.write_text(json.dumps(chain(dof, length)))
+            return path
         compile_scene(chain(dof, length), p)
         return p / "world.xml"
 
@@ -90,12 +98,16 @@ def _train(out, dof, updates, seed, mode, device, train, test_xml, warp_worlds, 
             else WarpReach(test_xml, n)
         )
     else:
-        env = Reach([paths[i % len(paths)] for i in range(n)])
+        backend = Reach
+        if independent:
+            from .dynamics import IndependentReach
+            backend = IndependentReach
+        env = backend([paths[i % len(paths)] for i in range(n)])
         test = (
             env
             if len(paths) == 1
             and Path(evaluation).resolve() == Path(paths[0]).resolve()
-            else Reach([evaluation] * n)
+            else backend([evaluation] * n)
         )
     dof = len(env.q)
 
@@ -190,6 +202,7 @@ def _train(out, dof, updates, seed, mode, device, train, test_xml, warp_worlds, 
             ]
         )
         result = dict(
+            contacts=not independent,
             eval_sha256=eval_digest,
             policy_sha256=hashlib.sha256((out / "policy.pt").read_bytes()).hexdigest(),
             before=before,
@@ -201,7 +214,7 @@ def _train(out, dof, updates, seed, mode, device, train, test_xml, warp_worlds, 
             updates=updates,
             steps=n * T * updates,
             eval_worlds=n,
-            physics="warp" if warp_worlds else "rust",
+            physics="emb-dynamics" if independent else "warp" if warp_worlds else "rust",
         )
         if hashlib.sha256(Path(evaluation).read_bytes()).hexdigest() != eval_digest:
             raise ValueError("evaluation model changed during training")

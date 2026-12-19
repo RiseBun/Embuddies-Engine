@@ -1,0 +1,112 @@
+"""Compile isolated driven articulations from Engine scene JSON, without MJCF."""
+import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+from ._native import Articulations
+from .robot import Reach
+
+
+def properties(parts):
+    """Compound inertia about COM, including rotated parts and parallel-axis terms."""
+    pieces = []
+    for p in parts:
+        scale = float(p.get("scale", 1))
+        density = float(p.get("density", 600))
+        kind = p["kind"]
+        if not (scale > 0 and density > 0):
+            raise ValueError("invalid scale or density")
+        if kind == "box":
+            d = np.array(p["size"]) * scale
+            if d.shape != (3,) or min(d) <= 0:
+                raise ValueError("invalid box")
+            volume = d.prod()
+            diag = (d @ d - d*d) / 12
+        elif kind in ("sphere", "cylinder"):
+            r = p["radius"] * scale
+            h = p.get("height", 1) * scale
+            if min(r, h) <= 0:
+                raise ValueError("invalid radius or height")
+            if kind == "sphere":
+                volume, diag = 4*np.pi*r**3/3, [0.4*r*r]*3
+            else:
+                xy = r*r/4 + h*h/12
+                volume, diag = np.pi*r*r*h, [xy, xy, r*r/2]
+        else:
+            raise ValueError("native articulated mass requires box, sphere or cylinder")
+        mass = volume*density
+        q = np.asarray(p.get("quat", [1,0,0,0]), dtype=float)
+        if not np.linalg.norm(q) > 1e-10:
+            raise ValueError("invalid rotation")
+        w,x,y,z = q/np.linalg.norm(q)
+        k = np.array([[0,-z,y],[z,0,-x],[-y,x,0]])
+        rot = np.eye(3) + 2*(w*k+k@k)
+        pieces.append((mass,np.array(p.get("pos",[0]*3)), mass*rot@np.diag(diag)@rot.T))
+    total = sum(m for m,_,_ in pieces)
+    if not total > 0:
+        raise ValueError("missing link mass")
+    com = sum(m*p for m,p,_ in pieces)/total
+    inertia = np.zeros((3,3))
+    for m,p,tensor in pieces:
+        d = p-com
+        inertia += tensor + m*((d@d)*np.eye(3)-np.outer(d,d))
+    return total, com.tolist(), inertia.tolist()
+
+
+def mechanism(scene):
+    names, fixed, links = {}, {None}, []
+    for b in scene["bodies"]:
+        j = b.get("joint", {})
+        kind = j.get("type","fixed")
+        parent = b.get("parent")
+        key = b["id"]
+        if key in names or key in fixed:
+            raise ValueError("duplicate link")
+        if kind == "fixed" and parent in fixed and b.get("quat",[1,0,0,0]) == [1,0,0,0]:
+            fixed.add(key)
+            continue
+        if kind == "free" and parent is None:
+            continue  # isolated tracking intentionally excludes loose props
+        if kind not in ("slide","hinge") or "kp" not in j or parent not in fixed | names.keys():
+            raise ValueError("expected ordered fixed-base position drives")
+        m,c,I = properties(b["parts"])
+        links.append((names.get(parent),kind=="slide",b.get("pos",[0]*3),j["axis"],c,
+                      b.get("quat",[1,0,0,0]),I,[m,j.get("armature",0),j.get("damping",2),
+                      j["kp"],b.get("gravcomp",0)],j["range"]))
+        names[key] = len(links)-1
+    if not links:
+        raise ValueError("no drives")
+    return list(names), (scene.get("dt",0.002),links)
+
+
+class IndependentReach(Reach):
+    """No contacts. Track position targets on independent Rust CPU worlds."""
+    def __init__(self, paths, decimation=10, workers=None):
+        specs = {p:mechanism(json.loads(Path(p).read_bytes())) for p in set(paths)}
+        names, (dt, links) = specs[paths[0]]
+        limits = [l[-1] for l in links]
+        for order,(h,other) in specs.values():
+            if order != names or h != dt or [l[-1] for l in other] != limits:
+                raise ValueError("incompatible tracking scenes")
+        self.robot = SimpleNamespace(names=names,joints={k:(i,i) for i,k in enumerate(names)})
+        self.q = self.v = np.arange(len(names))
+        lo,hi = np.array(limits,dtype=float).T
+        self.center,self.scale = (hi+lo)/2,(hi-lo)/2
+        self.n,self.decimation = len(paths),decimation
+        if workers is None:
+            workers = min(8, os.cpu_count() or 1, max(1,self.n//8))
+        self.batch = Articulations([specs[p][1] for p in paths],workers)
+
+    def obs(self, views):
+        return super().obs([(tick,None,None,q,v) for tick,q,v in views])
+
+    def reset(self, goals):
+        self.goal = np.asarray(goals,dtype="f")
+        if self.goal.shape != (self.n,len(self.q)) or not np.all(abs(self.goal)<=1):
+            raise ValueError("targets")
+        return self.obs(self.batch.reset())
+
+    def close(self):
+        self.batch = None

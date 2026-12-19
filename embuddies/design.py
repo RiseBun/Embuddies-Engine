@@ -1,6 +1,6 @@
 """EUA's bounded scene tool and the editable mechanism it constructs."""
 
-import json, math, urllib.request
+import json, math, urllib.request, re
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from typing import Literal
 import numpy as np
@@ -179,9 +179,11 @@ def design(plan):
     )
 
 
-def request_plan(prompt, current, endpoint, model):
+def request_plan(prompt, current, endpoint, model, *, operation=False):
     """No shell, script, filename or URL tools. The model may only fill a plan."""
     instruction = """You are EUA, an embodied scene design agent. Return ONLY a JSON object for a tabletop robot joint tracking experiment, with a short Chinese name, joints 2..6, link length .12..26 meters (maximum 0.26), paint in #RRGGBB, goal list exactly joints radian numbers each in [-0.75,0.75], and items (0..8) each with shape box/sphere/cylinder, color #RRGGBB, size .025 to .13, x [-.5,.5], y [-.35,.35] meters. Place objects at least .2 m apart, .23m away from base (-.22,0). Only joint tracking is implemented. Do not claim grasping or arbitrary skills. Use current design for unspecified fields. Do not output code."""
+    if operation:
+        instruction = OPERATION_HINT
     messages = [
         dict(role="system", content=instruction),
         dict(
@@ -205,6 +207,10 @@ def request_plan(prompt, current, endpoint, model):
         with urllib.request.urlopen(req, timeout=65) as res:
             content = json.load(res)["choices"][0]["message"]["content"]
         try:
+            if operation:
+                plan = OperationPlan.model_validate_json(content)
+                check_displacement(prompt, plan)
+                return plan.model_dump()
             return Plan.model_validate_json(content).model_dump()
         except ValueError as exc:
             if attempt:
@@ -217,4 +223,88 @@ def request_plan(prompt, current, endpoint, model):
                         content="Correct validation error: " + str(exc)[:360],
                     ),
                 ]
+            )
+
+
+class OperationPlan(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    kind: Literal["reach", "push", "grasp", "lift", "place", "open"]
+    name: str = Field(min_length=1, max_length=48)
+    shape: Literal["box", "sphere", "cylinder"]
+    color: str = Field(pattern=r"^#[0-9a-fA-F]{6}$")
+    size: float = Field(ge=0.03, le=0.074)
+    density: float = Field(ge=100, le=2200)
+    friction: float = Field(ge=0.1, le=2.0)
+    x: float = Field(ge=0.38, le=0.49)
+    y: float = Field(ge=-0.16, le=0.08)
+    dx: float = Field(ge=-0.2, le=0.2)
+    dy: float = Field(ge=-0.2, le=0.2)
+
+    @model_validator(mode="after")
+    def check(self):
+        if self.kind in ("push", "place") and (
+            math.hypot(self.dx, self.dy) < 0.06
+            or not 0.30 <= self.x + self.dx <= 0.59
+            or abs(self.y + self.dy) > 0.25
+        ):
+            raise ValueError("destination must be 6 cm away or more and on workbench")
+        return self
+
+    def scene(self):
+        from .manip import cell, obj
+
+        part = obj(self.shape, self.size, rgba(self.color), self.density, self.friction)
+        out = cell(
+            self.kind, [part], [self.x, self.y], [self.x + self.dx, self.y + self.dy]
+        )
+        if self.kind == "open":
+            for p in out["bodies"][-1]["parts"]:
+                p.update(friction=self.friction, density=self.density)
+            out["bodies"][-1]["parts"][0]["rgba"] = rgba(self.color)
+        out["name"] = self.name
+        return out
+
+
+OPERATION_HINT = """Design a physical Panda manipulation experiment. Return only the following JSON fields. kind must be reach (tool center to object), push (along surface), grasp (two fingers), lift (raise 7.5 cm), place (pick, carry, release at destination), open (passive sliding drawer, size and shape ignored). Provide a short Chinese name. Fields: name, kind, shape (box/sphere/cylinder), size (.030 to .074 meters), color (#RRGGBB), density (100..2200 kg/m3), friction (0.1..2), x (0.38 to 0.49 meters, e.g. 0.43), y (-.16..+.08 meters), dx and dy (goal displacement meters). Default x=.43,y=-.07,size=.045,density=480,friction=.85. For place use dx=0,dy=.15 by default. For push use dx=.10,dy=0 by default. For open use dx=-.105,dy=0. Coordinates: left = negative x, right = positive x, forward = positive y, backward = negative y. Preserve specified distances, adjust start within bounds when unspecified. A 15 cm left displacement is dx=-0.15, so choose x at least 0.45. Destination (x+dx,y+dy) must be on workbench [.30,.59] by [-.25,.25], distance .06 m or more for push and place. No programs or paths."""
+
+
+def quantity(text):
+    factor = {"十": 10, "百": 100}
+    if not any(k in text for k in "一二三四五六七八九十百零两"):
+        return float(text)
+    total = 0
+    digit = None
+    for c in text.replace("两", "二"):
+        if c in factor:
+            total += (digit or 1) * factor[c]
+            digit = None
+        else:
+            digit = "零一二三四五六七八九".index(c)
+    return total + (digit or 0)
+
+
+def check_displacement(prompt, plan):
+    """Reject a silently shortened metric displacement in supported command forms."""
+    units = {
+        "厘米": 0.01,
+        "公分": 0.01,
+        "毫米": 0.001,
+        "米": 1.0,
+        "cm": 0.01,
+        "mm": 0.001,
+        "m": 1.0,
+    }
+    for side, value, unit in re.findall(
+        r"(左|右|前|后|left|right|forward|backward)(?:侧|方)?\s*(?:移动|推移|移动到|推|平移|移|拖动|搬运|by)?\s*([0-9]+(?:\.[0-9]+)?|[一二三四五六七八九十百零两]+)\s*(厘米|公分|毫米|米|cm|mm|m)",
+        prompt.lower(),
+    ):
+        dist = quantity(value) * units[unit]
+        axis = "dx" if side in ("左", "右", "left", "right") else "dy"
+        signed = -dist if side in ("左", "后", "left", "backward") else dist
+        if (
+            plan.kind not in ("place", "push")
+            or abs(getattr(plan, axis) - signed) > 1e-6
+        ):
+            raise ValueError(
+                f"Required {axis}={signed:.6f} m. Adjust start if unspecified. Do not shorten the command."
             )

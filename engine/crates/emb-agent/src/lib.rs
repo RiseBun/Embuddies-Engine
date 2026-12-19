@@ -1,3 +1,4 @@
+pub mod manipulation;
 pub mod metrics;
 use emb_core::Tick;
 #[derive(Clone, Debug)]
@@ -7,6 +8,7 @@ pub struct Observation {
     pub time: f64,
     pub qpos: Vec<f64>,
     pub qvel: Vec<f64>,
+    pub contacts: Vec<(i32, i32, f64)>,
 }
 #[derive(Clone, Debug)]
 pub struct Action {
@@ -19,6 +21,8 @@ pub enum Command {
     Read,
     Step(Action),
     Advance(Action, u32),
+    Sample(Action, u32),
+    Keyframe(usize),
     Pause,
     Resume,
     Restore(Tick, emb_physics::Snapshot),

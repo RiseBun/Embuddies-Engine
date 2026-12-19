@@ -74,6 +74,26 @@ impl Native {
     fn step(&self, py: Python<'_>, ctrl: Vec<f64>, epoch: u64, until: u64) -> PyResult<View> {
         py.allow_threads(|| self.send(Command::Step(Action { ctrl, epoch, until })))
     }
+    fn keyframe(&self, index: usize) -> PyResult<View> {
+        self.send(Command::Keyframe(index))
+    }
+    fn sample(
+        &self,
+        py: Python<'_>,
+        ctrl: Vec<f64>,
+        epoch: u64,
+        until: u64,
+        n: u32,
+    ) -> PyResult<(View, Vec<(i32, i32, f64)>)> {
+        py.allow_threads(|| {
+            let (mut o, _) = self
+                .runtime
+                .request(Command::Sample(Action { ctrl, epoch, until }, n))
+                .map_err(PyValueError::new_err)?;
+            let contacts = std::mem::take(&mut o.contacts);
+            Ok((view(o), contacts))
+        })
+    }
     fn pause(&self, paused: bool) -> PyResult<View> {
         self.send(if paused {
             Command::Pause
@@ -206,6 +226,7 @@ fn compose_pose(
 fn sweep(profile: Vec<[f64; 2]>, path: Vec<[f64; 3]>) -> PyResult<emb_geometry::sweep::Mesh> {
     emb_geometry::sweep::sweep(profile, path).map_err(PyValueError::new_err)
 }
+mod articulations;
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(sweep, m)?)?;
@@ -216,6 +237,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(install_asset, m)?)?;
     m.add_function(wrap_pyfunction!(relocate, m)?)?;
     m.add_function(wrap_pyfunction!(tracking_window, m)?)?;
+    m.add_class::<articulations::Articulations>()?;
+    m.add_class::<Manipulation>()?;
     m.add_class::<batch::Batch>()?;
     m.add_class::<Native>()?;
     m.add_class::<State>()
@@ -258,4 +281,44 @@ fn tracking_window(
         .allow_threads(|| emb_agent::metrics::tracking(&states, &goals, width, ticks, tolerance))
         .map_err(PyValueError::new_err)?;
     Ok((m.held, m.mae, m.peak))
+}
+
+#[pyclass]
+struct Manipulation {
+    monitor: emb_agent::manipulation::Monitor,
+}
+#[pymethods]
+impl Manipulation {
+    #[new]
+    fn new(
+        kind: &str,
+        initial: [f64; 3],
+        goal: [f64; 3],
+        dt: f64,
+        tolerance: f64,
+        required: f64,
+    ) -> PyResult<Self> {
+        let task = kind.parse().map_err(PyValueError::new_err)?;
+        Ok(Self {
+            monitor: emb_agent::manipulation::Monitor::new(
+                task, initial, goal, dt, tolerance, required,
+            )
+            .map_err(PyValueError::new_err)?,
+        })
+    }
+    fn step(
+        &mut self,
+        tcp: [f64; 3],
+        object: [f64; 3],
+        forces: [f64; 3],
+        travel: f64,
+    ) -> PyResult<(f64, bool, bool, bool, bool, bool, f64)> {
+        let o = self
+            .monitor
+            .step(tcp, object, forces, travel)
+            .map_err(PyValueError::new_err)?;
+        Ok((
+            o.reward, o.success, o.grasped, o.lifted, o.carried, o.lost, o.error,
+        ))
+    }
 }

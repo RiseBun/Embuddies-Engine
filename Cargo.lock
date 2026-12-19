@@ -105,6 +105,10 @@ name = "emb-core"
 version = "0.3.0"
 
 [[package]]
+name = "emb-dynamics"
+version = "0.3.0"
+
+[[package]]
 name = "emb-geometry"
 version = "0.3.0"
 dependencies = [
@@ -127,6 +131,7 @@ version = "0.3.0"
 dependencies = [
  "emb-agent",
  "emb-branch",
+ "emb-dynamics",
  "emb-geometry",
  "emb-physics",
  "emb-runtime",

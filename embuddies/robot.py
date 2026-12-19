@@ -2,7 +2,6 @@
 
 import numpy as np
 from pathlib import Path
-import mujoco as mj
 from . import load_model
 from . import native_library
 from ._native import Batch
@@ -49,6 +48,7 @@ class Robot:
     """Named actuator groups. Supports tendons for control, scalar joints for tracking."""
 
     def __init__(self, path):
+        import mujoco as mj
         self.path = Path(path).resolve()
         self.model = m = load_model(self.path)
         self.names = [m.actuator(i).name for i in range(m.nu)]

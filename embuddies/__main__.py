@@ -1,8 +1,6 @@
 import argparse, json
 from pathlib import Path
 from .scene import compile_scene
-from .generate import generate
-from .dataset import collect
 
 
 def main():
@@ -35,6 +33,7 @@ def main():
     train.add_argument("--train", type=Path, nargs="+")
     train.add_argument("--test-xml", type=Path)
     train.add_argument("--warp-worlds", type=int, default=0)
+    train.add_argument("--independent", action="store_true", help="Rust articulated tracking from JSON, no contacts")
     a = parser.parse_args()
     if a.op == "train":
         from .learn import run
@@ -45,10 +44,12 @@ def main():
     if a.op == "compile":
         compile_scene(json.loads(a.scene.read_text()), a.folder, a.scene.parent)
     elif a.op == "generate":
+        from .generate import generate
         generate(
             json.loads(a.scene.read_text()), a.folder, a.count, a.seed, a.scene.parent
         )
     else:
+        from .dataset import collect
         collect(a.folder, a.out, a.episodes, a.seed)
 
 

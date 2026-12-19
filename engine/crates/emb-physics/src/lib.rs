@@ -244,3 +244,70 @@ impl MujocoSim<'_> {
     }
 }
 mod spec;
+
+impl MujocoSim<'_> {
+    pub fn keyframe(&mut self, index: usize) -> Result<(), String> {
+        extern "C" {
+            fn emb_key_count(model: *const c_void) -> c_int;
+        }
+        type ResetKey = unsafe extern "C" fn(*const c_void, *mut c_void, c_int);
+        unsafe {
+            if index >= emb_key_count(self.model) as usize {
+                return Err("unknown keyframe".into());
+            }
+            let reset = self
+                .rt
+                .lib
+                .get::<ResetKey>(b"mj_resetDataKeyframe")
+                .map_err(|e| e.to_string())?;
+            let forward = self
+                .rt
+                .lib
+                .get::<FnStep>(b"mj_forward")
+                .map_err(|e| e.to_string())?;
+            reset(self.model, self.data, index as i32);
+            forward(self.model, self.data);
+        }
+        Ok(())
+    }
+
+    /// Sum contact normal forces between pairs of rigid bodies for one solver step.
+    pub fn accumulate_normal(
+        &self,
+        totals: &mut std::collections::BTreeMap<(i32, i32), f64>,
+    ) -> Result<(), String> {
+        extern "C" {
+            fn emb_ncon(data: *const c_void) -> c_int;
+            fn emb_contact_pair(
+                m: *const c_void,
+                d: *const c_void,
+                i: c_int,
+                pair: *mut c_int,
+            ) -> c_int;
+        }
+        type ContactForce = unsafe extern "C" fn(*const c_void, *const c_void, c_int, *mut f64);
+        unsafe {
+            let force = self
+                .rt
+                .lib
+                .get::<ContactForce>(b"mj_contactForce")
+                .map_err(|e| e.to_string())?;
+            for i in 0..emb_ncon(self.data) {
+                let mut pair = [0; 2];
+                if emb_contact_pair(self.model, self.data, i, pair.as_mut_ptr()) == 0 {
+                    continue;
+                }
+                let mut wrench = [0.; 6];
+                force(self.model, self.data, i, wrench.as_mut_ptr());
+                if !wrench[0].is_finite() {
+                    return Err("invalid contact force".into());
+                }
+                if wrench[0] > 0. {
+                    pair.sort_unstable();
+                    *totals.entry((pair[0], pair[1])).or_default() += wrench[0];
+                }
+            }
+        }
+        Ok(())
+    }
+}

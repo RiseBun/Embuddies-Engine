@@ -9,7 +9,7 @@ import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import Response, FileResponse, JSONResponse
 from .desk import Desk, geometry, encoded, change
-from .design import DEFAULT, Plan, design, request_plan, rgba
+from .design import DEFAULT, Plan, OperationPlan, design, request_plan, rgba
 
 WEB = Path(__file__).parent / "web"
 
@@ -157,18 +157,27 @@ def create(root, endpoint="http://127.0.0.1:8000/v1", model="Qwen/Qwen3.8-27B-FP
             prompt = p["prompt"].strip()
             if not 1 <= len(prompt) <= 500:
                 raise ValueError("请输入 1 到 500 个字")
+            operation = p.get("operation", False) is True
             instruction = prompt
             for attempt in range(2):
                 plan = await asyncio.to_thread(
                     request_plan,
                     instruction,
-                    d.meta["plan"] or DEFAULT,
+                    {} if operation else (d.meta["plan"] or DEFAULT),
                     endpoint,
                     model,
+                    operation=operation,
                 )
                 d.guard(key)
                 try:
-                    d.publish(design(plan), plan, "EUA · " + prompt)
+                    if operation:
+                        d.publish(
+                            OperationPlan.model_validate(plan).scene(),
+                            None,
+                            "EUA · " + prompt,
+                        )
+                    else:
+                        d.publish(design(plan), plan, "EUA · " + prompt)
                     break
                 except ValueError as exc:
                     if attempt:
@@ -180,6 +189,18 @@ def create(root, endpoint="http://127.0.0.1:8000/v1", model="Qwen/Qwen3.8-27B-FP
                         + "\n"
                         + json.dumps(plan)
                     )
+        elif op == "cell":
+            from .manip import cell, obj
+
+            parts = [obj("box", 0.045, [0.14, 0.69, 0.56, 1])]
+            if p.get("body") and p["task"] != "open":
+                source = next(
+                    (b for b in d.scene["bodies"] if b["id"] == p["body"]), None
+                )
+                if not source or source.get("joint", {}).get("type") != "free":
+                    raise ValueError("请选择自由物体")
+                parts = source["parts"]
+            d.publish(cell(p["task"], parts), None, "Panda · " + p["task"])
         elif op == "preset":
             plan = Plan.model_validate(
                 dict(
@@ -255,6 +276,8 @@ def create(root, endpoint="http://127.0.0.1:8000/v1", model="Qwen/Qwen3.8-27B-FP
             s, _ = change(d.scene, changes)
             d.publish(s, None, "编辑 " + p["id"])
         elif op == "goal":
+            if d.scene.get("robot") == "panda":
+                raise ValueError("请选择操作任务")
             import copy
 
             s = copy.deepcopy(d.scene)

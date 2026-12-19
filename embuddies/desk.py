@@ -84,6 +84,8 @@ def check(scene):
 
 
 def task(model, scene):
+    if scene.get("robot") == "panda":
+        return np.array([]), []
     goal = np.asarray(scene.get("task", {}).get("goal", []), float)
     if not model.nu:
         return [], []
@@ -201,9 +203,18 @@ class Desk:
         key = secrets.token_hex(8)
         folder = self.root / key
         with tempfile.TemporaryDirectory(dir=self.root) as stage:
-            m = compile_scene(scene, stage)
+            if scene.get("robot") == "panda":
+                from .manip import compile_cell
+
+                if not os.getenv("EMB_PANDA_XML"):
+                    raise ValueError("请先配置 EMB_PANDA_XML")
+                m = compile_cell(scene, stage, os.environ["EMB_PANDA_XML"])
+            else:
+                m = compile_scene(scene, stage)
             task(m, scene)
             d = mj.MjData(m)
+            if m.nkey:
+                mj.mj_resetDataKeyframe(m, d, 0)
             mj.mj_forward(m, d)
             if any(c.dist < -0.002 for c in d.contact):
                 raise ValueError("初始碰撞穿透超过 2 mm，未修改当前版本")
@@ -255,13 +266,15 @@ class Desk:
             1024 if backend == "warp" else 256
         ):
             raise ValueError("并行世界数超出范围")
+        if self.scene.get("robot") == "panda":
+            raise ValueError("关节跟踪训练器无法训练接触任务")
         if mode not in ("ppo", "bc") or not 1 <= updates <= 300:
             raise ValueError("训练参数无效")
         if self.worker and self.worker[0].poll() is None:
             raise ValueError("已有训练任务正在运行")
         if not self.model.nu:
             raise ValueError("缺少可训练关节")
-        data = self.folder / "world.xml"
+        data = self.folder / ("scene.json" if backend == "independent" else "world.xml")
         out = self.folder / ("job-" + secrets.token_hex(5))
         out.mkdir()
         args = [
@@ -288,7 +301,9 @@ class Desk:
                 os.environ["EMB_WARP_PATH"] + os.pathsep + os.getenv("PYTHONPATH", "")
             )
             args += ["--warp-worlds", str(worlds)]
-        elif backend == "rust":
+        elif backend in ("rust", "independent"):
+            if backend == "independent":
+                args.append("--independent")
             args += ["--worlds", str(worlds)]
         else:
             raise ValueError("unknown backend")
@@ -304,6 +319,15 @@ class Desk:
         self.worker = proc, out, self.key
 
     def simulate(self, trained):
+        if self.scene.get("robot") == "panda":
+            if trained:
+                raise ValueError("请使用接触任务策略")
+            from .manip import simulate
+
+            result = simulate(self.folder, self.scene)
+            atomic(self.folder / "trace.json", encoded(result))
+            self.play = result
+            return
         policy = None
         if trained:
             import torch
@@ -351,6 +375,12 @@ class Desk:
             meta=self.meta,
             name=str(self.scene.get("name", "导入场景"))[:48],
             dt=m.opt.timestep,
+            contact=(
+                self.scene["task"]["kind"]
+                if self.scene.get("robot") == "panda"
+                else None
+            ),
+            panda=bool(os.getenv("EMB_PANDA_XML")),
             nu=m.nu,
             bodies=[
                 dict(
@@ -393,6 +423,8 @@ class Desk:
             m.geom_rgba[m.geom("floor").id] = [0.115, 0.133, 0.168, 1]
             self.renderer = mj.Renderer(m, height, width)
         d = mj.MjData(m)
+        if m.nkey:
+            mj.mj_resetDataKeyframe(m, d, 0)
         if self.play and frame >= 0:
             row = self.play["frames"][min(len(self.play["frames"]) - 1, frame)]
             d.qpos[:] = row["q"]
@@ -400,7 +432,9 @@ class Desk:
         mj.mj_forward(m, d)
         camera = mj.MjvCamera()
         mj.mjv_defaultFreeCamera(m, camera)
-        camera.lookat[:] = [0, 0, 0.25]
+        camera.lookat[:] = (
+            [0.33, 0, 0.27] if self.scene.get("robot") == "panda" else [0, 0, 0.25]
+        )
         camera.distance = dist * max(0.82, 1.14 / ratio)
         camera.azimuth = az
         camera.elevation = el

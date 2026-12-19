@@ -25,6 +25,9 @@ impl<'a> World<'a> {
     }
     pub fn apply(&mut self, c: Command) -> Result<(Observation, Option<Snapshot>), String> {
         let mut snap = None;
+        let sample = matches!(&c, Command::Sample(_, _));
+        let mut totals = std::collections::BTreeMap::new();
+        let mut steps = 1;
         match c {
             Command::Read => (),
             Command::Save => snap = Some(self.sim.snapshot()),
@@ -35,7 +38,12 @@ impl<'a> World<'a> {
                 self.tick = t;
                 self.epoch += 1;
             }
-            Command::Advance(a, n) => {
+            Command::Keyframe(index) => {
+                self.sim.keyframe(index)?;
+                self.epoch += 1;
+                self.tick = 0;
+            }
+            Command::Advance(a, n) | Command::Sample(a, n) => {
                 if self.paused
                     || a.epoch != self.epoch
                     || n == 0
@@ -44,10 +52,22 @@ impl<'a> World<'a> {
                 {
                     return Err("invalid advance".into());
                 }
+                steps = n;
+                if sample
+                    && a.ctrl
+                        .iter()
+                        .zip(self.sim.ctrl_limits())
+                        .any(|(u, b)| *u < b[0] || *u > b[1])
+                {
+                    return Err("sampled control out of range".into());
+                }
                 self.sim.set_ctrl(&a.ctrl)?;
                 for _ in 0..n {
                     self.sim.step();
                     self.tick += 1;
+                    if sample {
+                        self.sim.accumulate_normal(&mut totals)?;
+                    }
                 }
             }
             Command::Step(a) => {
@@ -67,6 +87,10 @@ impl<'a> World<'a> {
                 time: self.sim.time(),
                 qpos: self.sim.qpos(),
                 qvel: self.sim.qvel(),
+                contacts: totals
+                    .into_iter()
+                    .map(|((i, j), f)| (i, j, f / steps as f64))
+                    .collect(),
             },
             snap,
         ))
