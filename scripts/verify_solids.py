@@ -50,7 +50,7 @@ def audit(root):
                     assert abs(frame["depth"][0,0]-depth)<1e-5
             finally:
                 cam.close()
-            for gpu in ([False,True] if sectors==16 else [False]):
+            for gpu in (False,True):
                 w = ContactWorld(data,4,2,cuda=gpu)
                 before = w.snapshot()
                 rows = w.step([[]]*4,400)

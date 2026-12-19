@@ -95,7 +95,7 @@ impl Hull {
     fn dirs(&self) -> &[V] {
         unsafe { core::slice::from_raw_parts(self.ptr.add(self.dirs_start()).cast(), self.size(3)) }
     }
-    fn bounds(&self, s: &Shape) -> (V, V) {
+    pub(crate) fn bounds(&self, s: &Shape) -> (V, V) {
         let [center, half] = unsafe {
             *self
                 .ptr

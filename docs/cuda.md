@@ -110,7 +110,7 @@ Run `python -m embuddies train runs/contact --cuda-physics --contacts --worlds 6
 for tracking. Supply --train and --test-xml with Engine JSON paths for custom
 scenes. The tracking reward measures joint error, not grasp success.
 
-Limits per world are 0–12 joints, 32 collision cells and 64 simultaneous
+Limits per world are 0–12 joints, 512 collision cells and 64 simultaneous
 contact points. One immutable geometry table serves a ContactWorld batch.
 The kernel accepts spheres, oriented boxes, cylinders and closed convex hulls
 (up to 512 vertices per hull). Concave assets use the same precomputed
@@ -118,7 +118,24 @@ convex cells as CPU. Cylinders use the same 48-sided fallback and analytic
 face/sphere cases as CPU. A scene can explicitly request cylinder_proxy="box".
 Counts refer to convex cells after decomposition, not the number of objects.
 Invalid input or contact overflow aborts the batch. Use 1–4096 worlds and
-1–512 ticks per call. The CUDA path uses 128 KiB of scratch per world.
+1–512 ticks per call. Scratch storage is allocated per world as 96 KiB plus 704 bytes
+per collision cell. ContactWorld.cuda_scratch_bytes reports the aggregate
+arena allocation, excluding models, geometry, states and transfer buffers.
+The count and world limits are independent caps. Check device memory before
+combining maximum-size scenes with maximum batch sizes.
+
+Starting at 13 cells, CPU and GPU sweep world-space bounds along the axis
+with widest center spread. A successor list skips static-static pairs. Bitset
+iteration restores ascending pair order for the sequential impulse solver.
+Bounds and shape caches are private to one dispatch. Dense overlap can still
+be quadratic. The limit on actual contact points is separate from broad-phase
+capacity. Contact overflow rejects the entire step without advancing time.
+
+Run scripts/verify_broadphase.py OUTPUT.json on the standalone CUDA wheel
+for sparse 32/128/512-cell batches, moving compound gates, snapshot replay
+and 64/65 point capacity checks. Timings include host reads and Python
+observation decoding. scripts/verify_solids.py also tests the 48-cell bore
+on CUDA and CPU.
 
 ## Depth-guided manipulation
 

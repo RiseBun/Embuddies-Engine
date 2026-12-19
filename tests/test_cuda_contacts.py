@@ -17,8 +17,8 @@ class CudaContactValidation(unittest.TestCase):
         for n in (0, 4097):
             with self.assertRaisesRegex(ValueError, "4096"):
                 ContactWorld(scene, n, cuda=True)
-        scene["bodies"].extend(box(f"b{i}",[i,0,0],[.1]*3) for i in range(28))
-        with self.assertRaisesRegex(ValueError, "32 colliders"):
+        scene["bodies"].extend(box(f"b{i}",[i,0,0],[.1]*3) for i in range(508))
+        with self.assertRaisesRegex(ValueError, "too many colliders"):
             ContactWorld(scene, cuda=True)
         if not _native.HAS_CUDA_KERNEL:
             with self.assertRaisesRegex(RuntimeError, "kernel absent"):

@@ -163,7 +163,14 @@ impl Device {
             let workspace = if stride == 0 {
                 0
             } else {
-                width / stride as usize * emb_dynamics::contact::SCRATCH_BYTES
+                let worlds = width / stride as usize;
+                if worlds == 0 || width % stride as usize != 0 || models.len() % worlds != 0 {
+                    return Err("invalid CUDA batch dimensions".into());
+                }
+                let bytes =
+                    emb_dynamics::contact::scratch_bytes(models.len() / worlds, stride as usize)
+                        .ok_or("invalid CUDA contact stride")?;
+                worlds.checked_mul(bytes).ok_or("GPU workspace overflow")?
             };
             for (addr, n) in gpu.buffers.iter_mut().zip([
                 bytes,
@@ -525,6 +532,11 @@ impl CudaContacts {
     #[getter]
     fn device(&self) -> String {
         self.gpu.lock().unwrap().name.clone()
+    }
+    #[getter]
+    fn workspace_bytes(&self) -> usize {
+        emb_dynamics::contact::scratch_bytes(self.n, self.stride).expect("validated dimensions")
+            * (self.state.len() / self.stride)
     }
     fn snapshot(&self) -> ContactSnapshot {
         ContactSnapshot {

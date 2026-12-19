@@ -16,6 +16,7 @@ fn unit(d: V) -> Option<V> {
 #[cfg(not(target_arch = "nvptx64"))]
 #[derive(Debug)]
 pub struct Hull {
+    local_bounds: (V, V),
     pub(crate) points: Vec<V>,
     pub(crate) planes: Vec<(V, f64)>,
     edges: Vec<[usize; 2]>,
@@ -24,6 +25,24 @@ pub struct Hull {
 }
 #[cfg(not(target_arch = "nvptx64"))]
 impl Hull {
+    fn extents(points: &[V]) -> (V, V) {
+        let mut lo = points[0];
+        let mut hi = lo;
+        for p in points {
+            for i in 0..3 {
+                lo[i] = lo[i].min(p[i]);
+                hi[i] = hi[i].max(p[i])
+            }
+        }
+        (mul(add(lo, hi), 0.5), mul(sub(hi, lo), 0.5))
+    }
+    pub(crate) fn bounds(&self, s: &Shape) -> (V, V) {
+        let (center, half) = self.local_bounds;
+        (
+            add(s.p, rotate(s.r, center)),
+            ID.map(|d| dot(half, s.r.map(|e| dot(e, d).abs()))),
+        )
+    }
     pub fn new(points: Vec<V>, faces: Vec<Face>) -> Result<Self, &'static str> {
         if !(4..=512).contains(&points.len())
             || !(4..=1020).contains(&faces.len())
@@ -72,6 +91,7 @@ impl Hull {
             return Err("hull lacks volume");
         }
         Ok(Self {
+            local_bounds: Hull::extents(&points),
             points,
             planes,
             edges,
@@ -102,6 +122,7 @@ impl Hull {
             edges.extend([[a, a + 1], [a, b], [a + 1, b + 1]]);
         }
         Ok(Self {
+            local_bounds: Hull::extents(&points),
             points,
             planes,
             edges,
@@ -138,6 +159,7 @@ fn cube() -> &'static Hull {
             planes.extend([(d, 1.), (mul(d, -1.), 1.)])
         }
         Hull {
+            local_bounds: Hull::extents(&points),
             points,
             planes,
             edges,

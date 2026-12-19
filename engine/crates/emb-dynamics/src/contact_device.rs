@@ -1,22 +1,29 @@
 // Per-world transfer format: [q, v, k, d, collider count, contact count,
 // collider records, contact records]. All offsets measured in f64 words.
 // Validated by the CPU constructor. Contact slots are outputs, never inputs.
-pub const SCRATCH_BYTES: usize = 128 * 1024;
-#[cfg(target_arch = "nvptx64")]
-struct Workspace {
-    bodies: SceneList<Body>,
-    mounts: SceneList<Mount>,
-    contacts: SceneList<Contact, MAX_HITS>,
-    shapes: SceneList<Shape>,
-    constraints: SceneList<Constraint, MAX_HITS>,
-}
-#[cfg(target_arch = "nvptx64")]
-const _: () = assert!(
-    core::mem::size_of::<Workspace>() <= SCRATCH_BYTES && core::mem::align_of::<Workspace>() <= 8
-);
+pub const MAX_COLLIDERS: usize = 512;
 pub const MAX_HITS: usize = 64;
 pub const BODY_WORDS: usize = 43;
 pub const HIT_WORDS: usize = 12;
+const FIXED: usize = 96 * 1024;
+const PER_BODY: usize = 704;
+pub fn scratch_bytes(n: usize, stride: usize) -> Option<usize> {
+    let words = stride.checked_sub(width(n, 0))?;
+    let count = words / BODY_WORDS;
+    if count > MAX_COLLIDERS || words % BODY_WORDS != 0 {
+        return None;
+    }
+    Some(FIXED + count * PER_BODY)
+}
+#[cfg(target_arch = "nvptx64")]
+const _: () = {
+    use core::mem::size_of;
+    assert!((size_of::<Contact>() + size_of::<Constraint>()) * MAX_HITS <= FIXED);
+    assert!(
+        size_of::<Body>() + size_of::<Mount>() + size_of::<Shape>() + size_of::<Proxy>()
+            <= PER_BODY
+    );
+};
 pub fn width(n: usize, bodies: usize) -> usize {
     2 * n + 4 + BODY_WORDS * bodies + HIT_WORDS * MAX_HITS
 }
@@ -80,8 +87,8 @@ impl World {
         crate::convex::pack(&self.bodies)
     }
     pub fn device_record(&self) -> Result<(&Model, Vec<f64>), &'static str> {
-        if self.bodies.len() > 32 {
-            return Err("CUDA contacts require at most 32 colliders");
+        if self.bodies.len() > MAX_COLLIDERS {
+            return Err("CUDA contacts require at most 512 colliders");
         }
         if self.contacts.len() > MAX_HITS {
             return Err("too many initial contacts");
@@ -138,7 +145,7 @@ fn quat(a: &[f64], i: usize) -> [f64; 4] {
 }
 #[cfg(target_arch = "nvptx64")]
 fn simulate(
-    ws: &mut Workspace,
+    ws: &mut Arena<'_>,
     geometry: *const u64,
     m: &Equations,
     x: &mut [f64],
@@ -147,22 +154,18 @@ fn simulate(
 ) -> Result<(), &'static str> {
     let n = m.links.len();
     let count = x[2 * n + 2] as usize;
-    if count > 32 || width(n, count) != x.len() {
+    if count > MAX_COLLIDERS || width(n, count) != x.len() {
         return Err("bad record");
     }
     let k = x[2 * n];
     let d = x[2 * n + 1];
     let compliance = (k != 0. || d != 0.).then_some([k, d]);
-    let Workspace {
-        bodies,
-        mounts,
-        contacts,
-        shapes,
-        constraints,
-    } = ws;
-    bodies.clear();
-    mounts.clear();
-    contacts.clear();
+    let bodies = &mut ws.take::<Body, MAX_COLLIDERS>(count)?;
+    let mounts = &mut ws.take::<Mount, MAX_COLLIDERS>(count)?;
+    let shapes = &mut ws.take::<Shape, MAX_COLLIDERS>(count)?;
+    let proxies = &mut ws.take::<Proxy, MAX_COLLIDERS>(count)?;
+    let contacts = &mut ws.take::<Contact, MAX_HITS>(MAX_HITS)?;
+    let constraints = &mut ws.take::<Constraint, MAX_HITS>(MAX_HITS)?;
     for j in 0..count {
         let a = &x[2 * n + 4 + j * BODY_WORDS..];
         bodies.push(Body {
@@ -212,6 +215,7 @@ fn simulate(
             mounts,
             compliance,
             contacts,
+            proxies,
             shapes,
             constraints,
         )?;
@@ -288,16 +292,15 @@ pub unsafe extern "ptx-kernel" fn advance_contact(
         return;
     }
     let geometry = geometry.add(*geometry.add(i as usize) as usize);
-    // Each world has a distinct aligned region. Initialize the length fields
-    // before borrowing. All remaining fields are MaybeUninit arrays.
-    let ptr = scratch.add(i as usize * SCRATCH_BYTES).cast::<Workspace>();
-    core::ptr::addr_of_mut!((*ptr).bodies.len).write(0);
-    core::ptr::addr_of_mut!((*ptr).mounts.len).write(0);
-    core::ptr::addr_of_mut!((*ptr).contacts.len).write(0);
-    core::ptr::addr_of_mut!((*ptr).shapes.len).write(0);
-    core::ptr::addr_of_mut!((*ptr).constraints.len).write(0);
+    let Some(bytes) = scratch_bytes(n, stride as usize) else {
+        x[0] = f64::NAN;
+        return;
+    };
+    // SAFETY: host and kernel derive the same aligned byte span from the
+    // validated joint count and immutable stride, never from device state.
+    let region = core::slice::from_raw_parts_mut(scratch.add(i as usize * bytes).cast(), bytes / 8);
     if simulate(
-        &mut *ptr,
+        &mut Arena(region),
         geometry,
         &m,
         x,

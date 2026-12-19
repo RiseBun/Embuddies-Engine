@@ -133,6 +133,7 @@ class ContactWorld:
         self._batch = (ContactBatch(*spec,1,1).cuda(count,ordinal) if cuda
                        else ContactBatch(*spec,count,workers))
         self.device = self._batch.device if cuda else "cpu"
+        self.cuda_scratch_bytes = self._batch.workspace_bytes if cuda else 0
         self._initial = self._batch.snapshot()
         self._identity = object()
 

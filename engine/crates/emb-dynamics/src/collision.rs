@@ -22,6 +22,14 @@ fn bounded(x: f64, h: f64) -> f64 {
     }
 }
 impl Shape {
+    pub(super) fn bounds(&self) -> (V, V) {
+        if self.complex() {
+            if let Some(h) = &self.hull {
+                return h.bounds(self);
+            }
+        }
+        (self.p, ID.map(|d| self.radius(d)))
+    }
     pub(super) fn complex(&self) -> bool {
         #[cfg(target_arch = "nvptx64")]
         {

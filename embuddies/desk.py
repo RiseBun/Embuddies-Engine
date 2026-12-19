@@ -340,8 +340,8 @@ class Desk:
                 from .contact import compile_contact
                 native_scene = self.model.scene if self.native else self.scene
                 _,_,spec = compile_contact(native_scene)
-                if backend=="cuda_contacts" and len(spec[2])>32:
-                    raise ValueError("CUDA contacts require at most 32 colliders")
+                if backend=="cuda_contacts" and len(spec[2])>512:
+                    raise ValueError("CUDA contacts require at most 512 colliders")
                 native_path = out / "contact-scene.json"
                 atomic(native_path, encoded(native_scene))
                 args = [str(native_path) if x == str(data) else x for x in args]

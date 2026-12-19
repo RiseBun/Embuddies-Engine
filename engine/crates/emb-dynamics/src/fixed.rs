@@ -2,13 +2,32 @@
 // against four planes has at most eight vertices. Larger scene/contact
 // arrays are checked separately before inserting.
 pub type Vec<T> = Stack<T, 12>;
-// The contact workspace lives in global memory allocated per world.
-// Only the initialized prefix is ever made visible as a slice.
-pub struct SceneList<T: Copy, const N: usize = 32> {
-    data: [core::mem::MaybeUninit<T>; N],
-    pub(crate) len: usize,
+// The host and the PTX kernel use the same stride formula. Each thread
+// gets one disjoint arena. Only initialized prefixes are exposed as slices.
+pub struct Arena<'a>(pub &'a mut [core::mem::MaybeUninit<u64>]);
+pub struct SceneList<'a, T: Copy, const N: usize = 512> {
+    data: &'a mut [core::mem::MaybeUninit<T>],
+    len: usize,
 }
-impl<T: Copy, const N: usize> SceneList<T, N> {
+impl<'a> Arena<'a> {
+    pub fn take<T: Copy, const N: usize>(
+        &mut self,
+        n: usize,
+    ) -> Result<SceneList<'a, T, N>, &'static str> {
+        if n > N || core::mem::align_of::<T>() > 8 {
+            return Err("invalid scratch layout");
+        }
+        let words = (n * core::mem::size_of::<T>()).div_ceil(8);
+        let (head, rest) = core::mem::take(&mut self.0)
+            .split_at_mut_checked(words)
+            .ok_or("contact scratch exhausted")?;
+        self.0 = rest;
+        // SAFETY: aligned arena, disjoint chunks, no initialized T required.
+        let data = unsafe { core::slice::from_raw_parts_mut(head.as_mut_ptr().cast(), n) };
+        Ok(SceneList { data, len: 0 })
+    }
+}
+impl<T: Copy, const N: usize> SceneList<'_, T, N> {
     pub fn clear(&mut self) {
         self.len = 0
     }
@@ -17,14 +36,14 @@ impl<T: Copy, const N: usize> SceneList<T, N> {
         self.len += 1
     }
 }
-impl<T: Copy, const N: usize> core::ops::Deref for SceneList<T, N> {
+impl<T: Copy, const N: usize> core::ops::Deref for SceneList<'_, T, N> {
     type Target = [T];
     fn deref(&self) -> &[T] {
         // SAFETY: push initializes the prefix and clear resets its length.
         unsafe { core::slice::from_raw_parts(self.data.as_ptr().cast(), self.len) }
     }
 }
-impl<T: Copy, const N: usize> core::ops::DerefMut for SceneList<T, N> {
+impl<T: Copy, const N: usize> core::ops::DerefMut for SceneList<'_, T, N> {
     fn deref_mut(&mut self) -> &mut [T] {
         // SAFETY: as above, exclusive ownership of this world's scratch.
         unsafe { core::slice::from_raw_parts_mut(self.data.as_mut_ptr().cast(), self.len) }

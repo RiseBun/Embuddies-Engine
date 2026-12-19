@@ -138,7 +138,7 @@ pub struct Mount {
     pub quat: [f64; 4],
 }
 #[cfg(not(target_arch = "nvptx64"))]
-type SceneList<T, const N: usize = 32> = Vec<T>;
+type SceneList<T, const N: usize = MAX_COLLIDERS> = Vec<T>;
 #[cfg(not(target_arch = "nvptx64"))]
 fn mounted_shapes(bodies: &[Body], mounts: &[Mount], frames: &[Frame]) -> Vec<Shape> {
     let mut result = Vec::with_capacity(bodies.len());
@@ -146,16 +146,27 @@ fn mounted_shapes(bodies: &[Body], mounts: &[Mount], frames: &[Frame]) -> Vec<Sh
     result
 }
 fn place(bodies: &[Body], mounts: &[Mount], frames: &[Frame], out: &mut SceneList<Shape>) {
-    out.clear();
-    for (b, m) in bodies.iter().zip(mounts) {
-        let mut shape = b.shape(frames);
+    // Cached entries belong only to this immutable topology and dispatch.
+    let reuse = out.len() == bodies.len();
+    if !reuse {
+        out.clear()
+    }
+    for (i, (b, m)) in bodies.iter().zip(mounts).enumerate() {
         let root = &bodies[m.owner];
+        if reuse && root.mass == 0. && root.link.is_none() {
+            continue;
+        }
+        let mut shape = b.shape(frames);
         if root.mass > 0. {
             let r = basis(root.quat);
             shape.p = add(root.p, rotate(r, m.offset));
             shape.r = basis(m.quat).map(|e| rotate(r, e));
         }
-        out.push(shape);
+        if reuse {
+            out[i] = shape
+        } else {
+            out.push(shape)
+        }
     }
 }
 #[cfg(not(target_arch = "nvptx64"))]
@@ -270,7 +281,7 @@ impl Row {
 #[cfg(not(target_arch = "nvptx64"))]
 impl World {
     pub fn new(model: Model, mut bodies: Vec<Body>) -> Result<Self, &'static str> {
-        if bodies.len() > 512 {
+        if bodies.len() > MAX_COLLIDERS {
             return Err("too many colliders");
         }
         for b in &mut bodies {
@@ -441,6 +452,9 @@ impl World {
     ) -> Result<(), &'static str> {
         let mut bodies = self.bodies.clone();
         let mut contacts = vec![];
+        let mut proxies = Vec::new();
+        let mut shapes = Vec::with_capacity(bodies.len());
+        let mut constraints = Vec::new();
         let m = &self.model;
         m.integrate(&mut self.state, u, effort, steps, |f, l, v| {
             resolve(
@@ -452,6 +466,9 @@ impl World {
                 &self.mounts,
                 self.compliance,
                 &mut contacts,
+                &mut proxies,
+                &mut shapes,
+                &mut constraints,
             )?;
             Ok(())
         })?;
@@ -491,6 +508,7 @@ pub(crate) fn tangent_norm(a: f64, b: f64) -> f64 {
         }
     }
 }
+include!("broadphase.rs");
 fn resolve(
     m: &Equations,
     f: &[Frame],
@@ -500,8 +518,9 @@ fn resolve(
     mounts: &[Mount],
     compliance: Option<[f64; 2]>,
     contacts: &mut SceneList<Contact, MAX_HITS>,
-    #[cfg(target_arch = "nvptx64")] shapes: &mut SceneList<Shape>,
-    #[cfg(target_arch = "nvptx64")] constraints: &mut SceneList<Constraint, MAX_HITS>,
+    proxies: &mut SceneList<Proxy>,
+    shapes: &mut SceneList<Shape>,
+    constraints: &mut SceneList<Constraint, MAX_HITS>,
 ) -> Result<(), &'static str> {
     let h = m.dt;
     for b in bodies.iter_mut() {
@@ -509,17 +528,11 @@ fn resolve(
             b.v = add(b.v, mul(m.gravity, h))
         }
     }
-    #[cfg(not(target_arch = "nvptx64"))]
-    let shapes = mounted_shapes(bodies, mounts, f);
-    #[cfg(not(target_arch = "nvptx64"))]
-    let mut constraints = SceneList::new();
-    #[cfg(target_arch = "nvptx64")]
-    {
-        place(bodies, mounts, f, shapes);
-        constraints.clear();
-    }
+    place(bodies, mounts, f, shapes);
+    constraints.clear();
+    broadphase(shapes, bodies, mounts, proxies);
     for a in 0..bodies.len() {
-        for b in a + 1..bodies.len() {
+        for b in Candidates::new(proxies, a, bodies.len()) {
             let [i, j] = [mounts[a].owner, mounts[b].owner];
             let x = &bodies[i];
             let y = &bodies[j];

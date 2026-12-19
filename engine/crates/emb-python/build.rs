@@ -11,6 +11,7 @@ fn main() {
         "equations.rs",
         "device_link.rs",
         "contact.rs",
+        "broadphase.rs",
         "fixed.rs",
         "collision.rs",
         "convex.rs",

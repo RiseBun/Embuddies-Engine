@@ -41,8 +41,8 @@ Dense scans and default sphere tessellations exceed these limits. Simplify
 before authoring. Legacy reference Boolean operations using external files
 can request backend "manifold" explicitly. Native recipes never use it.
 
-CUDA contact scenes allow at most 32 colliders in total. The 48-sided bore
-uses 48 convex pieces, so use the 16-sided example for CUDA dynamics.
+CUDA contact scenes allow at most 512 colliders and 64 simultaneous contact
+points. Both 16- and 48-sided bores run on CPU and CUDA dynamics.
 The camera has a separate budget. Run scripts/verify_solids.py OUTPUT from
 an installed native wheel with CUDA, then scripts/compare_solids.py OUTPUT
 with the reference wheel and MuJoCo 3.3.1. The latter replays the same
