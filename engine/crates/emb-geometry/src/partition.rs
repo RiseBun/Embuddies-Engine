@@ -1,5 +1,6 @@
 //! Bounded plane arrangement for closed polyhedra. Only used at scene compile time.
 pub mod csg;
+pub(crate) mod bevel;
 use crate::{solid, sweep::Mesh};
 type V = [f64; 3];
 type Cell = Vec<Vec<V>>;

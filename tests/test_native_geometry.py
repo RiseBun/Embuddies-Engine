@@ -93,6 +93,27 @@ class NativeGeometry(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ContactWorld(scene)
 
+    def test_bevel_sources(self):
+        from embuddies.dynamics import local_mesh
+        from embuddies._native import convex_cells, mesh_moments
+        for source in [dict(kind="cylinder",radius=.04,height=.1),
+                       dict(kind="sweep",profile=[[0,0],[.1,0],[.03,.08]],
+                            path=[[0,0,0],[.04,0,.1]]),
+                       dict(kind="mesh",vertices=TETRA["vertices"],faces=TETRA["faces"])]:
+            recipe=dict(kind="bevel",radius=.003,segments=2,source=source)
+            mesh=local_mesh(recipe)
+            self.assertEqual(len(convex_cells(mesh)),1)
+            self.assertGreater(mesh_moments(mesh)[0],0)
+            shifted=local_mesh(dict(recipe,pos=[.02,-.04,.12]))
+            np.testing.assert_allclose(np.array(mesh[0])+[.02,-.04,.12],shifted[0])
+
+    def test_bevel_rejects_bore(self):
+        from embuddies.dynamics import local_mesh
+        source=dict(kind="difference",operands=[dict(kind="box",size=[.1,.1,.1]),
+                                                dict(kind="box",size=[.02,.02,.2])])
+        with self.assertRaisesRegex(ValueError,"convex"):
+            local_mesh(dict(kind="bevel",radius=.003,segments=2,source=source))
+
     def test_tetrahedron(self):
         for shape in [dict(id="ball",kind="sphere",radius=0.007),
                       dict(id="small",kind="box",size=[0.01]*3)]:

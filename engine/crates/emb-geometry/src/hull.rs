@@ -35,12 +35,15 @@ impl Face {
         dot(self.n, sub(p, self.origin))
     }
 }
-fn assign(id: usize, p: V, faces: &mut [Face]) {
-    if let Some(f) = faces.iter_mut().find(|f| f.distance(p) > EPS) {
+fn assign(id: usize, p: V, faces: &mut [Face], tolerance: f64) {
+    if let Some(f) = faces.iter_mut().find(|f| f.distance(p) > tolerance) {
         f.outside.push(id)
     }
 }
-pub fn hull(mut vertices: Vec<V>) -> Result<Mesh, String> {
+pub fn hull(vertices: Vec<V>) -> Result<Mesh, String> {
+    with_tolerance(vertices, EPS)
+}
+pub(crate) fn with_tolerance(mut vertices: Vec<V>, tolerance: f64) -> Result<Mesh, String> {
     if !(4..=300_000).contains(&vertices.len()) || vertices.iter().flatten().any(|x| !x.is_finite())
     {
         return Err("expected 4..300000 finite points".into());
@@ -83,7 +86,7 @@ pub fn hull(mut vertices: Vec<V>) -> Result<Mesh, String> {
         faces.push(Face::create(tri, &points, mid)?)
     }
     for (i, &p) in points.iter().enumerate() {
-        assign(i, p, &mut faces)
+        assign(i, p, &mut faces, tolerance)
     }
     // Every removed face contributes its orphaned points to the new horizon.
     // Bound work on noisy scans, never silently truncate the hull.
@@ -100,7 +103,7 @@ pub fn hull(mut vertices: Vec<V>) -> Result<Mesh, String> {
         let mut border = BTreeMap::new();
         let mut candidates = vec![];
         faces.retain_mut(|face| {
-            if face.distance(points[eye]) <= EPS * 0.1 {
+            if face.distance(points[eye]) <= tolerance * 0.1 {
                 return true;
             }
             candidates.append(&mut face.outside);
@@ -125,7 +128,7 @@ pub fn hull(mut vertices: Vec<V>) -> Result<Mesh, String> {
         }
         for i in candidates {
             if i != eye {
-                assign(i, points[i], &mut faces[start..])
+                assign(i, points[i], &mut faces[start..], tolerance)
             }
         }
     }

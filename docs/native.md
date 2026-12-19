@@ -80,3 +80,22 @@ contact histories use stride 1. No sensor noise or real-world calibration is
 implied by these samples.
 
 [Native Panda arm import and verification](dynamics.md#native-arms-and-the-panda-benchmark)
+
+## Convex bevel modifier
+
+Open a part's recipe in native Studio, set the local radius in millimetres
+and the subdivision count, add the modifier, then build. Reapplying to a
+bevel updates the outer modifier. The source remains editable in JSON.
+For standalone use run `emb mesh examples/bevel.json part.obj`.
+Recipes use metres before the outer part transform. Nonuniform outer scale
+stretches the roundover. One segment gives a chamfer, 2–8 sample a rolling
+ball on the inset solid. Near-parallel normals share a coarse arc.
+Use closed convex operands with <=64 support planes and <=512 output
+vertices. Reduce segments or tessellation when over budget. Apply the
+modifier before cutting bores. Concave sources and collapsed cores fail
+without replacing the Studio revision. The faceted surface supplies mass,
+inertia and collision geometry.
+
+Run `python scripts/verify_bevel.py bevel-output` with CUDA on the native
+wheel. Then run `python scripts/compare_bevel.py bevel-output` with the
+reference wheel to compare final probe heights on those saved scenes.

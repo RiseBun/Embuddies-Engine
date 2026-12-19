@@ -53,6 +53,14 @@ fn build(v: &Value, depth: usize, left: &mut usize) -> Result<Mesh, String> {
             let z = scalar("height")? * 0.5;
             solid::lathe(&[[0., -z], [r, -z], [r, z], [0., z]], sectors()?)?
         }
+        "bevel" => {
+            let segments = v["segments"]
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or("expected integer segments")?;
+            let source = build(&v["source"], depth + 1, left)?;
+            crate::partition::bevel::bevel(source, scalar("radius")?, segments)?
+        }
         "lathe" => solid::lathe(&profile()?, sectors()?)?,
         "mesh" => (
             serde_json::from_value(v["vertices"].clone()).map_err(|e| e.to_string())?,

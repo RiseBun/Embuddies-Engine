@@ -80,6 +80,9 @@
 <label>运算<select id="operation"><option value="difference">差集 · 切除</option><option value="union">并集 · 合并</option><option value="intersection">交集 · 保留重叠</option></select></label>
 <label>操作数<select id="toolShape"><option value="box">长方体</option><option value="cylinder">圆柱体</option></select></label>
 <button id="addTool" class="wide">添加到配方</button>
+<label>圆角半径 · mm<input type="number" min="0.001" step="any" id="roundRadius" value="3"></label>
+<label>分段 · 1 为倒角<input type="number" id="roundSegments" min="1" max="8" step="1" value="2"></label>
+<button class="wide" id="roundPart">添加或修改凸实体圆角</button>
 <textarea id="recipe" aria-label="几何配方 JSON" spellcheck="false" rows="12"></textarea>
 <button class="wide primary" id="buildSolid">构建并验证实体</button>
 <button class="wide" id="revertSolid">还原配方</button></details>

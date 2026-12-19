@@ -1,0 +1,4 @@
+{
+  "kind": "bevel", "radius": 0.03, "segments": 6,
+  "source": {"kind": "box", "size": [0.16, 0.16, 0.10]}
+}

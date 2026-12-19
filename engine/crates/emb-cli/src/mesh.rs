@@ -9,7 +9,7 @@ use std::{
 };
 
 const HELP: &str = "emb mesh INPUT [OUTPUT] [--scale FACTOR] [--density KG_M3] [--convex]
-Input: STL, OBJ or JSON recipe (box, cylinder, sphere, lathe, sweep, mesh, union, intersection, difference).
+Input: STL, OBJ or JSON recipe (box, cylinder, sphere, bevel, lathe, sweep, mesh, union, intersection, difference).
 Output: OBJ, binary STL or a standalone Engine JSON scene. Existing files are never overwritten.
 Without OUTPUT, print only mass and geometry properties. All lengths in metres.";
 

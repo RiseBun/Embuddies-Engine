@@ -8,10 +8,10 @@ import numpy as np
 from ._native import sweep, scene_transaction
 
 
-RECIPES = ("difference", "union", "intersection", "lathe")
+RECIPES = ("difference", "union", "intersection", "lathe", "bevel")
 SHAPES = ("box", "sphere", "cylinder", "mesh", "sweep", *RECIPES)
 GEOMETRY = ("kind", "size", "height", "radius", "vertices", "faces", "profile",
-            "sectors", "path", "operands")
+            "sectors", "path", "operands", "source", "segments")
 
 
 def replace_geometry(scene, part_id, recipe):
@@ -63,8 +63,8 @@ def mesh(p, root):
         m = tm.load_mesh(path)
     elif kind == "mesh":
         m = tm.Trimesh(p["vertices"], p["faces"])
-    elif kind in ("difference", "intersection", "union", "lathe"):
-        if p.get("backend") == "manifold" and kind != "lathe":
+    elif kind in RECIPES:
+        if p.get("backend") == "manifold" and kind in ("union","difference","intersection"):
             m = getattr(tm.boolean, kind)(
                 [mesh(x, root) for x in p["operands"]], engine="manifold"
             )
