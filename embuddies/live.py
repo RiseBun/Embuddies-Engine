@@ -5,7 +5,8 @@ from threading import RLock
 from pathlib import Path
 import numpy as np
 import mujoco as mj
-from . import World
+from . import load_model
+from . import World, native_library
 from ._native import scene_transaction, relocate
 from .scene import compile_scene
 
@@ -60,9 +61,7 @@ class Session:
                 stage = Path(stage)
                 xml = stage / "world.xml"
                 if all(k in bodies and set(v) == {"pos"} for k, v in changes.items()):
-                    lib = os.getenv("MUJOCO_LIB") or str(
-                        Path(mj.__file__).with_name("libmujoco.so.3.3.1")
-                    )
+                    lib = native_library()
                     xml.write_text(
                         relocate(
                             lib,
@@ -70,7 +69,7 @@ class Session:
                             [(k, v["pos"]) for k, v in changes.items()],
                         )
                     )
-                    m = mj.MjModel.from_xml_path(str(xml))
+                    m = load_model(xml)
                 else:
                     m = compile_scene(scene, stage, self.root)
                 if (m.nq, m.nv, m.nu, m.na) != (

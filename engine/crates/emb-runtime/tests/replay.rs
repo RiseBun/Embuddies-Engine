@@ -4,7 +4,7 @@ use emb_runtime::Runtime;
 #[test]
 fn clock_restore_and_invalidation() {
     let lib = std::env::var("MUJOCO_LIB").unwrap_or_else(|_|{
-let output=std::process::Command::new("python").args(["-c","import importlib.util,pathlib; print(pathlib.Path(importlib.util.find_spec('mujoco').origin).parent/'libmujoco.so.3.3.1')"]).output().unwrap();
+let output=std::process::Command::new("python").args(["-c","import importlib.util,pathlib,os; print(pathlib.Path(importlib.util.find_spec('mujoco').origin).parent/('mujoco.dll' if os.name=='nt' else 'libmujoco.so.3.3.1'))"]).output().unwrap();
 String::from_utf8(output.stdout).unwrap().trim().to_owned()
 });
     let path = std::env::temp_dir().join(format!("emb-{}.xml", std::process::id()));

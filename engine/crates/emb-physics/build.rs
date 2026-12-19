@@ -8,6 +8,7 @@ assert!(out.status.success(),"install mujoco==3.3.1 or set MUJOCO_INCLUDE");
 String::from_utf8(out.stdout).unwrap()
 });
     cc::Build::new()
+        .std("c11")
         .include(include.trim())
         .file("src/abi.c")
         .compile("embabi");

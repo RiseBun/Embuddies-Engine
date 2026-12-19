@@ -68,14 +68,19 @@ impl MujocoRuntime {
         let c_path = CString::new(xml_path.as_ref().to_string_lossy().as_bytes())
             .map_err(|e| e.to_string())?;
         let mut err_buf = vec![0i8; 1024];
-        let model = unsafe {
-            let f: Symbol<FnLoadXml> = self.lib.get(b"mj_loadXML\0").map_err(|e| e.to_string())?;
-            f(
-                c_path.as_ptr(),
-                std::ptr::null(),
-                err_buf.as_mut_ptr() as *mut c_char,
-                err_buf.len() as c_int,
-            )
+        let model = if cfg!(windows) && !xml_path.as_ref().to_string_lossy().is_ascii() {
+            self.compile_inline(xml_path.as_ref())?
+        } else {
+            unsafe {
+                let f: Symbol<FnLoadXml> =
+                    self.lib.get(b"mj_loadXML\0").map_err(|e| e.to_string())?;
+                f(
+                    c_path.as_ptr(),
+                    std::ptr::null(),
+                    err_buf.as_mut_ptr() as *mut c_char,
+                    err_buf.len() as c_int,
+                )
+            }
         };
         if model.is_null() {
             let msg = unsafe { CStr::from_ptr(err_buf.as_ptr() as *const c_char) }

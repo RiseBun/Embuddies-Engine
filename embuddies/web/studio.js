@@ -1,6 +1,6 @@
 'use strict';
 const $=id=>document.getElementById(id), el=(tag,text)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;return n};
-let S,selected,step=0,playing=false,busy=false,seq=0,msgTimer,cam=[115,-26,1.64],pending=false,queued=false;
+let S,selected,step=0,playing=false,busy=false,seq=0,msgTimer,cam=[115,-26,1.92],pending=false,queued=false;
 const num=x=>Number(x).toFixed(3), paint=a=>'#'+a.slice(0,3).map(c=>Math.round(255*c).toString(16).padStart(2,'0')).join('');
 function message(text,ms=4000){
  clearTimeout(msgTimer);$('message').textContent=text;$('message').hidden=!text;
@@ -26,9 +26,9 @@ function tab(panel){
  for(const b of document.querySelectorAll('nav button')){
  const on=b.dataset.panel===panel;b.classList.toggle('active',on);$(b.dataset.panel).hidden=!on
  }}
-for(const b of document.querySelectorAll('nav button'))b.onclick=()=>tab(b.dataset.panel);
+for(const b of document.querySelectorAll('nav button'))b.onclick=()=>{tab(b.dataset.panel);if(compact.matches)document.body.classList.add('fold')};
 function choose(b,p,btn){
- selected=p;
+ selected=p;$('finish').value=p.finish||'auto';$('draft').hidden=true;if(loaded===S.key)viewport?.select(p.id);
  document.querySelectorAll('#tree button').forEach(x=>x.classList.toggle('chosen',btn===x));
  $('part').textContent=p.id;$('body').textContent=b.id+' · '+p.kind+' · 刚体质量 '+num(b.mass)+' kg';
  $('color').value=paint(p.color);$('scale').value=1;$('density').value=p.density;$('friction').value=p.friction;
@@ -42,8 +42,8 @@ function renderTree(){
  const row=el('details'),summary=el('summary',b.id);summary.append(el('span',b.joint));row.append(summary);
  row.open=b.id==='axis2'||S.bodies.length<=3;
  for(const p of b.parts){
- const btn=el('button',p.id),dot=el('i');dot.style.background=paint(p.color);btn.prepend(dot);
- btn.onclick=()=>{choose(b,p,btn);tab('edit')};row.append(btn);
+ const btn=el('button',p.id),dot=el('i');btn.dataset.part=p.id;dot.style.background=paint(p.color);btn.prepend(dot);
+ btn.onclick=()=>{choose(b,p,btn);tab('edit');if(compact.matches)document.body.classList.add('fold')};row.append(btn);
  if(p.id===selected?.id){first=[b,p,btn];row.open=true}
  else if(!first || (!selected&&p.id==='cover1'))first=[b,p,btn]
  }
@@ -52,7 +52,7 @@ function renderTree(){
  if(first)choose(...first)
 }
 function setState(state){
- pause();S=state;step=0;
+ pause();if(!S)$('worlds').value=state.default_worlds;S=state;step=0;
  $('title').textContent=S.name;$('status').textContent='● 引擎在线';
  $('wp').disabled=!S.warp; $('source').textContent=S.meta.note;$('dims').textContent=' / '+S.nu+' DOF';$('count').textContent=S.bodies.length+' 个刚体';
  $('history').replaceChildren(...S.history.map((v,i)=>new Option('v'+(i+1),v,false,v===S.key)).reverse());
@@ -71,7 +71,10 @@ function setState(state){
  $('pass').textContent=S.trace?(S.trace.success?'连续 5 帧达标':'未达标'):'';
  const data=S.trace?.frames.map(r=>r.error)||[],hi=Math.max(.01,...data);
  $('curve').setAttribute('d',data.map((v,i)=>(i?'L':'M')+600*i/(data.length-1)+' '+(51-50*v/hi)).join(' '));
- renderTree();job(S.job);seek(0)
+ refreshScene();renderTree();job(S.job);seek(0);
+ $('filter').value='';$('dt').textContent='Δt '+(S.dt*1000).toFixed(2)+' ms';
+ $('pass').classList.toggle('fail',!!S.trace&&!S.trace.success);
+ $('prev').disabled=$('next').disabled=!S.trace;
 }
 function seek(i){
  step=i;$('time').value=i;
@@ -81,6 +84,7 @@ function seek(i){
  draw()
 }
 async function draw(){
+ axes();if(viewport&&loaded===S.key&&!physical){viewport.draw(step,cam);return}
  seq++;
  if(pending){queued=true;return}
  pending=true;const id=seq;
@@ -111,11 +115,11 @@ $('render').onpointerdown=e=>{pause();drag=[e.clientX,e.clientY,...cam];e.target
 $('render').onpointermove=e=>{if(!drag)return;cam[0]=(drag[2]-(e.clientX-drag[0])*.55)%360;cam[1]=Math.min(0,Math.max(-89,drag[3]-(e.clientY-drag[1])*.35));draw()};
 $('render').onlostpointercapture=()=>drag=null;
 $('render').onwheel=e=>{e.preventDefault();cam[2]=Math.min(6,Math.max(.25,cam[2]*Math.exp(e.deltaY*.001)));draw()};
-$('reset').onclick=()=>{cam=[115,-26,1.64];draw()};
+$('reset').onclick=()=>{cam=[115,-26,1.92];draw()};
 $('preset').onclick=()=>action('preset',{joints:+$('dof').value});
 $('generate').onclick=()=>action('generate',{prompt:$('prompt').value},'EUA 正在设计并验证新场景…');
 $('history').onchange=e=>action('restore',{revision:e.target.value});
-$('save').onclick=()=>action('edit',{id:selected.id,pos:[...$('position').querySelectorAll('input')].map(x=>+x.value),origin:[...$('origin').querySelectorAll('input')].map(x=>+x.value),scale:+$('scale').value,density:+$('density').value,color:$('color').value,friction:+$('friction').value});
+$('save').onclick=()=>action('edit',{id:selected.id,finish:$('finish').value,pos:[...$('position').querySelectorAll('input')].map(x=>+x.value),origin:[...$('origin').querySelectorAll('input')].map(x=>+x.value),scale:+$('scale').value,density:+$('density').value,color:$('color').value,friction:+$('friction').value});
 $('apply').onclick=()=>action('goal',{goal:[...$('joints').querySelectorAll('input')].map(x=>+x.value)});
 $('rua').onclick=()=>action('rua',{},'RUA 正在评估候选动作…');
 $('import').onclick=()=>$('upload').click();
@@ -126,8 +130,14 @@ $('upload').onchange=async e=>{
  catch(e){message('文件解析失败：'+e.message)}
 };
 $('download').onchange=e=>{const name=e.target.value;e.target.value='';if((name==='policy.pt'||name==='report.json')&&!S.trained)return message('当前版本没有策略');if(['warp.json','rust.json','paired.json'].includes(name)&&!S.paired)return message('当前版本还没有双后端复测');if(name==='trace.json'&&!S.trace)return message('请先执行一次仿真');if(name)location.href='/file/'+name+'?key='+S.key};
-$('backend').onchange=$('algo').onchange=()=>$('updates').value=$('algo').value==='bc'?20:($('backend').value==='warp'?60:240);
-$('start').onclick=()=>action('train',{backend:$('backend').value,mode:$('algo').value,updates:+$('updates').value},'正在提交训练…');
+$('backend').onchange=()=>{
+ const warp=$('backend').value==='warp';
+ $('worlds').max=warp?1024:256;
+ $('worlds').value=warp?128:S.default_worlds;
+ $('algo').onchange()
+};
+$('algo').onchange=()=>$('updates').value=$('algo').value==='bc'?20:($('backend').value==='warp'?60:240);
+$('start').onclick=()=>action('train',{backend:$('backend').value,worlds:+$('worlds').value,mode:$('algo').value,updates:+$('updates').value},'正在提交训练…');
 $('stop').onclick=()=>action('stop');
 $('policy').onclick=()=>action('policy',{},'正在回放策略…');
 function job(j){
@@ -155,3 +165,99 @@ let resizing;
 window.onresize=()=>{clearTimeout(resizing);resizing=setTimeout(()=>{if(S)draw()},200)};
 api('/state').then(setState).catch(e=>message(e.message,0));
 setInterval(async()=>{if(S&&!busy)try{job((await api('/job')).job)}catch{$('status').textContent='服务断开'}},2500);
+
+const compact=matchMedia('(max-width:1040px)');
+function layout(){
+ document.body.classList.toggle('fold',compact.matches);
+ if(S)draw()
+}
+compact.onchange=layout;layout();
+$('side').onclick=()=>{document.body.classList.remove('focus');document.body.classList.toggle('fold');draw()};
+$('focus').onclick=()=>{document.body.classList.toggle('focus');draw()};
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){document.body.classList.remove('focus');layout()}});
+$('filter').oninput=()=>{
+ const q=$('filter').value.trim().toLowerCase();
+ for(const item of $('tree').children){item.hidden=!item.textContent.toLowerCase().includes(q);if(q&&!item.hidden)item.open=true}
+};
+$('raw').onclick=()=>{$('raw').classList.toggle('on',$('render').classList.toggle('raw'))};
+function axes(){
+ const a=cam[0]*Math.PI/180,b=cam[1]*Math.PI/180;
+ const vectors=[[Math.sin(a),Math.cos(a)*Math.sin(b)],[-Math.cos(a),Math.sin(a)*Math.sin(b)],[0,-Math.cos(b)]];
+ $('triad').innerHTML=vectors.map(([x,y],i)=>{
+ const color=['#df857e','#96c38d','#81b3fb'][i];
+ return '<path d="M34 34l'+x*21+' '+y*21+'" stroke="'+color+'"/><text text-anchor="middle" x="'+(34+x*28)+'" y="'+(38+y*28)+'" fill="'+color+'">'+'XYZ'[i]+'</text>'
+ }).join('');
+ $('angle').textContent='AZ '+Math.round(cam[0])+'°   EL '+Math.round(cam[1])+'°';
+}
+for(const b of document.querySelectorAll('[data-view]'))b.onclick=()=>{
+ cam=b.dataset.view.split(',').map(Number);draw()
+};
+$('reset').onclick=()=>{cam=[115,-26,1.92];draw()};
+$('prev').onclick=()=>{pause();seek(Math.max(0,step-1))};
+$('next').onclick=()=>{pause();seek(Math.min(S.trace.frames.length-1,step+1))};
+
+let viewport,loaded=null,attempt=0,physical=false;
+function fallback(){
+ physical=true;$('modelview').hidden=true;$('render').hidden=false;$('physics').classList.add('on');
+ $('physics').textContent='MuJoCo';$('lights').disabled=$('gridbtn').disabled=true;
+ if(S)draw()
+}
+function clearPreview(){
+ viewport?.clear();
+ if(selected){
+  const p=selected;
+  $('scale').value=1;$('color').value=paint(p.color);
+  document.querySelectorAll('#position input').forEach((o,i)=>o.value=p.pos[i]);
+  const body=S.bodies.find(b=>b.id===p.body);
+  if(body)document.querySelectorAll('#origin input').forEach((o,i)=>o.value=body.pos[i]);
+  $('finish').value=p.finish||'auto'
+ }
+ $('draft').hidden=true
+}
+async function refreshScene(){
+ const token=++attempt;
+ loaded=null;
+ if(!viewport)return fallback();
+ try{
+  const info=await api('/visual?key='+S.key);
+  if(token!==attempt)return;
+  if(info.native)return fallback();
+  viewport.load(info);loaded=S.key;
+  for(const b of info.scene.bodies)for(const p of b.parts){
+   const item=S.bodies.find(x=>x.id===b.id)?.parts.find(t=>t.id===p.id);
+   if(item)item.finish=p.finish||'auto'
+  }
+  $('finish').value=selected?.finish||'auto';$('draft').hidden=true;
+  viewMode()
+ }catch(e){console.error(e);fallback()}
+}
+function viewMode(){
+ if(!loaded||!viewport)return;
+ $('modelview').hidden=physical;$('render').hidden=!physical;
+ $('physics').classList.toggle('on',physical);
+ $('physics').textContent=physical?'MuJoCo':'材质视图';
+ $('lights').disabled=$('gridbtn').disabled=physical;
+ $('raw').hidden=!physical;
+ $('viewname').textContent=physical?'MUJOCO':'STUDIO';
+ draw()
+}
+try{
+ viewport=createViewport($('modelview'),{
+  pause,failed:fallback,
+  pick:id=>document.querySelectorAll('#tree button').forEach(b=>{if(b.dataset.part===id){b.parentElement.open=true;b.click()}}),
+  clear:clearPreview,
+  orbit:(base,x,y)=>{cam[0]=(base[0]-x*.55)%360;cam[1]=Math.min(0,Math.max(-89,base[1]-y*.35));draw()},
+  zoom:dy=>{cam[2]=Math.min(6,Math.max(.25,cam[2]*Math.exp(dy*.001)));draw()},
+  move:(v,free)=>{tab('edit');const b=S.bodies.find(o=>o.id===selected.body);document.querySelectorAll(free?'#origin input':'#position input').forEach((o,i)=>o.value=+(v[i]+(free?b.pos[i]:0)).toFixed(6));$('draft').hidden=false}
+ })
+}catch(e){console.warn(e);fallback()}
+$('physics').onclick=()=>{if(!loaded)return message('当前仅支持 MuJoCo 视图');physical=!physical;viewMode()};
+$('lights').oninput=e=>viewport?.lighting(+e.target.value);
+$('gridbtn').onclick=()=>viewport?.grid($('gridbtn').classList.toggle('on'));
+$('discard').onclick=clearPreview;
+$('edit').addEventListener('input',e=>{
+ if(!viewport||!loaded||physical||!selected||!e.target.closest('#position,#origin,#color,#scale,#finish'))return;
+ viewport.select(selected.id);
+ viewport.preview([...document.querySelectorAll('#position input')].map(o=>+o.value),+$('scale').value,$('color').value,$('finish').value,[...document.querySelectorAll('#origin input')].map((o,i)=>+o.value-S.bodies.find(b=>b.id===selected.body).pos[i]));
+ $('draft').hidden=false
+});

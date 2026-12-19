@@ -51,19 +51,41 @@ class Branches:
         return [BranchOutcome(i, tuple(q)) for i, q in enumerate(results)]
 
 
+def load_model(path):
+    import mujoco
+
+    path = Path(path).resolve(strict=True)
+    if os.name == "nt" and not str(path).isascii():
+        text = path.read_text(encoding="utf-8")
+        if "file=" in "".join(text.split()):
+            raise ValueError("Windows 下带外部资源的模型请放在纯英文路径")
+        return mujoco.MjModel.from_xml_string(text)
+    return mujoco.MjModel.from_xml_path(str(path))
+
+
+def native_library():
+    """Resolve the exact library used by the Rust CPU runtime."""
+    explicit = os.environ.get("MUJOCO_LIB")
+    if explicit:
+        return str(Path(explicit).expanduser().resolve(strict=True))
+    import mujoco
+
+    if mujoco.__version__ != "3.3.1":
+        raise RuntimeError(
+            "Rust CPU simulation requires mujoco==3.3.1. Isolate Warp in a separate process."
+        )
+    name = "mujoco.dll" if os.name == "nt" else "libmujoco.so.3.3.1"
+    return str(Path(mujoco.__file__).with_name(name).resolve(strict=True))
+
+
 class World:
     @classmethod
     def load(cls, path, backend="mujoco", timestep=0.002, seed=1000):
         if backend != "mujoco":
             raise ValueError("RoboCasa owns its Python simulator")
         from ._native import Native
-        import mujoco
 
-        lib = os.getenv("MUJOCO_LIB") or str(
-            Path(mujoco.__file__).with_name(
-                "mujoco.dll" if os.name == "nt" else "libmujoco.so.3.3.1"
-            )
-        )
+        lib = native_library()
         self = cls()
         self._native = Native(lib, str(Path(path).resolve(strict=True)), timestep)
         self.lock = RLock()

@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 import mujoco as mj
+from . import load_model
 from . import World
 from .scene import compile_scene
 from .design import DEFAULT, design, rgba
@@ -180,7 +181,7 @@ class Desk:
         if key not in self.revisions:
             raise ValueError("未知版本")
         folder = self.root / key
-        model = mj.MjModel.from_xml_path(str(folder / "world.xml"))
+        model = load_model(folder / "world.xml")
         meta = read(folder / "meta.json")
         scene = read(folder / "scene.json")
         self.close()
@@ -247,7 +248,13 @@ class Desk:
             **info,
         )
 
-    def train(self, mode, updates, backend="rust"):
+    def train(self, mode, updates, backend="rust", worlds=None):
+        if worlds is None:
+            worlds = 128 if backend == "warp" else (8 if os.name == "nt" else 32)
+        if type(worlds) is not int or not 1 <= worlds <= (
+            1024 if backend == "warp" else 256
+        ):
+            raise ValueError("并行世界数超出范围")
         if mode not in ("ppo", "bc") or not 1 <= updates <= 300:
             raise ValueError("训练参数无效")
         if self.worker and self.worker[0].poll() is None:
@@ -280,8 +287,10 @@ class Desk:
             env["PYTHONPATH"] = (
                 os.environ["EMB_WARP_PATH"] + os.pathsep + os.getenv("PYTHONPATH", "")
             )
-            args += ["--warp-worlds", "128"]
-        elif backend != "rust":
+            args += ["--warp-worlds", str(worlds)]
+        elif backend == "rust":
+            args += ["--worlds", str(worlds)]
+        else:
             raise ValueError("unknown backend")
         with open(out / "log", "wb") as f:
             proc = subprocess.Popen(
@@ -290,7 +299,7 @@ class Desk:
                 stdout=f,
                 stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL,
-                start_new_session=True,
+                start_new_session=os.name != "nt",
             )
         self.worker = proc, out, self.key
 
@@ -358,6 +367,7 @@ class Desk:
             trace=self.play,
             trained=any(self.folder.glob("job-*/report.json")),
             job=self.job(),
+            default_worlds=8 if os.name == "nt" else 32,
             warp=bool(os.getenv("EMB_WARP_PATH")),
         )
 

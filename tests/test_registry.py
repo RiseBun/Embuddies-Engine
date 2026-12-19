@@ -16,10 +16,15 @@ class RegistryTest(unittest.TestCase):
             root = Path(d)
             cert = root / "public.crt"
             key = root / "test.key"
+            # Use a self-contained fixture even if OpenSSL has no system config.
+            config = root / "request.cnf"
+            config.write_text("[req]\ndistinguished_name=dn\n[dn]\n", encoding="ascii")
             subprocess.run(
                 [
                     "openssl",
                     "req",
+                    "-config",
+                    str(config),
                     "-x509",
                     "-newkey",
                     "rsa:2048",

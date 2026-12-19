@@ -5,6 +5,7 @@ from pathlib import Path
 import h5py
 import numpy as np
 import mujoco as mj
+from . import load_model
 from scipy.spatial.transform import Rotation
 from scipy.optimize import least_squares
 from .scene import compile_scene
@@ -196,7 +197,7 @@ def reconstruct(capture, folder, rows=8, cols=12, pose=None, subdivisions=2):
 
 def identify(xml, commands, qpos, decimation=1):
     """Fit positive viscous damping on the prefix and score held-out suffix. Reset pose required."""
-    m = mj.MjModel.from_xml_path(str(xml))
+    m = load_model(xml)
     d = mj.MjData(m)
     u, q = np.asarray(commands), np.asarray(qpos)
     if (

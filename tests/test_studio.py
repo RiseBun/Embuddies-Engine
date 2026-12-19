@@ -168,3 +168,33 @@ class TestStudio(unittest.TestCase):
         )
         checkpoint.write_bytes(b"bad")
         self.assertRaises(ValueError, evaluate, xml, folder)
+
+    def test_material_pose(self):
+        import mujoco as mj
+        def read(name):
+            response=self.client.get("/file/"+name,params=dict(key=self.state["key"]))
+            return response.content
+        def poses():
+            return self.client.get("/visual",params=dict(key=self.state["key"])).json()
+        for name in ["three.js","viewport.js"]:
+            self.assertEqual(self.client.get("/"+name).status_code,200)
+        self.post("rua",{})
+        view=poses()
+        m=mj.MjModel.from_xml_string(read("world.xml").decode())
+        d=mj.MjData(m)
+        self.assertEqual(len(view["poses"]),len(self.state["trace"]["frames"]))
+        for j in (0,7,-1):
+            d.qpos[:]=self.state["trace"]["frames"][j]["q"]
+            mj.mj_forward(m,d)
+            for i,b in enumerate(view["scene"]["bodies"]):
+                bid=m.body(b["id"]).id
+                np.testing.assert_allclose(view["poses"][j][i],np.r_[d.xpos[bid],d.xquat[bid]],atol=1e-12)
+        b=next(b for b in self.state["bodies"] if b["id"]=="axis2")
+        part=next(p for p in b["parts"] if p["id"]=="cover1")
+        values=dict(id=part["id"],pos=part["pos"],density=part["density"],friction=part["friction"],scale=1,color="#557788")
+        self.post("edit",dict(values,finish="invalid"),code=422)
+        self.post("edit",dict(values,finish="steel"))
+        self.assertIn('"steel"',read("scene.json").decode())
+        changed=mj.MjModel.from_xml_string(read("world.xml").decode())
+        for prop in ("body_mass","body_inertia","geom_contype","geom_conaffinity","geom_friction","geom_size"):
+            np.testing.assert_allclose(getattr(m,prop),getattr(changed,prop),atol=1e-12)

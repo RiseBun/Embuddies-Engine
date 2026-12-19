@@ -3,6 +3,8 @@
 import numpy as np
 from pathlib import Path
 import mujoco as mj
+from . import load_model
+from . import native_library
 from ._native import Batch
 from .scene import compile_scene
 
@@ -48,7 +50,7 @@ class Robot:
 
     def __init__(self, path):
         self.path = Path(path).resolve()
-        self.model = m = mj.MjModel.from_xml_path(str(self.path))
+        self.model = m = load_model(self.path)
         self.names = [m.actuator(i).name for i in range(m.nu)]
         if not m.nu or not all(self.names) or not m.actuator_ctrllimited.all():
             raise ValueError("require bounded named drives")
@@ -100,7 +102,7 @@ class Reach:
         self.n = len(paths)
         self.decimation = decimation
         self.batch = Batch(
-            str(Path(mj.__file__).with_name("libmujoco.so.3.3.1")),
+            native_library(),
             [str(p) for p in paths],
             r.model.opt.timestep,
         )

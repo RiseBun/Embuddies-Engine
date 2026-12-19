@@ -1,6 +1,7 @@
 /target/
 *.so
 *.dll
+*.pyd
 *.dylib
 __pycache__/
 *.pyc

@@ -5,6 +5,7 @@ import json, os, tempfile
 import h5py
 import numpy as np
 import mujoco as mj
+from . import load_model
 
 
 class Environment:
@@ -12,7 +13,7 @@ class Environment:
         self.folder = Path(folder)
         self.scene = json.loads((self.folder / "scene.json").read_text())
         self.task = self.scene["task"]
-        self.m = m = mj.MjModel.from_xml_path(str(self.folder / "world.xml"))
+        self.m = m = load_model(self.folder / "world.xml")
         self.d = d = mj.MjData(m)
         if not m.nu or m.nu != len(self.task["goal"]):
             raise ValueError("one goal per driven joint")

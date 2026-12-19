@@ -19,22 +19,52 @@ def network(n, out):
 
 
 def run(
-    out, dof, updates, seed, mode, device, train=None, test_xml=None, warp_worlds=0
+    out,
+    dof,
+    updates,
+    seed,
+    mode,
+    device,
+    train=None,
+    test_xml=None,
+    warp_worlds=0,
+    worlds=None,
 ):
+    if device == "auto":
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+    if device == "cuda" and not torch.cuda.is_available():
+        raise ValueError(
+            "CUDA Torch unavailable. Use --device cpu with the Rust backend."
+        )
+    if worlds is not None and (warp_worlds or not 1 <= worlds <= 256):
+        raise ValueError("choose Rust --worlds 1..256 or --warp-worlds, never both")
+    if warp_worlds and (device != "cuda" or not 1 <= warp_worlds <= 1024):
+        raise ValueError("Warp requires 1..1024 worlds and a CUDA PyTorch build")
     if warp_worlds:
         with torch.cuda.stream(torch.cuda.Stream()):
             return _train(
-                out, dof, updates, seed, mode, device, train, test_xml, warp_worlds
+                out,
+                dof,
+                updates,
+                seed,
+                mode,
+                device,
+                train,
+                test_xml,
+                warp_worlds,
+                worlds,
             )
-    return _train(out, dof, updates, seed, mode, device, train, test_xml, warp_worlds)
+    return _train(
+        out, dof, updates, seed, mode, device, train, test_xml, warp_worlds, worlds
+    )
 
 
-def _train(out, dof, updates, seed, mode, device, train, test_xml, warp_worlds):
+def _train(out, dof, updates, seed, mode, device, train, test_xml, warp_worlds, worlds):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
-    n, T = warp_worlds or 32, 32
+    n, T = warp_worlds or worlds or 32, 32
 
     def make(i, length):
         p = out / f"arm{i}"
@@ -43,11 +73,11 @@ def _train(out, dof, updates, seed, mode, device, train, test_xml, warp_worlds):
 
     if updates < 1 or bool(train) != bool(test_xml):
         raise ValueError("positive updates and paired train/test paths required")
-    paths = train or [make(i, l) for i, l in enumerate([0.13, 0.15, 0.17, 0.19])]
+    paths = train or [make(i, l) for i, l in enumerate([0.13, 0.15, 0.17, 0.19][:n])]
     evaluation = test_xml or make(4, 0.16)
     eval_digest = hashlib.sha256(Path(evaluation).read_bytes()).hexdigest()
     if len(paths) > n:
-        raise ValueError("at most 32 training models")
+        raise ValueError("more models than parallel worlds")
     if warp_worlds:
         from .warp_reach import WarpReach
 
@@ -61,7 +91,12 @@ def _train(out, dof, updates, seed, mode, device, train, test_xml, warp_worlds):
         )
     else:
         env = Reach([paths[i % len(paths)] for i in range(n)])
-        test = Reach([evaluation] * n)
+        test = (
+            env
+            if len(paths) == 1
+            and Path(evaluation).resolve() == Path(paths[0]).resolve()
+            else Reach([evaluation] * n)
+        )
     dof = len(env.q)
 
     def control(a):

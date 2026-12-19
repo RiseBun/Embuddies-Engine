@@ -75,6 +75,30 @@ def create(root, endpoint="http://127.0.0.1:8000/v1", model="Qwen/Qwen3.8-27B-FP
     async def css():
         return FileResponse(WEB / "style.css")
 
+    @app.get("/three.js")
+    async def three():
+        return FileResponse(WEB / "three.js",media_type="text/javascript")
+
+    @app.get("/viewport.js")
+    async def viewport():
+        return FileResponse(WEB / "viewport.js",media_type="text/javascript")
+
+    @app.get("/visual")
+    async def visual(key: str):
+        import mujoco as mj
+        d.guard(key)
+        if d.scene.get("robot") == "panda":
+            return {"native":True}
+        m=d.model
+        scratch=mj.MjData(m)
+        ids=[m.body(b["id"]).id for b in d.scene["bodies"]]
+        poses=[]
+        for row in (d.play["frames"] if d.play else [None]):
+            if row is not None: scratch.qpos[:]=row["q"]
+            mj.mj_kinematics(m,scratch)
+            poses.append(np.column_stack((scratch.xpos[ids],scratch.xquat[ids])).tolist())
+        return dict(scene=d.scene, baked=json.loads((d.folder/"baked.json").read_bytes()),poses=poses)
+
     @app.get("/state")
     async def state():
         return dict(d.summary(), nonce=nonce, model=model)
@@ -217,6 +241,10 @@ def create(root, endpoint="http://127.0.0.1:8000/v1", model="Qwen/Qwen3.8-27B-FP
                 friction=p["friction"],
                 scale=(np.asarray(part.get("scale", 1)) * p["scale"]).tolist(),
             )
+            if "finish" in p:
+                if p["finish"] not in ("auto","steel","satin","coat","polymer"):
+                    raise ValueError("未知表面处理")
+                values["finish"]=p["finish"]
             changes = {p["id"]: values}
             if "origin" in p:
                 origin = np.asarray(p["origin"], float)
@@ -233,11 +261,16 @@ def create(root, endpoint="http://127.0.0.1:8000/v1", model="Qwen/Qwen3.8-27B-FP
             s["task"]["goal"] = p["goal"]
             d.publish(s, None, "修改关节目标")
         elif op == "train":
-            d.train(p["mode"], int(p["updates"]), p.get("backend", "rust"))
+            d.train(
+                p["mode"], int(p["updates"]), p.get("backend", "rust"), p.get("worlds")
+            )
         elif op == "stop":
             if d.worker and d.worker[0].poll() is None:
                 try:
-                    os.killpg(d.worker[0].pid, signal.SIGTERM)
+                    if os.name == "nt":
+                        d.worker[0].terminate()
+                    else:
+                        os.killpg(d.worker[0].pid, signal.SIGTERM)
                 except ProcessLookupError:
                     pass
         elif op in ("rua", "policy"):
