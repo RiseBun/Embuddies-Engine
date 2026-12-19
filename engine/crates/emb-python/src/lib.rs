@@ -1,6 +1,12 @@
 use pyo3::{exceptions::PyValueError, prelude::*};
 #[cfg(feature = "reference")]
 mod reference;
+use emb_dynamics::mimic::Pose;
+#[pyfunction]
+fn retarget(py: Python<'_>, path: Vec<Pose>, reference: Pose, target: Pose) -> PyResult<Vec<Pose>> {
+    py.allow_threads(|| emb_dynamics::mimic::retarget(&path, reference, target))
+        .map_err(PyValueError::new_err)
+}
 #[pyfunction]
 fn mug(binary: &str, output: &str, panda: &str, radius: f64, height: f64) -> PyResult<String> {
     let spec = emb_geometry::MugSpec {
@@ -176,6 +182,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(primitive, m)?)?;
     m.add_function(wrap_pyfunction!(solid_mesh, m)?)?;
     m.add_function(wrap_pyfunction!(sweep, m)?)?;
+    m.add_function(wrap_pyfunction!(retarget, m)?)?;
     m.add_function(wrap_pyfunction!(joint_spec, m)?)?;
     m.add_function(wrap_pyfunction!(compose_pose, m)?)?;
     m.add_function(wrap_pyfunction!(mug, m)?)?;

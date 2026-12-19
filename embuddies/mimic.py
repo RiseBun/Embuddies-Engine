@@ -3,12 +3,12 @@
 import argparse, json
 from pathlib import Path
 import numpy as np
-import mujoco as mj
-from scipy.spatial.transform import Rotation
-from .robot import Robot
+from . import _native
 
 
-def retarget(source, reference, target, backend):
+def retarget(source, reference, target, backend="rust"):
+    if backend == "rust":
+        return np.asarray(_native.retarget(source, reference, target))
     if backend == "numpy":
         return target @ np.linalg.inv(reference) @ source
     if backend != "isaaclab":
@@ -38,6 +38,8 @@ def pose(d, body):
 
 
 def track(robot, body, trajectory, drives):
+    import mujoco as mj
+    from scipy.spatial.transform import Rotation
     m = robot.model
     d = mj.MjData(m)
     if m.nkey:
@@ -69,7 +71,97 @@ def track(robot, body, trajectory, drives):
     ), float(error)
 
 
-def run(xml, tip, out, backend):
+def mechanism(source):
+    from .dynamics import Dynamics
+    if isinstance(source, dict):
+        scene = source
+    elif Path(source).suffix.lower() == ".xml":
+        from .arm_import import import_arm
+        scene = import_arm(source)
+    else:
+        scene = json.loads(Path(source).read_bytes())
+    if any(b.get("joint", {}).get("type") == "free" for b in scene["bodies"]):
+        raise ValueError("demonstrations require an isolated fixed-base articulation")
+    import hashlib
+    from .dynamics import mechanism as compile_model
+    dyn = Dynamics(scene)
+    encoded = json.dumps(compile_model(scene), default=lambda v: v.tolist(),
+                         sort_keys=True, allow_nan=False)
+    dyn.fingerprint = hashlib.sha256(encoded.encode()).hexdigest()
+    return dyn
+
+
+def generate(source, tip, out, trajectory=None, reference=None, targets=None,
+             point=(0., 0., 0.), steps=10, tolerance=0.015, angle=0.1, workers=4):
+    """Retarget SE(3) paths. Each episode starts from an independent home state."""
+    import h5py
+    import tempfile
+    if not (0 < tolerance < np.inf and 0 < angle <= np.pi):
+        raise ValueError("invalid success threshold")
+    dyn = mechanism(source)
+    link = dyn.names.index(tip)
+    home = dyn.model.reset()[0][1]
+    if trajectory is None:
+        start = dyn.evaluate(tip, home, point=point)
+        a = np.eye(4)
+        a[:3, :3], a[:3, 3] = start["rotation"], start["position"]
+        trajectory = np.repeat(a[None], 90, axis=0)
+        trajectory[:, :3, 3] += np.minimum(np.arange(90)/55, 1)[:, None]*[.04,.03,.04]
+    trajectory = np.asarray(trajectory, dtype=float)
+    if trajectory.ndim != 3 or trajectory.shape[1:] != (4,4) or not len(trajectory):
+        raise ValueError("expected T x 4 x 4 trajectory")
+    if reference is None:
+        reference = trajectory[-1]
+    if targets is None:
+        targets = np.repeat(np.asarray(reference, dtype=float)[None], 9, axis=0)
+        targets[:, 1, 3] += np.linspace(-.06,.06,9)
+    if not isinstance(workers, int) or not 1 <= workers <= 32 or len(trajectory) > 32768:
+        raise ValueError("expected 1..32 workers and at most 32768 frames")
+    def batches():
+        from itertools import islice
+        it = iter(targets)
+        width = min(workers, 32768 // len(trajectory))
+        while batch := list(islice(it, width)):
+            yield from dyn.model.demonstrations(link, point, trajectory, reference, batch, steps)
+
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    errors, angles, passed = [], [], 0
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        file = Path(tmp)/"reach.hdf5"
+        with h5py.File(file, "w") as h:
+            data = h.create_group("data")
+            data.attrs.update(backend="rust", tip=tip, drives=json.dumps(dyn.names),
+                              point=point, steps=steps, home=home, model_sha256=dyn.fingerprint)
+            for i, (path, samples, err, rot) in enumerate(batches()):
+                q, poses, actions = zip(*samples)
+                ep = data.create_group(f"demo_{i}")
+                ok = err < tolerance and rot < angle
+                ep.attrs.update(success=ok, num_samples=len(q), position_error_m=err,
+                                rotation_error_rad=rot)
+                ep["actions"] = actions
+                obs = ep.create_group("obs")
+                obs["qpos"], obs["eef_pose"], obs["goal"] = q, poses, path
+                errors.append(err)
+                angles.append(rot)
+                passed += int(ok)
+            if not errors:
+                raise ValueError("no targets")
+            data.attrs["total"] = len(errors)*len(trajectory)
+        file.replace(out/"reach.hdf5")
+    report = dict(backend="rust", position_error_m=errors, rotation_error_rad=angles,
+                  passed=passed, episodes=len(errors))
+    (out/"report.json").write_text(json.dumps(report))
+    return report
+
+
+def run(xml, tip, out, backend="rust"):
+    if backend == "rust":
+        report = generate(xml, tip, out)
+        print(report)
+        return report
+    import mujoco as mj
+    from .robot import Robot
     from isaaclab.utils.datasets import HDF5DatasetFileHandler, EpisodeData
     import torch
 
@@ -129,5 +221,5 @@ if __name__ == "__main__":
     p.add_argument("xml")
     p.add_argument("tip")
     p.add_argument("out")
-    p.add_argument("--backend", choices=["isaaclab", "numpy"], default="isaaclab")
+    p.add_argument("--backend", choices=["rust", "isaaclab", "numpy"], default="rust")
     run(**vars(p.parse_args()))

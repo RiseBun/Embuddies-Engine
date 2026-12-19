@@ -1,6 +1,7 @@
 //! Fixed-base articulated dynamics. SI, local joint axes, symmetric COM inertia.
 //! One hinge or slider per link. Use contact::World for coupled rigid bodies.
 pub mod camera;
+pub mod mimic;
 mod collision;
 pub mod contact;
 pub mod convex;

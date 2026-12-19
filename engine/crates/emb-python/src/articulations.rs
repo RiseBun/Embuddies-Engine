@@ -66,6 +66,55 @@ pub struct Articulations {
 }
 #[pymethods]
 impl Articulations {
+    fn demonstrations(
+        &self,
+        py: Python<'_>,
+        link: usize,
+        point: V,
+        path: Vec<emb_dynamics::mimic::Pose>,
+        reference: emb_dynamics::mimic::Pose,
+        targets: Vec<emb_dynamics::mimic::Pose>,
+        steps: usize,
+    ) -> PyResult<
+        Vec<(
+            Vec<emb_dynamics::mimic::Pose>,
+            Vec<emb_dynamics::mimic::Sample>,
+            f64,
+            f64,
+        )>,
+    > {
+        if self.models.len() != 1
+            || targets.is_empty()
+            || targets.len() > 32
+            || path.len() > 32768 / targets.len()
+        {
+            return Err(PyValueError::new_err(
+                "invalid mechanism or demonstration batch size",
+            ));
+        }
+        let model = &self.models[0];
+        py.allow_threads(|| {
+            std::thread::scope(|scope| {
+                let mut jobs = Vec::new();
+                for target in targets {
+                    let source = &path;
+                    let job = std::thread::Builder::new()
+                        .spawn_scoped(scope, move || {
+                            let goals = emb_dynamics::mimic::retarget(source, reference, target)?;
+                            let (samples, err, angle) =
+                                model.demonstrate(link, point, &goals, steps)?;
+                            Ok((goals, samples, err, angle))
+                        })
+                        .map_err(|_| "could not start demonstration worker")?;
+                    jobs.push(job);
+                }
+                jobs.into_iter()
+                    .map(|job| job.join().map_err(|_| "demonstration worker failed")?)
+                    .collect::<Result<Vec<_>, &'static str>>()
+            })
+        })
+        .map_err(PyValueError::new_err)
+    }
     #[new]
     fn new(specs: Vec<(f64, Vec<Spec>)>, workers: usize) -> PyResult<Self> {
         if specs.is_empty() || specs.len() > 4096 || !(1..=64).contains(&workers) {

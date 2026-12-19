@@ -1,6 +1,6 @@
 # 机器人训练与实拍数据工作流
 
-本版面向 Linux x86-64 和受信任的本地模型。Rust 管理场景事务、mjSpec 位置编辑、资源校验、批量动作分发和世界状态。Python 编排训练、模型适配、网格处理与数据采集。MuJoCo 负责动力学。仓库不分发商业资产、机器人模型、用户数据和训练权重。
+原生版的示教与行为克隆见 [Rust Mimic](docs/mimic.md)。以下参考版面向 Linux x86-64 和受信任的本地模型。Rust 管理场景事务、mjSpec 位置编辑、资源校验、批量动作分发和世界状态。Python 编排训练、模型适配、网格处理与数据采集。MuJoCo 负责动力学。仓库不分发商业资产、机器人模型、用户数据和训练权重。
 
 ## 从生成环境到闭环测试
 
@@ -21,14 +21,14 @@ python -m embuddies.predict runs/visual
 - [训练器](embuddies/learn.py) 使用固定时域、GAE、裁剪 PPO 或行为克隆。默认生成四种连杆长度训练，在第五种长度上闭环测试。自定义 MJCF 须使用具名、限幅、单位传动的标量关节位置驱动，训练模型需有一致的关节布局、驱动顺序及控制范围。目标从归一化控制区间内采样。该训练器针对关节跟踪，未定义任意物体操作奖励。
 - [Rust Batch](engine/crates/emb-python/src/batch.rs) 每世界一条常驻线程，整批预检后派发，执行时释放 GIL。支持按掩码重置、控制降频和失败关闭。32 路 CPU 物理 + CUDA 策略与独立的 Warp GPU 物理路径分别测试，两者不能混用动态库。
 - [多模态实验](embuddies/predict.py) 自动采集 40 条专家和 24 条探索轨迹。红色信号的两个坐标符号决定两个关节的目标方向，match/mirror 指令控制同向或反向。RGB 与指令条件策略、EMA 目标编码器的动作条件潜变量预测、关节状态动力学模型联合训练。规划器有数值目标及本体状态，枚举 49 组动作预测三步。它是显式状态模型的 MPC 基线。上述模型属于小规模研究验证，无通用语言理解或预训练大模型权重。
-- 数据按用途区分。collect 是 T+1 帧 RGB-D/力反馈与 T 步控制。predict 的 paired.h5 存每段 T+1 帧 RGB 和缩放速度的状态、T 个动作及指令。mimic 使用 Isaac Lab EpisodeData。三种文件不可直接互换。
+- 数据按用途区分。collect 是 T+1 帧 RGB-D/力反馈与 T 步控制。predict 的 paired.h5 存每段 T+1 帧 RGB 和缩放速度的状态、T 个动作及指令。mimic 的 isaaclab 后端使用 Isaac Lab EpisodeData。三种文件不可直接互换。
 
 ## Isaac Lab Mimic 和自有机器人
 
 安装与本机兼容的 Isaac Lab 3.1.0 管理器与 Mimic 依赖，使用含 MuJoCo 3.3.1 的独立环境。服务器实测环境使用 Torch 2.9.0+cu128、Warp 1.20.1、usd-core 26.11、ovstorage 0.5.0、antlr4-python3-runtime 4.9.3。仅使用官方 Python 模块，未启动完整 Isaac Sim。若整包解析造成依赖冲突，另建训练环境并分别安装所需模块。requirements-gpu.txt 仅供独立 Warp 实验使用。
 
 ```bash
-python -m embuddies.mimic "$ROBOT_XML" "$END_EFFECTOR_BODY" runs/retarget
+python -m embuddies.mimic "$ROBOT_XML" "$END_EFFECTOR_BODY" runs/retarget --backend isaaclab
 python -m embuddies.imitate "$ROBOT_XML" "$END_EFFECTOR_BODY" runs/retarget
 ```
 
