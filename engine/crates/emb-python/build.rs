@@ -3,7 +3,15 @@ use std::{env, fs, path::PathBuf, process::Command};
 fn main() {
     println!("cargo:rerun-if-env-changed=EMB_CUDA_BUILD");
     let dir = PathBuf::from("../emb-dynamics/src");
-    for file in ["device.rs", "equations.rs", "device_link.rs"] {
+    for file in [
+        "device.rs",
+        "equations.rs",
+        "device_link.rs",
+        "contact.rs",
+        "fixed.rs",
+        "collision.rs",
+        "contact_device.rs",
+    ] {
         println!("cargo:rerun-if-changed={}", dir.join(file).display());
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("device.ptx");
@@ -44,11 +52,13 @@ fn main() {
         assert!(
             decl.contains("panic_bounds_check")
                 || decl.contains("slice_end_index_len_fail")
-                || decl.contains("slice_index_order_fail"),
+                || decl.contains("slice_index_order_fail")
+                || decl.contains("slice_start_index_len_fail")
+                || decl.contains("slice_index_fail"),
             "unhandled PTX dependency: {decl}"
         );
         ptx.replace_range(start..=end, &format!("{decl} {{ trap; ret; }}"));
     }
-    assert!(ptx.contains(".entry advance("));
+    assert!(ptx.contains(".entry advance(") && ptx.contains(".entry advance_contact("));
     fs::write(out, ptx).unwrap();
 }

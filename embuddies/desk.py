@@ -281,17 +281,17 @@ class Desk:
         )
 
     def train(self, mode, updates, backend="rust", worlds=None):
-        if backend=="cuda":
+        if backend in ("cuda","cuda_contacts"):
             if not self.native or not _native.HAS_CUDA_KERNEL:
                 raise ValueError("需要启用 CUDA 的原生工作台")
             if self.model.nu>12:
                 raise ValueError("CUDA 最多支持 12 个关节")
-        if self.native and backend not in ("contacts","independent","cuda"):
+        if self.native and backend not in ("contacts","independent","cuda","cuda_contacts"):
             raise ValueError("原生工作台支持 Rust 关节训练和接触训练")
         if worlds is None:
-            worlds = 1024 if backend=="cuda" else 128 if backend == "warp" else (8 if os.name == "nt" else 32)
+            worlds = 1024 if backend in ("cuda","cuda_contacts") else 128 if backend == "warp" else (8 if os.name == "nt" else 32)
         if type(worlds) is not int or not 1 <= worlds <= (
-            4096 if backend=="cuda" else 1024 if backend == "warp" else 256
+            4096 if backend in ("cuda","cuda_contacts") else 1024 if backend == "warp" else 256
         ):
             raise ValueError("并行世界数超出范围")
         if self.scene.get("robot") == "panda":
@@ -331,13 +331,19 @@ class Desk:
                 os.environ["EMB_WARP_PATH"] + os.pathsep + os.getenv("PYTHONPATH", "")
             )
             args += ["--warp-worlds", str(worlds)]
-        elif backend in ("rust", "independent", "contacts","cuda"):
-            if backend=="cuda":
+        elif backend in ("rust", "independent", "contacts","cuda","cuda_contacts"):
+            if backend in ("cuda","cuda_contacts"):
                 args.append("--cuda-physics")
-            if backend == "contacts":
+            if backend in ("contacts","cuda_contacts"):
                 from .contact import compile_contact
                 native_scene = self.model.scene if self.native else self.scene
-                compile_contact(native_scene)
+                if backend=="cuda_contacts":
+                    proxies = {k: ("cylinder_box" if v == "cylinder_48" else v)
+                               for k,v in native_scene.get("collision_proxies",{}).items()}
+                    native_scene = dict(native_scene, cylinder_proxy="box",collision_proxies=proxies)
+                _,_,spec = compile_contact(native_scene)
+                if backend=="cuda_contacts" and (len(spec[2])>32 or any(c[1] not in ("box","sphere") for c in spec[2])):
+                    raise ValueError("CUDA contacts require at most 32 sphere/box colliders")
                 native_path = out / "contact-scene.json"
                 atomic(native_path, encoded(native_scene))
                 args = [str(native_path) if x == str(data) else x for x in args]

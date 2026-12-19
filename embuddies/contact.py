@@ -136,10 +136,13 @@ def compile_contact(scene):
 
 class ContactWorld:
     """Transactional parallel worlds. Impulses are on B, in world coordinates."""
-    def __init__(self, scene, count=1, workers=1):
+    def __init__(self, scene, count=1, workers=1, *, cuda=False, ordinal=0):
         self.joints,self.labels,spec = compile_contact(scene)
         self.dt = spec[0]
-        self._batch = ContactBatch(*spec,count,workers)
+        self.cuda = cuda
+        self._batch = (ContactBatch(*spec,1,1).cuda(count,ordinal) if cuda
+                       else ContactBatch(*spec,count,workers))
+        self.device = self._batch.device if cuda else "cpu"
         self._initial = self._batch.snapshot()
         self._identity = object()
 
@@ -150,11 +153,17 @@ class ContactWorld:
         owner,batch = snapshot
         if owner is not self._identity:
             raise ValueError("snapshot belongs to another world")
-        self._batch = batch.snapshot()
+        if self.cuda:
+            self._batch.restore(batch)
+        else:
+            self._batch = batch.snapshot()
         return self.observe()
 
     def reset(self):
-        self._batch = self._initial.snapshot()
+        if self.cuda:
+            self._batch.restore(self._initial)
+        else:
+            self._batch = self._initial.snapshot()
         return self.observe()
 
     def observe(self):
@@ -175,15 +184,17 @@ class ContactWorld:
 
 class ContactReach(IndependentReach):
     """Tracking with free props and feedback from the Rust contact solver."""
-    def __init__(self, paths):
+    def __init__(self, paths, *, cuda=False):
         if len(set(paths)) != 1:
             raise ValueError("contact tracking requires a single shared training scene")
-        super().__init__(paths)
+        super().__init__(paths[:1])
+        self.n = len(paths)
         scene = json.loads(Path(paths[0]).read_bytes())
         self.contact_response = scene.get("contact_response")
         self.collision_proxies = scene.get("collision_proxies",{})
         self.cylinder_proxy = scene.get("cylinder_proxy")
-        self.batch = ContactWorld(scene,len(paths),min(8,max(1,len(paths)//8)))
+        self.batch = ContactWorld(scene,len(paths),min(8,max(1,len(paths)//8)),cuda=cuda)
+        self.physics_device = self.batch.device
         if self.robot.names != self.batch.joints:
             raise ValueError("joint order mismatch")
 

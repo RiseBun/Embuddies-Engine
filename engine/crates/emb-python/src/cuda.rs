@@ -79,7 +79,8 @@ struct Device {
     module: Handle,
     function: Handle,
     name: String,
-    buffers: [Pointer; 4],
+    buffers: [Pointer; 5],
+    stride: u32,
 }
 // SAFETY: exclusively owned driver handles may transfer between threads.
 // All accesses push the retained context. Python holds exclusive mutable borrows.
@@ -92,7 +93,7 @@ impl Device {
         }
         Ok(Guard(self.api.clone()))
     }
-    fn new(ordinal: i32, models: &[DeviceLink], width: usize) -> ResultD<Self> {
+    fn new(ordinal: i32, models: &[DeviceLink], width: usize, stride: u32) -> ResultD<Self> {
         if !COMPILED {
             return Err("CUDA kernel absent: build with EMB_CUDA_BUILD=1".into());
         }
@@ -121,7 +122,8 @@ impl Device {
                 module: null_mut(),
                 function: null_mut(),
                 name,
-                buffers: [0; 4],
+                buffers: [0; 5],
+                stride,
             };
             let _guard = gpu.enter()?;
             let code = CString::new(PTX).map_err(|e| e.to_string())?;
@@ -130,16 +132,30 @@ impl Device {
                 "load Rust PTX",
             )?;
             api.check(
-                (api.cuModuleGetFunction)(&mut gpu.function, gpu.module, c"advance".as_ptr()),
+                (api.cuModuleGetFunction)(
+                    &mut gpu.function,
+                    gpu.module,
+                    if stride == 0 {
+                        c"advance"
+                    } else {
+                        c"advance_contact"
+                    }
+                    .as_ptr(),
+                ),
                 "resolve kernel",
             )?;
             let bytes = std::mem::size_of_val(models);
-            for (addr, n) in gpu
-                .buffers
-                .iter_mut()
-                .zip([bytes, width * 8, width * 8, width * 8])
+            let workspace = if stride == 0 {
+                0
+            } else {
+                width / stride as usize * emb_dynamics::contact::SCRATCH_BYTES
+            };
+            for (addr, n) in
+                gpu.buffers
+                    .iter_mut()
+                    .zip([bytes, width * 8, width * 8, width * 8, workspace])
             {
-                api.check((api.cuMemAlloc_v2)(addr, n), "allocate GPU buffer")?;
+                api.check((api.cuMemAlloc_v2)(addr, n.max(8)), "allocate GPU buffer")?;
             }
             api.check(
                 (api.cuMemcpyHtoD_v2)(gpu.buffers[0], models.as_ptr().cast(), bytes),
@@ -171,44 +187,70 @@ impl Device {
     ) -> ResultD<Vec<f64>> {
         let _guard = self.enter()?;
         let api = &self.api;
-        let mut next = vec![0.; commands.len()];
+        let mut next = vec![
+            0.;
+            if self.stride == 0 {
+                commands.len()
+            } else {
+                count as usize * self.stride as usize
+            }
+        ];
         let bytes = std::mem::size_of_val(commands);
         unsafe {
             api.check(
                 (api.cuMemcpyHtoD_v2)(self.buffers[3], commands.as_ptr().cast(), bytes),
                 "upload actions",
             )?;
-            let mut args = [null_mut(); 8];
+            let mut args = [null_mut(); 10];
+            args[9] = std::ptr::addr_of!(self.buffers[4]).cast_mut().cast();
+            args[8] = std::ptr::addr_of!(self.stride).cast_mut().cast();
             for i in 0..4 {
                 args[i] = std::ptr::addr_of!(self.buffers[i]).cast_mut().cast();
             }
             args[4] = std::ptr::addr_of!(count).cast_mut().cast();
             args[5] = std::ptr::addr_of!(n).cast_mut().cast();
-            args[6] = std::ptr::addr_of!(steps).cast_mut().cast();
-            args[7] = std::ptr::addr_of!(dt).cast_mut().cast();
+            // Limit each contact dispatch on Windows display GPUs. The initial
+            // buffer remains immutable until all substeps have been validated.
+            let mut remaining = steps;
+            while remaining > 0 {
+                let chunk = if self.stride == 0 {
+                    remaining
+                } else {
+                    remaining.min(16)
+                };
+                args[6] = std::ptr::addr_of!(chunk).cast_mut().cast();
+                args[7] = std::ptr::addr_of!(dt).cast_mut().cast();
+                api.check(
+                    (api.cuLaunchKernel)(
+                        self.function,
+                        count.div_ceil(64),
+                        1,
+                        1,
+                        64,
+                        1,
+                        1,
+                        0,
+                        null_mut(),
+                        args.as_mut_ptr(),
+                        null_mut(),
+                    ),
+                    "launch",
+                )?;
+                remaining -= chunk;
+                args[1] = args[2];
+            }
             api.check(
-                (api.cuLaunchKernel)(
-                    self.function,
-                    count.div_ceil(64),
-                    1,
-                    1,
-                    64,
-                    1,
-                    1,
-                    0,
-                    null_mut(),
-                    args.as_mut_ptr(),
-                    null_mut(),
-                ),
-                "launch",
-            )?;
-            api.check(
-                (api.cuMemcpyDtoH_v2)(next.as_mut_ptr().cast(), self.buffers[2], bytes),
+                (api.cuMemcpyDtoH_v2)(next.as_mut_ptr().cast(), self.buffers[2], next.len() * 8),
                 "read GPU candidate",
             )?;
         }
         if !next.iter().all(|x: &f64| x.is_finite()) {
-            return Err("GPU rejected unstable batch".into());
+            return Err(if self.stride == 0 {
+                "GPU rejected unstable batch"
+            } else {
+                "GPU contact solve failed: unstable state or more than 32 simultaneous contacts"
+            }
+            .into());
         }
         self.buffers.swap(1, 2);
         Ok(next)
@@ -279,7 +321,7 @@ impl CudaBatch {
             home.extend(init.q);
             home.extend(init.v);
         }
-        let gpu = Device::new(ordinal, &links, home.len()).map_err(PyRuntimeError::new_err)?;
+        let gpu = Device::new(ordinal, &links, home.len(), 0).map_err(PyRuntimeError::new_err)?;
         gpu.reset(&home).map_err(PyRuntimeError::new_err)?;
         Ok(Self {
             gpu: std::sync::Mutex::new(gpu),
@@ -369,6 +411,159 @@ impl CudaBatch {
             }
         }
         self.apply(py, &commands, steps)?;
+        Ok(self.observe())
+    }
+}
+
+use crate::articulations::Observation;
+use emb_dynamics::contact::{World, BODY_WORDS, HIT_WORDS};
+#[pyclass(frozen)]
+struct ContactSnapshot {
+    owner: Arc<()>,
+    tick: u64,
+    state: Vec<f64>,
+}
+#[pyclass]
+pub struct CudaContacts {
+    gpu: std::sync::Mutex<Device>,
+    owner: Arc<()>,
+    n: usize,
+    stride: usize,
+    dt: f64,
+    tick: u64,
+    state: Vec<f64>,
+}
+impl CudaContacts {
+    pub fn create(w: &World, count: usize, ordinal: i32) -> PyResult<Self> {
+        if !(1..=4096).contains(&count) {
+            return Err(PyValueError::new_err("CUDA contacts expect 1..4096 worlds"));
+        }
+        let (m, row) = w.device_record().map_err(PyValueError::new_err)?;
+        let n = w.state.q.len();
+        let links = if n == 0 {
+            vec![]
+        } else {
+            m.device_links()
+                .map_err(PyValueError::new_err)?
+                .repeat(count)
+        };
+        let state = row.repeat(count);
+        let gpu = Device::new(ordinal, &links, state.len(), row.len() as u32)
+            .map_err(PyRuntimeError::new_err)?;
+        gpu.reset(&state).map_err(PyRuntimeError::new_err)?;
+        Ok(Self {
+            gpu: std::sync::Mutex::new(gpu),
+            owner: Arc::new(()),
+            stride: row.len(),
+            n,
+            dt: m.timestep(),
+            tick: w.state.tick,
+            state,
+        })
+    }
+}
+#[pymethods]
+impl CudaContacts {
+    #[getter]
+    fn device(&self) -> String {
+        self.gpu.lock().unwrap().name.clone()
+    }
+    fn snapshot(&self) -> ContactSnapshot {
+        ContactSnapshot {
+            owner: self.owner.clone(),
+            tick: self.tick,
+            state: self.state.clone(),
+        }
+    }
+    fn restore(&mut self, s: &ContactSnapshot) -> PyResult<()> {
+        if !Arc::ptr_eq(&self.owner, &s.owner) {
+            return Err(PyValueError::new_err("foreign CUDA contact snapshot"));
+        }
+        self.gpu
+            .get_mut()
+            .unwrap()
+            .reset(&s.state)
+            .map_err(PyRuntimeError::new_err)?;
+        self.tick = s.tick;
+        self.state.clone_from(&s.state);
+        Ok(())
+    }
+    fn observe(&self) -> Vec<Observation> {
+        let n = self.n;
+        self.state
+            .chunks_exact(self.stride)
+            .map(|x| {
+                let mut free = vec![];
+                let mut hits = vec![];
+                let count = x[2 * n + 2] as usize;
+                let (rows, out) = x[2 * n + 4..].split_at(count * BODY_WORDS);
+                for a in rows.chunks_exact(BODY_WORDS) {
+                    if a[16] > 0. {
+                        free.push((
+                            a[34] as usize,
+                            [a[0], a[1], a[2]],
+                            [a[3], a[4], a[5], a[6]],
+                            [a[7], a[8], a[9]],
+                            [a[10], a[11], a[12]],
+                        ))
+                    }
+                }
+                for a in out.chunks_exact(HIT_WORDS).take(x[2 * n + 3] as usize) {
+                    hits.push((
+                        a[0] as usize,
+                        a[1] as usize,
+                        [a[2], a[3], a[4]],
+                        [a[5], a[6], a[7]],
+                        a[8],
+                        [a[9], a[10], a[11]],
+                    ))
+                }
+                (
+                    (self.tick, x[..n].to_vec(), x[n..2 * n].to_vec()),
+                    free,
+                    hits,
+                )
+            })
+            .collect()
+    }
+    #[pyo3(signature=(actions,steps,efforts=None))]
+    fn step(
+        &mut self,
+        py: Python<'_>,
+        actions: Vec<Vec<f64>>,
+        steps: u32,
+        efforts: Option<Vec<Vec<f64>>>,
+    ) -> PyResult<Vec<Observation>> {
+        let count = self.state.len() / self.stride;
+        let n = self.n;
+        let valid = |rows: &Vec<Vec<f64>>| {
+            rows.len() == count
+                && rows
+                    .iter()
+                    .all(|a| a.len() == n && a.iter().all(|x| x.is_finite()))
+        };
+        if !(1..=512).contains(&steps)
+            || self.tick.checked_add(steps as u64).is_none()
+            || !valid(&actions)
+            || efforts.as_ref().is_some_and(|u| !valid(u))
+        {
+            return Err(PyValueError::new_err(
+                "invalid CUDA contact action batch or step count",
+            ));
+        }
+        let mut commands = vec![0.; count * 2 * n];
+        for (i, u) in actions.iter().enumerate() {
+            commands[i * 2 * n..i * 2 * n + n].copy_from_slice(u);
+            if let Some(e) = &efforts {
+                commands[i * 2 * n + n..(i + 1) * 2 * n].copy_from_slice(&e[i])
+            }
+        }
+        let dt = self.dt;
+        let gpu = self.gpu.get_mut().unwrap();
+        self.state = py
+            .allow_threads(|| gpu.step(&commands, count as u32, n as u32, steps, dt))
+            .map_err(PyRuntimeError::new_err)?;
+        self.tick += steps as u64;
         Ok(self.observe())
     }
 }

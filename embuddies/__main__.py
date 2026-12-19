@@ -41,7 +41,7 @@ def main():
     train.add_argument("--train", type=Path, nargs="+")
     train.add_argument("--test-xml", type=Path)
     train.add_argument("--warp-worlds", type=int, default=0)
-    train.add_argument("--cuda-physics",action="store_true",help="Rust CUDA articulated tracking, no contacts")
+    train.add_argument("--cuda-physics",action="store_true",help="Rust CUDA joint tracking, combine with --contacts for rigid contact")
     train.add_argument("--independent", action="store_true", help="Rust articulated tracking from JSON, no contacts")
     train.add_argument("--contacts", action="store_true", help="Rust rigid contact tracking with Engine JSON")
     a = parser.parse_args()

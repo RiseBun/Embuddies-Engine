@@ -45,7 +45,7 @@ python -m embuddies compile runs/base/edited.json runs/recompiled
 
 独立的 Rust NVPTX 后端与 CPU 共用关节方程，适用于无接触的关节跟踪训练。
 安装启用 CUDA 的原生包后，运行 `python -m embuddies train runs/gpu --cuda-physics --worlds 1024 --updates 10`。
-支持 PPO、行为克隆、耦合关节和前馈力矩。碰撞、自由物体与抓取仍使用 Rust CPU 接触后端。
+支持 PPO、行为克隆、耦合关节和前馈力矩。追加 `--contacts` 启用 Rust GPU 接触求解，支持球体、定向盒、组合刚体和摩擦反馈。
 [构建与验证](docs/cuda.md)
 
 ## Warp 与 Isaac Lab 对照

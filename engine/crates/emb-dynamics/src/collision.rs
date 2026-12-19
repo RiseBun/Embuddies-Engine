@@ -1,12 +1,23 @@
 //! Narrow phase for spheres and oriented boxes. Normals point from A to B.
 use super::*;
 #[derive(Clone)]
+#[cfg_attr(target_arch = "nvptx64", derive(Copy, Default))]
 pub(super) struct Shape {
     pub p: V,
     pub r: R,
     pub half: V,
     pub sphere: bool,
+    #[cfg(not(target_arch = "nvptx64"))]
     pub hull: Option<std::sync::Arc<crate::convex::Hull>>,
+}
+fn bounded(x: f64, h: f64) -> f64 {
+    if x < -h {
+        -h
+    } else if x > h {
+        h
+    } else {
+        x
+    }
 }
 impl Shape {
     fn radius(&self, d: V) -> f64 {
@@ -32,7 +43,7 @@ impl Shape {
                 point,
                 mul(
                     self.r[i],
-                    dot(sub(p, self.p), self.r[i]).clamp(-self.half[i], self.half[i]),
+                    bounded(dot(sub(p, self.p), self.r[i]), self.half[i]),
                 ),
             )
         }
@@ -43,7 +54,7 @@ pub(super) type Hit = (V, V, f64);
 fn ball(a: &Shape, b: &Shape) -> Vec<Hit> {
     let c = if b.sphere { b.p } else { b.closest(a.p) };
     let d = sub(c, a.p);
-    let l = dot(d, d).sqrt();
+    let l = root64(dot(d, d));
     let mut depth = a.half[0] - l + if b.sphere { b.half[0] } else { 0. };
     if depth < 0. {
         return vec![];
@@ -124,6 +135,7 @@ pub(super) fn hits(a: &Shape, b: &Shape) -> Vec<Hit> {
     if (0..3).any(|i| d[i].abs() > a.radius(ID[i]) + b.radius(ID[i])) {
         return vec![];
     }
+    #[cfg(not(target_arch = "nvptx64"))]
     if a.hull.is_some() || b.hull.is_some() {
         return crate::convex::collide(a, b);
     }
@@ -145,7 +157,7 @@ pub(super) fn hits(a: &Shape, b: &Shape) -> Vec<Hit> {
             3..=5 => b.r[i - 3],
             _ => cross(a.r[(i - 6) / 3], b.r[i % 3]),
         };
-        let len = dot(axis, axis).sqrt();
+        let len = root64(dot(axis, axis));
         if len < 1e-9 {
             continue;
         }
@@ -179,8 +191,11 @@ pub(super) fn hits(a: &Shape, b: &Shape) -> Vec<Hit> {
     let q = b.support(mul(normal, -1.));
     let w = sub(q, p);
     let c = dot(u, v);
-    let t = ((dot(w, u) - c * dot(w, v)) / (1. - c * c).max(1e-15)).clamp(-a.half[i], a.half[i]);
-    let s = (t * c - dot(w, v)).clamp(-b.half[j], b.half[j]);
+    let t = bounded(
+        (dot(w, u) - c * dot(w, v)) / (1. - c * c).max(1e-15),
+        a.half[i],
+    );
+    let s = bounded(t * c - dot(w, v), b.half[j]);
     vec![(
         mul(add(add(p, mul(u, t)), add(q, mul(v, s))), 0.5),
         normal,

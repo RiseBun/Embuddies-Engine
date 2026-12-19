@@ -108,6 +108,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(install_asset, m)?)?;
     m.add("HAS_CUDA_KERNEL", cuda::COMPILED)?;
     m.add_class::<cuda::CudaBatch>()?;
+    m.add_class::<cuda::CudaContacts>()?;
     m.add("HAS_MUJOCO", cfg!(feature = "reference"))?;
     #[cfg(feature = "reference")]
     reference::install(m)?;

@@ -108,3 +108,9 @@ pub unsafe extern "ptx-kernel" fn advance(
         *candidate.add(2 * base + n + j) = v[j];
     }
 }
+
+#[macro_use]
+mod fixed;
+use fixed::*;
+mod collision;
+mod contact;

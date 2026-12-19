@@ -44,6 +44,15 @@ with tempfile.TemporaryDirectory() as tmp:
         assert report["steps"]==16384 and report["physics_device"]==ppo["physics_device"]
         desk.simulate(True)
         assert desk.play["frames"][-1]["tick"]==480
+        desk.train("bc",1,"cuda_contacts",64)
+        proc,folder,_=desk.worker
+        if proc.wait(timeout=180)!=0:
+            raise RuntimeError((folder/"log").read_text()[-1200:])
+        report=desk.job()["report"]
+        assert report["contacts"] and report["physics"]=="emb-cuda"
+        assert report["steps"]==2048 and report["cylinder_proxy"]=="box"
+        assert "cylinder_48" not in report["collision_proxies"].values()
+        print("CUDA_CONTACT_STUDIO_OK",report["after"])
         print("CUDA_STUDIO_OK",report["physics_device"],report["device"])
     finally:
         desk.close()

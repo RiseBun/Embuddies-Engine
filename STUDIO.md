@@ -93,4 +93,4 @@ python -m embuddies.audit world.xml job-dir --backend rust
 启用 CUDA 的原生 Studio 在训练面板提供「Rust CUDA · 仅关节（无接触）」。选择 PPO 或行为克隆并设置 1–4096 个世界。
 建议先用 1024 个世界和 2 次更新验证。仅模拟固定基座的位置驱动关节，忽略自由物体及碰撞。
 查看报告中的 physics_device 确认物理设备，device 表示 PyTorch 设备。回放在 CPU 上执行。
-需要桌面、物体、夹爪相互作用时请选择「Rust · 接触动力学」。详见 [CUDA 验证](docs/cuda.md)。
+训练含桌面和自由物体的场景可选「Rust CUDA · 接触（圆柱用包围盒）」。建议从 64 个世界、1 次更新开始。每个世界最多 32 个球体或盒体碰撞体、32 个同时接触点，超限会拒绝整批步进。CPU 回放保留原场景几何，结果可能有差异。网格或高精度圆柱请选择「Rust · 接触动力学」。详见 [CUDA 验证](docs/cuda.md)。

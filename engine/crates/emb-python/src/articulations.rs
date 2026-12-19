@@ -176,7 +176,7 @@ type Collider = (
 );
 type Free = (usize, V, [f64; 4], V, V);
 type Reaction = (usize, usize, V, V, f64, V);
-type Observation = (View, Vec<Free>, Vec<Reaction>);
+pub(crate) type Observation = (View, Vec<Free>, Vec<Reaction>);
 #[pyclass]
 #[derive(Clone)]
 pub struct ContactBatch {
@@ -250,6 +250,15 @@ impl ContactBatch {
             worlds: vec![world; count],
             workers,
         })
+    }
+    #[pyo3(signature=(count,ordinal=0))]
+    fn cuda(&self, count: usize, ordinal: i32) -> PyResult<crate::cuda::CudaContacts> {
+        if self.worlds.len() != 1 {
+            return Err(PyValueError::new_err(
+                "CUDA requires a single world template",
+            ));
+        }
+        crate::cuda::CudaContacts::create(&self.worlds[0], count, ordinal)
     }
     fn snapshot(&self) -> Self {
         self.clone()

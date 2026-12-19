@@ -35,7 +35,7 @@ def run(
 ):
     from ._native import HAS_MUJOCO
     if cuda_physics:
-        if independent or contacts or warp_worlds:
+        if independent or warp_worlds:
             raise ValueError("select one physics backend")
         independent="cuda"
         if worlds is None:
@@ -45,7 +45,7 @@ def run(
             raise ValueError("native training expects Engine JSON, use the reference build for MJCF")
         contacts = True
     if contacts:
-        independent = "contacts"
+        independent = "cuda_contacts" if cuda_physics else "contacts"
     if independent and warp_worlds:
         raise ValueError("independent and warp are exclusive")
     if device == "auto":
@@ -97,7 +97,7 @@ def _train(out, dof, updates, seed, mode, device, train, test_xml, warp_worlds, 
 
     if updates < 1 or bool(train) != bool(test_xml):
         raise ValueError("positive updates and paired train/test paths required")
-    if independent == "contacts" and not train:
+    if independent in ("contacts","cuda_contacts") and not train:
         train = [make(0, 0.15)]
     paths = train or [make(i, l) for i, l in enumerate([0.13, 0.15, 0.17, 0.19][:n])]
     evaluation = test_xml or make(4, 0.16)
@@ -123,9 +123,9 @@ def _train(out, dof, updates, seed, mode, device, train, test_xml, warp_worlds, 
             if independent=="cuda":
                 from .dynamics import CudaReach
                 backend=CudaReach
-            if independent == "contacts":
+            if independent in ("contacts","cuda_contacts"):
                 from .contact import ContactReach
-                backend = ContactReach
+                backend = lambda paths: ContactReach(paths, cuda=independent=="cuda_contacts")
         env = backend([paths[i % len(paths)] for i in range(n)])
         test = (
             env
@@ -229,7 +229,7 @@ def _train(out, dof, updates, seed, mode, device, train, test_xml, warp_worlds, 
             contact_response=getattr(env,"contact_response",None),
             collision_proxies=getattr(env,"collision_proxies",{}),
             cylinder_proxy=getattr(env, 'cylinder_proxy', None),
-            contacts=independent == "contacts" or not independent,
+            contacts=independent in ("contacts","cuda_contacts") or not independent,
             eval_sha256=eval_digest,
             policy_sha256=hashlib.sha256((out / "policy.pt").read_bytes()).hexdigest(),
             before=before,
@@ -242,7 +242,7 @@ def _train(out, dof, updates, seed, mode, device, train, test_xml, warp_worlds, 
             steps=n * T * updates,
             eval_worlds=n,
             physics_device=getattr(env,"physics_device",None),
-            physics="emb-cuda" if independent=="cuda" else "emb-dynamics" if independent else "warp" if warp_worlds else "rust",
+            physics="emb-cuda" if independent in ("cuda","cuda_contacts") else "emb-dynamics" if independent else "warp" if warp_worlds else "rust",
         )
         if hashlib.sha256(Path(evaluation).read_bytes()).hexdigest() != eval_digest:
             raise ValueError("evaluation model changed during training")

@@ -5,8 +5,7 @@ one fixed-base tree in FP64 including gravity, Coriolis forces, joint limits,
 armature, damping, bounded PD plus feedforward, and unit-ratio coupling. Each
 world may have different parameters but the same joint count and timestep.
 Supported inputs are 1–12 joints, standard gravity and hinge limits within
-±64 rad. No contacts, free props, rendering or CUDA differentiable simulation.
-The CPU contact backend remains the path for manipulation.
+±64 rad. The joint kernel excludes contacts. See Contact dynamics below for the second kernel.
 
 ## Build
 
@@ -60,7 +59,7 @@ python /path/to/scripts/verify_native_cuda.py
 The trainer limits batches to 4096. The lower-level interface supports
 16384 worlds and 1–512 steps per call. Use smaller horizons on display GPUs.
 The report distinguishes physics_device (driver device) from device (policy
-and optimizer). Training does not exercise environmental contacts. Studio
+and optimizer). Add --contacts to include environmental contacts. Studio
 uses CPU simulation to replay the resulting policy.
 
 ```python
@@ -83,3 +82,40 @@ trials of eight ten-tick intervals, including dispatch and host round trips.
 Compare cpu4 and cuda for identical list APIs. cuda_packed is a separate
 measurement with prepacked inputs and binary output. Timings exclude model
 creation, JIT, policy inference and rendering. Small batches can favor the CPU.
+
+## Contact dynamics
+
+The second PTX entry advances free bodies together with driven links. The CPU
+and GPU share the box SAT, face clipping, sphere tests, articulated effective
+mass, normal impulse, Coulomb friction disk and 24-sweep iterative solve.
+A scene can set contact_response stiffness and damping. Each thread owns one
+world. Static or moving boxes and spheres may be combined on one free body.
+The API reports final-tick impulses on body B in world coordinates.
+
+```python
+from embuddies.contact import ContactWorld
+from embuddies.cuda_contact_audit import fixture
+
+sim = ContactWorld(fixture(.8), count=128, cuda=True)
+sim.step([[0, .019, .019]]*128, 200)
+saved = sim.snapshot()
+for i in range(1, 51):
+    state = sim.step([[.002*i, .019, .019], [0,0,0]]*64, 10)
+print(state[0]["bodies"]["payload"]["pos"], state[1]["bodies"]["payload"]["pos"])
+sim.restore(saved)
+```
+
+Run `python -m embuddies.cuda_contact_audit contacts.json` to check paired
+grasp/release, zero friction, compliant drops, replay, and transactional overflow.
+Run `python -m embuddies train runs/contact --cuda-physics --contacts --worlds 64 --updates 2`
+for tracking. Supply --train and --test-xml with Engine JSON paths for custom
+scenes. The tracking reward measures joint error, not grasp success.
+
+Limits per world are 0–12 joints, 32 sphere/box colliders and 32 concurrent
+contact points. One template per batch, 1–4096 worlds and 1–512 ticks per
+call. Invalid actions, overflow or nonfinite output abort the entire step.
+Use the CPU backend for hulls, meshes and cylinders. For cylindrical parts,
+Studio's CUDA contact training explicitly uses box proxies and records them
+in contact-scene.json and report.json. The authored scene and CPU playback
+retain their original collision representation. The Python API requires
+cylinder_proxy="box" in the scene to request the same approximation.

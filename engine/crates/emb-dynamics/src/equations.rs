@@ -32,6 +32,7 @@ fn spin(axis: V, q: f64, v: V) -> V {
     )
 }
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(target_arch = "nvptx64", derive(Default))]
 pub struct Link {
     pub parent: Option<usize>,
     pub slide: bool,

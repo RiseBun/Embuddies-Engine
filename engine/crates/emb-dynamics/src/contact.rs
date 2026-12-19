@@ -5,9 +5,11 @@ use super::{
     *,
 };
 #[derive(Clone, Debug)]
+#[cfg_attr(target_arch = "nvptx64", derive(Copy, Default))]
 pub struct Body {
     pub link: Option<usize>,
     pub sphere: bool,
+    #[cfg(not(target_arch = "nvptx64"))]
     pub hull: Option<std::sync::Arc<crate::convex::Hull>>,
     /// Optional local center and full inertia about it. v is COM velocity.
     pub inertial: Option<(V, R)>,
@@ -24,7 +26,7 @@ fn basis([s, x, y, z]: [f64; 4]) -> R {
     ID.map(|e| add(e, mul(cross(u, add(cross(u, e), mul(e, s))), 2.)))
 }
 fn normalize(q: &mut [f64; 4]) -> Result<(), &'static str> {
-    let len = q.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let len = root64(q.iter().map(|x| x * x).sum::<f64>());
     if !len.is_finite() || len < 1e-10 {
         return Err("invalid orientation");
     }
@@ -40,6 +42,7 @@ impl Body {
             r: basis(self.quat),
             half: self.half,
             sphere: self.sphere,
+            #[cfg(not(target_arch = "nvptx64"))]
             hull: self.hull.clone(),
         };
         if let Some(i) = self.link {
@@ -53,28 +56,34 @@ impl Body {
             .map_or(self.p, |(c, _)| add(self.p, rotate(basis(self.quat), c)))
     }
     fn inertia(&self) -> V {
+        #[cfg(not(target_arch = "nvptx64"))]
         if self.hull.as_ref().is_some_and(|h| h.cylinder) {
             let r2 = self.half[0] * self.half[0];
-            let xy = self.mass * (r2 / 4. + self.half[2].powi(2) / 3.);
+            let xy = self.mass * (r2 / 4. + (self.half[2] * self.half[2]) / 3.);
             return [xy, xy, self.mass * r2 / 2.];
         }
         if self.sphere {
-            return [0.4 * self.mass * self.half[0].powi(2); 3];
+            return [0.4 * self.mass * (self.half[0] * self.half[0]); 3];
         }
-        std::array::from_fn(|i| {
-            self.mass * (self.half[(i + 1) % 3].powi(2) + self.half[(i + 2) % 3].powi(2)) / 3.
+        core::array::from_fn(|i| {
+            self.mass
+                * ((self.half[(i + 1) % 3] * self.half[(i + 1) % 3])
+                    + (self.half[(i + 2) % 3] * self.half[(i + 2) % 3]))
+                / 3.
         })
     }
     fn inv(&self, x: V) -> V {
         let r = basis(self.quat);
         if let Some((_, inertia)) = self.inertial {
             let mut b = r.map(|e| dot(x, e));
-            let mut m = inertia.concat();
-            solve(&mut m, &mut b, 3).expect("validated inertia");
+            let mut m: [f64; 9] = core::array::from_fn(|i| inertia[i / 3][i % 3]);
+            if solve(&mut m, &mut b, 3).is_err() {
+                return [f64::NAN; 3];
+            }
             return rotate(r, b);
         }
         let inertia = self.inertia();
-        rotate(r, std::array::from_fn(|i| dot(x, r[i]) / inertia[i]))
+        rotate(r, core::array::from_fn(|i| dot(x, r[i]) / inertia[i]))
     }
     fn integrate(&mut self, h: f64) -> Result<(), &'static str> {
         let r = basis(self.quat);
@@ -83,7 +92,7 @@ impl Body {
         let momentum = if let Some((_, tensor)) = self.inertial {
             rotate(r, rotate(tensor, r.map(|e| dot(e, self.w))))
         } else {
-            rotate(r, std::array::from_fn(|i| dot(self.w, r[i]) * inertia[i]))
+            rotate(r, core::array::from_fn(|i| dot(self.w, r[i]) * inertia[i]))
         };
         let [s, x, y, z] = self.quat;
         let u = [x, y, z];
@@ -108,6 +117,7 @@ impl Body {
     }
 }
 #[derive(Clone, Debug)]
+#[cfg_attr(target_arch = "nvptx64", derive(Copy, Default))]
 pub struct Contact {
     pub a: usize,
     pub b: usize,
@@ -119,6 +129,7 @@ pub struct Contact {
 /// Local geometry placement. Several collision cells can share one authored
 /// part; all parts of a free assembly share one dynamic state and COM.
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(target_arch = "nvptx64", derive(Default))]
 pub struct Mount {
     pub owner: usize,
     pub part: usize,
@@ -126,22 +137,28 @@ pub struct Mount {
     pub offset: V,
     pub quat: [f64; 4],
 }
+#[cfg(not(target_arch = "nvptx64"))]
+type SceneList<T> = Vec<T>;
+#[cfg(not(target_arch = "nvptx64"))]
 fn mounted_shapes(bodies: &[Body], mounts: &[Mount], frames: &[Frame]) -> Vec<Shape> {
-    bodies
-        .iter()
-        .zip(mounts)
-        .map(|(b, m)| {
-            let mut shape = b.shape(frames);
-            let root = &bodies[m.owner];
-            if root.mass > 0. {
-                let r = basis(root.quat);
-                shape.p = add(root.p, rotate(r, m.offset));
-                shape.r = basis(m.quat).map(|e| rotate(r, e));
-            }
-            shape
-        })
-        .collect()
+    let mut result = Vec::with_capacity(bodies.len());
+    place(bodies, mounts, frames, &mut result);
+    result
 }
+fn place(bodies: &[Body], mounts: &[Mount], frames: &[Frame], out: &mut SceneList<Shape>) {
+    out.clear();
+    for (b, m) in bodies.iter().zip(mounts) {
+        let mut shape = b.shape(frames);
+        let root = &bodies[m.owner];
+        if root.mass > 0. {
+            let r = basis(root.quat);
+            shape.p = add(root.p, rotate(r, m.offset));
+            shape.r = basis(m.quat).map(|e| rotate(r, e));
+        }
+        out.push(shape);
+    }
+}
+#[cfg(not(target_arch = "nvptx64"))]
 #[derive(Clone)]
 pub struct World {
     pub(crate) model: Model,
@@ -151,6 +168,7 @@ pub struct World {
     pub contacts: Vec<Contact>,
     compliance: Option<[f64; 2]>,
 }
+#[cfg_attr(target_arch = "nvptx64", derive(Clone, Copy, Default))]
 struct Row {
     j: Vec<f64>,
     delta: Vec<f64>,
@@ -159,6 +177,7 @@ struct Row {
     angular: [V; 2],
     den: f64,
 }
+#[cfg_attr(target_arch = "nvptx64", derive(Clone, Copy, Default))]
 struct Constraint {
     rows: [Row; 3],
     lambda: V,
@@ -184,7 +203,7 @@ fn backsolve(l: &[f64], mut x: Vec<f64>) -> Vec<f64> {
     x
 }
 impl Row {
-    fn new(model: &Model, f: &[Frame], l: &[f64], pair: [&Body; 2], p: V, dir: V) -> Self {
+    fn new(model: &Equations, f: &[Frame], l: &[f64], pair: [&Body; 2], p: V, dir: V) -> Self {
         let mut j = vec![0.; f.len()];
         let mut den = 0.;
         let mut arms = [[0.; 3]; 2];
@@ -212,7 +231,7 @@ impl Row {
             }
         }
         let delta = backsolve(l, j.clone());
-        den += delta.iter().zip(&j).map(|(x, y)| x * y).sum::<f64>();
+        den += delta.iter().zip(j.iter()).map(|(x, y)| x * y).sum::<f64>();
         Self {
             j,
             delta,
@@ -233,7 +252,7 @@ impl Row {
         x
     }
     fn apply(&self, bodies: &mut [Body], pair: [usize; 2], v: &mut [f64], lambda: f64) {
-        for (a, b) in v.iter_mut().zip(&self.delta) {
+        for (a, b) in v.iter_mut().zip(self.delta.iter()) {
             *a += lambda * b
         }
         for (i, k) in pair.into_iter().enumerate() {
@@ -248,6 +267,7 @@ impl Row {
         }
     }
 }
+#[cfg(not(target_arch = "nvptx64"))]
 impl World {
     pub fn new(model: Model, mut bodies: Vec<Body>) -> Result<Self, &'static str> {
         if bodies.len() > 512 {
@@ -336,7 +356,7 @@ impl World {
     pub fn part_count(&self) -> usize {
         self.mounts.last().map_or(0, |m| m.part + 1)
     }
-    pub(super) fn shapes(&self) -> Vec<Shape> {
+    pub(super) fn shapes(&self) -> SceneList<Shape> {
         let mut frames = vec![self.model.root(); self.model.links.len()];
         self.model.frames(&self.state, &mut frames);
         mounted_shapes(&self.bodies, &self.mounts, &frames)
@@ -390,8 +410,12 @@ impl World {
         for (i, a) in self.mounts.iter().enumerate() {
             for (j, b) in self.mounts.iter().enumerate().skip(i + 1) {
                 if a.owner == b.owner
-                    || Self::excluded(&self.mounts, &self.bodies, i, j)
-                    || Self::ignored(&self.model, &self.bodies[a.owner], &self.bodies[b.owner])
+                    || excluded(&self.mounts, &self.bodies, i, j)
+                    || ignored(
+                        &self.model.equations(),
+                        &self.bodies[a.owner],
+                        &self.bodies[b.owner],
+                    )
                 {
                     continue;
                 }
@@ -401,21 +425,6 @@ impl World {
             }
         }
         depth
-    }
-    fn excluded(mounts: &[Mount], bodies: &[Body], i: usize, j: usize) -> bool {
-        [(i, j), (j, i)].iter().any(|&(a, b)| {
-            mounts[a]
-                .exclude_link
-                .is_some_and(|k| bodies[b].link == Some(k))
-        })
-    }
-    fn ignored(model: &Model, x: &Body, y: &Body) -> bool {
-        x.mass == 0.
-            && y.mass == 0.
-            && (x.link == y.link
-                || x.link.zip(y.link).is_some_and(|(i, j)| {
-                    model.links[i].parent == Some(j) || model.links[j].parent == Some(i)
-                }))
     }
     pub fn bodies(&self) -> &[Body] {
         &self.bodies
@@ -434,105 +443,16 @@ impl World {
         let mut contacts = vec![];
         let m = &self.model;
         m.integrate(&mut self.state, u, effort, steps, |f, l, v| {
-            let h = m.dt;
-            for b in &mut bodies {
-                if b.mass > 0. {
-                    b.v = add(b.v, mul(m.gravity, h))
-                }
-            }
-            let shapes = mounted_shapes(&bodies, &self.mounts, f);
-            let mut constraints = vec![];
-            for a in 0..bodies.len() {
-                for b in a + 1..bodies.len() {
-                    let [i, j] = [self.mounts[a].owner, self.mounts[b].owner];
-                    let x = &bodies[i];
-                    let y = &bodies[j];
-                    if i == j
-                        || Self::excluded(&self.mounts, &bodies, a, b)
-                        || Self::ignored(m, x, y)
-                    {
-                        continue;
-                    }
-                    for (point, n, depth) in hits(&shapes[a], &shapes[b]) {
-                        let t = cross(n, if n[0].abs() < 0.8 { ID[0] } else { ID[1] });
-                        let t = mul(t, 1. / dot(t, t).sqrt());
-                        let rows = [n, t, cross(n, t)].map(|d| Row::new(m, f, l, [x, y], point, d));
-                        if rows[0].den < 1e-12 {
-                            continue;
-                        }
-                        // Implicit Kelvin-Voigt normal response. Use the accumulated
-                        // impulse in the residual so iterations do not harden the spring.
-                        let (bias, softness) = match self.compliance {
-                            Some([k, d]) => (depth * k / (d + h * k), 1. / (h * (d + h * k))),
-                            None => ((0.18 * (depth - 1e-5).max(0.) / h).min(1.), 0.),
-                        };
-                        constraints.push(Constraint {
-                            rows,
-                            mu: (bodies[a].friction * bodies[b].friction).sqrt(),
-                            lambda: [0.; 3],
-                            bias,
-                            softness,
-                            hit: Contact {
-                                a,
-                                b,
-                                point,
-                                normal: n,
-                                depth,
-                                impulse: [0.; 3],
-                            },
-                        });
-                    }
-                }
-            }
-            for _ in 0..24 {
-                let mut change = 0.0_f64;
-                for c in &mut constraints {
-                    let previous = c.lambda;
-                    let pair = [self.mounts[c.hit.a].owner, self.mounts[c.hit.b].owner];
-                    let r = &c.rows[0];
-                    let old = c.lambda[0];
-                    c.lambda[0] = (old
-                        + (c.bias - r.speed(&bodies, pair, v) - c.softness * old)
-                            / (r.den + c.softness))
-                        .max(0.);
-                    r.apply(&mut bodies, pair, v, c.lambda[0] - old);
-                    let old = c.lambda;
-                    for i in 1..3 {
-                        let r = &c.rows[i];
-                        if r.den > 1e-12 {
-                            c.lambda[i] -= r.speed(&bodies, pair, v) / r.den
-                        }
-                    }
-                    let length = c.lambda[1].hypot(c.lambda[2]);
-                    let bound = c.mu * c.lambda[0];
-                    for i in 1..3 {
-                        if length > bound {
-                            c.lambda[i] *= bound / length
-                        }
-                        c.rows[i].apply(&mut bodies, pair, v, c.lambda[i] - old[i])
-                    }
-                    for i in 0..3 {
-                        change = change.max((c.lambda[i] - previous[i]).abs())
-                    }
-                }
-                if change < 1e-12 {
-                    break;
-                }
-            }
-            contacts.clear();
-            for mut c in constraints {
-                for i in 0..3 {
-                    c.hit.impulse = add(c.hit.impulse, mul(c.rows[i].dir, c.lambda[i]))
-                }
-                c.hit.a = self.mounts[c.hit.a].part;
-                c.hit.b = self.mounts[c.hit.b].part;
-                contacts.push(c.hit)
-            }
-            for b in &mut bodies {
-                if b.mass > 0. {
-                    b.integrate(h)?
-                }
-            }
+            resolve(
+                &m.equations(),
+                f,
+                l,
+                v,
+                &mut bodies,
+                &self.mounts,
+                self.compliance,
+                &mut contacts,
+            )?;
             Ok(())
         })?;
         self.bodies = bodies;
@@ -540,3 +460,156 @@ impl World {
         Ok(())
     }
 }
+fn excluded(mounts: &[Mount], bodies: &[Body], i: usize, j: usize) -> bool {
+    [(i, j), (j, i)].iter().any(|&(a, b)| {
+        mounts[a]
+            .exclude_link
+            .is_some_and(|k| bodies[b].link == Some(k))
+    })
+}
+fn ignored(model: &Equations, x: &Body, y: &Body) -> bool {
+    x.mass == 0.
+        && y.mass == 0.
+        && (x.link == y.link
+            || x.link.zip(y.link).is_some_and(|(i, j)| {
+                model.links[i].parent == Some(j) || model.links[j].parent == Some(i)
+            }))
+}
+
+fn tangent_norm(a: f64, b: f64) -> f64 {
+    #[cfg(not(target_arch = "nvptx64"))]
+    {
+        a.hypot(b)
+    }
+    #[cfg(target_arch = "nvptx64")]
+    {
+        let r = a.abs().max(b.abs());
+        if r == 0. {
+            0.
+        } else {
+            r * root64((a / r) * (a / r) + (b / r) * (b / r))
+        }
+    }
+}
+fn resolve(
+    m: &Equations,
+    f: &[Frame],
+    l: &[f64],
+    v: &mut [f64],
+    bodies: &mut [Body],
+    mounts: &[Mount],
+    compliance: Option<[f64; 2]>,
+    contacts: &mut SceneList<Contact>,
+    #[cfg(target_arch = "nvptx64")] shapes: &mut SceneList<Shape>,
+    #[cfg(target_arch = "nvptx64")] constraints: &mut SceneList<Constraint>,
+) -> Result<(), &'static str> {
+    let h = m.dt;
+    for b in bodies.iter_mut() {
+        if b.mass > 0. {
+            b.v = add(b.v, mul(m.gravity, h))
+        }
+    }
+    #[cfg(not(target_arch = "nvptx64"))]
+    let shapes = mounted_shapes(bodies, mounts, f);
+    #[cfg(not(target_arch = "nvptx64"))]
+    let mut constraints = SceneList::new();
+    #[cfg(target_arch = "nvptx64")]
+    {
+        place(bodies, mounts, f, shapes);
+        constraints.clear();
+    }
+    for a in 0..bodies.len() {
+        for b in a + 1..bodies.len() {
+            let [i, j] = [mounts[a].owner, mounts[b].owner];
+            let x = &bodies[i];
+            let y = &bodies[j];
+            if i == j || excluded(mounts, bodies, a, b) || ignored(m, x, y) {
+                continue;
+            }
+            for (point, n, depth) in hits(&shapes[a], &shapes[b]) {
+                let t = cross(n, if n[0].abs() < 0.8 { ID[0] } else { ID[1] });
+                let t = mul(t, 1. / root64(dot(t, t)));
+                let rows = [n, t, cross(n, t)].map(|d| Row::new(m, f, l, [x, y], point, d));
+                if rows[0].den < 1e-12 {
+                    continue;
+                }
+                // Implicit Kelvin-Voigt normal response. Use the accumulated
+                // impulse in the residual so iterations do not harden the spring.
+                let (bias, softness) = match compliance {
+                    Some([k, d]) => (depth * k / (d + h * k), 1. / (h * (d + h * k))),
+                    None => ((0.18 * (depth - 1e-5).max(0.) / h).min(1.), 0.),
+                };
+                #[cfg(target_arch = "nvptx64")]
+                if constraints.len() == MAX_HITS {
+                    return Err("contact capacity");
+                }
+                constraints.push(Constraint {
+                    rows,
+                    mu: root64(bodies[a].friction * bodies[b].friction),
+                    lambda: [0.; 3],
+                    bias,
+                    softness,
+                    hit: Contact {
+                        a,
+                        b,
+                        point,
+                        normal: n,
+                        depth,
+                        impulse: [0.; 3],
+                    },
+                });
+            }
+        }
+    }
+    for _ in 0..24 {
+        let mut change = 0.0_f64;
+        for c in constraints.iter_mut() {
+            let previous = c.lambda;
+            let pair = [mounts[c.hit.a].owner, mounts[c.hit.b].owner];
+            let r = &c.rows[0];
+            let old = c.lambda[0];
+            c.lambda[0] = (old
+                + (c.bias - r.speed(bodies, pair, v) - c.softness * old) / (r.den + c.softness))
+                .max(0.);
+            r.apply(bodies, pair, v, c.lambda[0] - old);
+            let old = c.lambda;
+            for i in 1..3 {
+                let r = &c.rows[i];
+                if r.den > 1e-12 {
+                    c.lambda[i] -= r.speed(bodies, pair, v) / r.den
+                }
+            }
+            let length = tangent_norm(c.lambda[1], c.lambda[2]);
+            let bound = c.mu * c.lambda[0];
+            for i in 1..3 {
+                if length > bound {
+                    c.lambda[i] *= bound / length
+                }
+                c.rows[i].apply(bodies, pair, v, c.lambda[i] - old[i])
+            }
+            for i in 0..3 {
+                change = change.max((c.lambda[i] - previous[i]).abs())
+            }
+        }
+        if change < 1e-12 {
+            break;
+        }
+    }
+    contacts.clear();
+    for c in constraints.iter_mut() {
+        for i in 0..3 {
+            c.hit.impulse = add(c.hit.impulse, mul(c.rows[i].dir, c.lambda[i]))
+        }
+        c.hit.a = mounts[c.hit.a].part;
+        c.hit.b = mounts[c.hit.b].part;
+        contacts.push(c.hit.clone())
+    }
+    for b in bodies.iter_mut() {
+        if b.mass > 0. {
+            b.integrate(h)?
+        }
+    }
+    Ok(())
+}
+
+include!("contact_device.rs");
