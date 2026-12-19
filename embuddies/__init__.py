@@ -104,7 +104,7 @@ class World:
                 scene["dt"] = timestep
             joints, labels, spec = compile_contact(scene)
             self.joints, self.labels = tuple(joints), tuple(labels)
-            self.free_bodies = tuple(label[0] for label, collider in zip(labels, spec[2]) if collider[3] > 0)
+            self.free_bodies = tuple(b["id"] for b in scene["bodies"] if b.get("joint",{}).get("type") == "free")
             self.task = deepcopy(scene.get("task", {}))
             self._origin = scene.get("camera", [0,-1,0.9])
             self._axes = scene.get("axes", [1,0,0,0,0.6,0.8])

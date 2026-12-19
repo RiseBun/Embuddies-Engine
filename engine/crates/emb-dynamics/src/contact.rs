@@ -116,11 +116,37 @@ pub struct Contact {
     pub depth: f64,
     pub impulse: V,
 }
+/// Local geometry placement. Several collision cells can share one authored
+/// part; all parts of a free assembly share one dynamic state and COM.
+#[derive(Clone, Copy, Debug)]
+pub struct Mount {
+    pub owner: usize,
+    pub part: usize,
+    pub offset: V,
+    pub quat: [f64; 4],
+}
+fn mounted_shapes(bodies: &[Body], mounts: &[Mount], frames: &[Frame]) -> Vec<Shape> {
+    bodies
+        .iter()
+        .zip(mounts)
+        .map(|(b, m)| {
+            let mut shape = b.shape(frames);
+            let root = &bodies[m.owner];
+            if root.mass > 0. {
+                let r = basis(root.quat);
+                shape.p = add(root.p, rotate(r, m.offset));
+                shape.r = basis(m.quat).map(|e| rotate(r, e));
+            }
+            shape
+        })
+        .collect()
+}
 #[derive(Clone)]
 pub struct World {
     model: Model,
     pub state: State,
     bodies: Vec<Body>,
+    mounts: std::sync::Arc<[Mount]>,
     pub contacts: Vec<Contact>,
     compliance: Option<[f64; 2]>,
 }
@@ -265,6 +291,14 @@ impl World {
             normalize(&mut b.quat)?;
         }
         Ok(Self {
+            mounts: (0..bodies.len())
+                .map(|i| Mount {
+                    owner: i,
+                    part: i,
+                    offset: [0.; 3],
+                    quat: [1., 0., 0., 0.],
+                })
+                .collect(),
             state: model.zero(),
             model,
             bodies,
@@ -272,10 +306,38 @@ impl World {
             compliance: None,
         })
     }
+    pub fn with_mounts(mut self, mut mounts: Vec<Mount>) -> Result<Self, &'static str> {
+        if mounts.len() != self.bodies.len() {
+            return Err("missing collider placement");
+        }
+        for i in 0..mounts.len() {
+            let m = mounts[i];
+            let b = &self.bodies[i];
+            if m.owner > i
+                || mounts[m.owner].owner != m.owner
+                || (m.owner != i
+                    && (b.mass != 0. || b.link.is_some() || self.bodies[m.owner].mass <= 0.))
+                || (i == 0 && m.part != 0)
+                || (i > 0 && !(mounts[i - 1].part..=mounts[i - 1].part + 1).contains(&m.part))
+                || !m.offset.iter().all(|x| x.is_finite())
+            {
+                return Err("invalid compound placement");
+            }
+            normalize(&mut mounts[i].quat)?;
+        }
+        self.mounts = mounts.into();
+        Ok(self)
+    }
+    pub fn part(&self, collider: usize) -> usize {
+        self.mounts[collider].part
+    }
+    pub fn part_count(&self) -> usize {
+        self.mounts.last().map_or(0, |m| m.part + 1)
+    }
     pub(super) fn shapes(&self) -> Vec<Shape> {
         let mut frames = vec![self.model.root(); self.model.links.len()];
         self.model.frames(&self.state, &mut frames);
-        self.bodies.iter().map(|b| b.shape(&frames)).collect()
+        mounted_shapes(&self.bodies, &self.mounts, &frames)
     }
     /// Derive a read-only replay world without touching live state or its snapshots.
     pub fn replay(&self, q: &[f64]) -> Result<Self, &'static str> {
@@ -323,9 +385,11 @@ impl World {
     pub fn initial_penetration(&self) -> f64 {
         let shapes = self.shapes();
         let mut depth = 0.0_f64;
-        for (i, a) in self.bodies.iter().enumerate() {
-            for (j, b) in self.bodies.iter().enumerate().skip(i + 1) {
-                if Self::ignored(&self.model, a, b) {
+        for (i, a) in self.mounts.iter().enumerate() {
+            for (j, b) in self.mounts.iter().enumerate().skip(i + 1) {
+                if a.owner == b.owner
+                    || Self::ignored(&self.model, &self.bodies[a.owner], &self.bodies[b.owner])
+                {
                     continue;
                 }
                 for (_, _, d) in hits(&shapes[i], &shapes[j]) {
@@ -357,13 +421,14 @@ impl World {
                     b.v = add(b.v, mul(m.gravity, h))
                 }
             }
-            let shapes: Vec<_> = bodies.iter().map(|b| b.shape(f)).collect();
+            let shapes = mounted_shapes(&bodies, &self.mounts, f);
             let mut constraints = vec![];
             for a in 0..bodies.len() {
                 for b in a + 1..bodies.len() {
-                    let x = &bodies[a];
-                    let y = &bodies[b];
-                    if Self::ignored(m, x, y) {
+                    let [i, j] = [self.mounts[a].owner, self.mounts[b].owner];
+                    let x = &bodies[i];
+                    let y = &bodies[j];
+                    if i == j || Self::ignored(m, x, y) {
                         continue;
                     }
                     for (point, n, depth) in hits(&shapes[a], &shapes[b]) {
@@ -381,7 +446,7 @@ impl World {
                         };
                         constraints.push(Constraint {
                             rows,
-                            mu: (x.friction * y.friction).sqrt(),
+                            mu: (bodies[a].friction * bodies[b].friction).sqrt(),
                             lambda: [0.; 3],
                             bias,
                             softness,
@@ -401,7 +466,7 @@ impl World {
                 let mut change = 0.0_f64;
                 for c in &mut constraints {
                     let previous = c.lambda;
-                    let pair = [c.hit.a, c.hit.b];
+                    let pair = [self.mounts[c.hit.a].owner, self.mounts[c.hit.b].owner];
                     let r = &c.rows[0];
                     let old = c.lambda[0];
                     c.lambda[0] = (old
@@ -437,6 +502,8 @@ impl World {
                 for i in 0..3 {
                     c.hit.impulse = add(c.hit.impulse, mul(c.rows[i].dir, c.lambda[i]))
                 }
+                c.hit.a = self.mounts[c.hit.a].part;
+                c.hit.b = self.mounts[c.hit.b].part;
                 contacts.push(c.hit)
             }
             for b in &mut bodies {

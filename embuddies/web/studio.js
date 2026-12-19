@@ -30,7 +30,7 @@ for(const b of document.querySelectorAll('nav button'))b.onclick=()=>{tab(b.data
 function choose(b,p,btn){
  selected=p;$('finish').value=p.finish||'auto';$('draft').hidden=true;if(loaded===S.key)viewport?.select(p.id);
  document.querySelectorAll('#tree button').forEach(x=>x.classList.toggle('chosen',btn===x));
- $('part').textContent=p.id;$('body').textContent=b.id+' · '+p.kind+' · 刚体质量 '+num(b.mass)+' kg'+({cylinder_box:' · 旧版盒体近似',mesh_box:' · 旧版盒体近似',cylinder_48:' · 48 边圆柱接触',convex_hull:' · 凸包接触（填平凹陷）'}[S.proxies?.[p.id]]||'');
+ $('part').textContent=p.id;$('body').textContent=b.id+' · '+p.kind+' · 刚体质量 '+num(b.mass)+' kg'+({cylinder_box:' · 旧版盒体近似',mesh_box:' · 旧版盒体近似',cylinder_48:' · 48 边圆柱接触',convex_cells:' · Rust 多凸体接触',convex_hull:' · 凸包接触（填平凹陷）'}[S.proxies?.[p.id]]||'');
  $('color').value=paint(p.color);$('scale').value=1;$('density').value=p.density;$('friction').value=p.friction;
  for(const [key,vec] of [['position',p.pos],['origin',b.pos]])$(key).replaceChildren(...vec.map((v,i)=>{
  const label=el('label','XYZ'[i]),input=el('input');input.type='number';input.step=.01;input.value=v;label.append(input);return label

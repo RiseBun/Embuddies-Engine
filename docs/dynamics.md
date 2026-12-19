@@ -43,17 +43,26 @@ world.restore(start)
 Supply a static support explicitly. No implicit infinite plane. Body rotations
 use normalized wxyz, dimensions use metres, angular velocity is world-frame.
 Supported collision geometry includes oriented boxes, spheres, cylinders and
-convex envelopes of closed triangle meshes and sweeps. Cylinders have analytic
+convex partitions of closed triangle meshes and sweeps. Cylinders have analytic
 inertia, sensor rays, sphere contacts and fully supported box-face contacts.
 Other contacts use an inscribed 48-sided prism (radial deficit at most
 1 - cos(pi/48), or 0.214% of radius). Explicit legacy cylinder_proxy="box"
-preserves the old approximation. For meshes, SciPy computes hull topology once
-during compilation, Rust checks face consistency and applies separating-axis
-tests, edge clipping and contact reduction. A hull may contain at most 512
-vertices. Use small collision meshes for throughput. A single hull fills
-concavities. Rust integrates mass and inertia from the original closed surface,
-including off-center COMs. Free bodies support one part, with linear velocity
-at COM, pose at the body origin and angular velocity in world axes.
+preserves the old approximation. Rust partitions a closed, consistently wound, non-self-intersecting
+polyhedron along face planes, classifies cells by solid angle, then checks
+aggregate volume against the input within 1e-7 relative tolerance. The
+compiler rejects meshes above 4096 vertices or 8192 triangles, 1020 support
+planes, 128 cutting planes, 1024 intermediate or 128 retained cells, or
+512 vertices per cell. Simplify detailed assets or author compound parts.
+Explicit collision_proxies entries mapping a part ID to "convex_hull"
+retain the SciPy legacy envelope and fill cavities. Cell seams can create
+multiple simultaneous contact points, especially under compliant contact.
+
+Free bodies share one pose and one inertia across all their parts. Rust
+integrates each mesh over the original surface. Compound mass is additive,
+so overlapping authored parts double-count their intersection. Linear
+velocity is at COM, pose at the body origin and angular velocity in world
+axes. Contacts and sensor IDs refer to authored parts, never cell indices.
+See tests/test_native_compound.py for a swept channel and moving assembly.
 
 By default each normal is a unilateral rigid impulse. To request a compliant
 law set contact_response to {"stiffness":10000,"damping":100} in scene JSON.

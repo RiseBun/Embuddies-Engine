@@ -111,6 +111,7 @@ type Collider = (
     V,
     Option<Convex>,
     Option<(V, [V; 3])>,
+    (usize, usize, V, [f64; 4]),
 );
 type Free = (usize, V, [f64; 4], V, V);
 type Reaction = (usize, usize, V, V, f64, V);
@@ -136,10 +137,22 @@ impl ContactBatch {
             return Err(PyValueError::new_err("world count"));
         }
         let mut robot = Articulations::new(vec![(dt, spec)], workers)?;
+        let mounts = geometry
+            .iter()
+            .map(|g| {
+                let (owner, part, offset, quat) = g.11;
+                emb_dynamics::contact::Mount {
+                    owner,
+                    part,
+                    offset,
+                    quat,
+                }
+            })
+            .collect();
         let bodies = geometry
             .into_iter()
             .map(
-                |(link, kind, half, mass, friction, p, quat, v, w, mesh, inertial)| {
+                |(link, kind, half, mass, friction, p, quat, v, w, mesh, inertial, _)| {
                     use emb_dynamics::convex::Hull;
                     let hull = match kind.as_str() {
                         "box" | "sphere" => None,
@@ -168,6 +181,7 @@ impl ContactBatch {
             .collect::<Result<Vec<_>, &str>>()
             .map_err(PyValueError::new_err)?;
         let world = World::new(robot.models.remove(0), bodies)
+            .and_then(|w| w.with_mounts(mounts))
             .and_then(|w| w.with_compliance((compliance != [0.; 2]).then_some(compliance)))
             .map_err(PyValueError::new_err)?;
         Ok(Self {
@@ -189,7 +203,7 @@ impl ContactBatch {
                         .iter()
                         .enumerate()
                         .filter(|(_, b)| b.mass > 0.)
-                        .map(|(i, b)| (i, b.p, b.quat, b.v, b.w))
+                        .map(|(i, b)| (w.part(i), b.p, b.quat, b.v, b.w))
                         .collect(),
                     w.contacts
                         .iter()

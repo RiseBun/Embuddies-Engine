@@ -54,7 +54,7 @@ def compile_native(scene, folder):
             elif part["kind"] in ("mesh", "sweep"):
                 part.clear()
                 part.update(deepcopy(mesh))
-                proxies[part["id"]] = "convex_hull"
+                proxies[part["id"]] = "convex_cells"
     physics["collision_proxies"] = proxies
     model = NativeScene(physics)
     if model.world._native.initial_penetration() > 0.002:

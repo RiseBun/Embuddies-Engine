@@ -91,5 +91,5 @@ class NativeStudio(unittest.TestCase):
              headers={"X-Studio":self.state["nonce"]},content=tm.creation.box().export(file_type="stl"))
         self.assertEqual(resp.status_code,200,resp.content[:160])
         self.state = resp.json()
-        self.assertIn("convex_hull",self.state["proxies"].values())
+        self.assertIn("convex_cells",self.state["proxies"].values())
         self.assertEqual(self.get("/visual").json()["scene"]["bodies"][-1]["parts"][0]["kind"],"mesh")

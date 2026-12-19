@@ -205,3 +205,5 @@ pub fn generate_sculta_mug_for_mujoco(
 pub mod sweep;
 
 pub mod solid;
+
+pub mod partition;

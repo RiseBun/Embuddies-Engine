@@ -4,7 +4,7 @@ from pathlib import Path
 import json
 import numpy as np
 
-from ._native import ContactBatch
+from ._native import ContactBatch, convex_cells
 from .dynamics import mechanism, properties, IndependentReach, local_mesh
 
 
@@ -58,16 +58,26 @@ def compile_contact(scene):
             robot.append(body)
         elif kind == "fixed" and parent in origins and quat == [1,0,0,0]:
             origins[key] = pos + origins[parent]
-        elif kind != "free" or parent is not None or len(body["parts"]) != 1:
-            raise ValueError("unsupported fixed frame or compound free body")
+        elif kind != "free" or parent is not None:
+            raise ValueError("unsupported fixed frame or nested free body")
+        owner = len(colliders)
+        if kind == "free":
+            if not body["parts"] or body.get("gravcomp",0):
+                raise ValueError("expected free body with parts and no gravity compensation")
+            total, center, tensor = properties(body["parts"])
         for part in body["parts"]:
             shape = part["kind"]
-            geometry = inertial = None
+            cells = [None]
             offset = np.array(part.get("pos", [0]*3), dtype=float)
             rot = part.get("quat", [1,0,0,0])
             if shape in ("mesh","sweep"):
-                geometry = convex_geometry(part)
-                half = np.max(np.abs(geometry[0]),axis=0)
+                proxy = scene.get("collision_proxies",{}).get(part["id"],"convex_cells")
+                if proxy == "convex_hull":
+                    cells = [convex_geometry(part)]
+                elif proxy == "convex_cells":
+                    cells = convex_cells(local_mesh(part))
+                else:
+                    raise ValueError("unknown mesh contact model")
                 offset,rot = np.zeros(3),[1,0,0,0]
                 shape = "mesh"
             else:
@@ -85,20 +95,25 @@ def compile_contact(scene):
                 else:
                     raise ValueError("unsupported collider")
                 half = half * scale
-            mass = 0.
             if kind == "fixed":
                 offset += origins[key]
-            if kind == "free":
-                if np.any(offset) or rot != [1,0,0,0] or body.get("gravcomp",0):
-                    raise ValueError("free primitive must be centered in its body frame")
-                mass, center, tensor = properties([part])
-                if shape == "mesh":
-                    inertial = (center,tensor)
-                offset,rot = pos,quat
-            colliders.append((link,shape,half.tolist(),mass,
-                              part.get("friction",0.7),offset.tolist(),rot,
-                              body.get("velocity",[0]*3),body.get("omega",[0]*3),
-                              geometry,inertial))
+            for geometry in cells:
+                if geometry is not None:
+                    half = np.max(np.abs(geometry[0]),axis=0)
+                mass, inertial = 0., None
+                p, q = offset.tolist(), rot
+                v, w = body.get("velocity",[0]*3), body.get("omega",[0]*3)
+                mount = (len(colliders),len(labels),[0]*3,[1,0,0,0])
+                if kind == "free":
+                    mount = (owner,len(labels),p,q)
+                    if len(colliders) == owner:
+                        mass, p, q = total, pos.tolist(), quat
+                        inertial = (center,tensor)
+                    else:
+                        p,q,v,w = [0]*3,[1,0,0,0],[0]*3,[0]*3
+                colliders.append((link,shape,half.tolist(),mass,
+                                  part.get("friction",0.7),p,q,v,w,
+                                  geometry,inertial,mount))
             label = (key, part["id"])
             if label in labels:
                 raise ValueError("duplicate collider name")

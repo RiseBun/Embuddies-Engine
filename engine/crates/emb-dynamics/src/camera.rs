@@ -85,7 +85,7 @@ impl Camera {
                 .all(|x| x.is_finite())
             || self.axes.iter().any(|a| (dot(*a, *a) - 1.).abs() > 1e-7)
             || (dot(cross(self.axes[0], self.axes[1]), self.axes[2]) - 1.).abs() > 1e-10
-            || colors.len() != world.bodies().len()
+            || colors.len() != world.part_count()
             || colors.iter().flatten().any(|x| !(0.0..=1.).contains(x))
         {
             return Err("invalid camera or colors");
@@ -104,7 +104,7 @@ impl Camera {
                         if t < z {
                             z = t;
                             normal = n;
-                            id = (i + 1) as u16
+                            id = (world.part(i) + 1) as u16
                         }
                     }
                 }

@@ -28,7 +28,7 @@ python -m embuddies collect runs/family/world_0000 runs/train.h5 --episodes 3
 [示例](examples/demo.py) 同时包含滑动件、铰链门和自由物体。长度为米，质量为千克，角度为弧度，Z 轴向上，四元数顺序 wxyz。父体先于子体。body 的 pos 和 quat 相对父体，零件几何在 body 局部坐标下。body 和 part 的 id 全局唯一。
 
 - [scene.py](embuddies/scene.py) 提供 edit、bake、compile_scene。支持 box、sphere、cylinder、外部 file、内联三角 mesh、沿递增 Z 路径平移截面的 Rust sweep、Manifold 并交差。外部资产相对于输入文件目录，需闭合且绕序正确。重新编译 file 类型时需保留外部文件，也可直接使用 baked.json。
-- 关节支持 fixed、free、slide、hinge。给标量关节设置 kp 和 range 即创建位置驱动。视觉网格无质量且禁碰撞，碰撞体采用凸包或 CoACD 分解，MuJoCo 按密度估算惯量。近似分解及重叠零件可能引入质量误差，需按任务校准。
+- 关节支持 fixed、free、slide、hinge。给标量关节设置 kp 和 range 即创建位置驱动。Rust 原生路径用闭合表面计算惯量并分割凸单元，支持多零件自由刚体，见 [原生接触](docs/dynamics.md)。在 MuJoCo 对照路径中，视觉网格无质量且禁碰撞，碰撞体采用凸包或 CoACD 分解，MuJoCo 按密度估算惯量。近似分解及重叠零件可能引入质量误差，需按任务校准。
 - [generate.py](embuddies/generate.py) 按 variations 声明的字段范围独立采样，记录种子和重试次数，筛掉初始穿透。仅检查能产生接触的碰撞对，不能保证可达性或任务成功。复用已有批次路径会报错。
 - [World](embuddies/__init__.py) 提供 load、step、observe、snapshot、branch、restore 和 close。示例见 [八分支串并行一致性测试](tests/test_engine.py)。Rust 负责 CPU 世界、快照和分支。数据采集使用独立的 Python MuJoCo 实例。
 
