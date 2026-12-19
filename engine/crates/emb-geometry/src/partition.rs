@@ -1,4 +1,5 @@
 //! Bounded plane arrangement for closed polyhedra. Only used at scene compile time.
+pub mod csg;
 use crate::{solid, sweep::Mesh};
 type V = [f64; 3];
 type Cell = Vec<Vec<V>>;
@@ -90,6 +91,72 @@ fn triangulate(cell: Cell, eps: f64) -> Mesh {
     }
     (v, f)
 }
+// For many concave faces, splitting every cell by infinite planes would
+// create quadratically many redundant wedges around a circular bore.
+// Propagate only boundary polygons crossing each child's interior.
+fn selective(root: Cell, (v, f): &Mesh, eps: f64) -> Result<Vec<Cell>, String> {
+    let mut out = vec![];
+    let faces: Cell = f.iter().map(|t| t.map(|i| v[i]).to_vec()).collect();
+    let mut pending = vec![(root, faces)];
+    while let Some((cell, mut boundary)) = pending.pop() {
+        let mut split = false;
+        while let Some(poly) = boundary.pop() {
+            let mut normal = [0.; 3];
+            for edge in poly[1..].windows(2) {
+                let a = cross(sub(edge[0], poly[0]), sub(edge[1], poly[0]));
+                if norm(a) > norm(normal) {
+                    normal = a
+                }
+            }
+            if norm(normal) <= eps * eps {
+                continue;
+            }
+            let n = scale(normal, 1. / norm(normal));
+            let h = dot(n, poly[0]);
+            let mut neg = false;
+            let mut pos = false;
+            for &p in cell.iter().flatten() {
+                let d = dot(p, n) - h;
+                neg |= d < -eps;
+                pos |= d > eps
+            }
+            if !neg || !pos {
+                continue;
+            }
+            for k in [-1., 1.] {
+                let axis = scale(n, k);
+                let child = clip(&cell, axis, k * h, eps);
+                let mut pieces = vec![];
+                for face in &boundary {
+                    let mut part = vec![];
+                    for (&a, &b) in face.iter().zip(face.iter().cycle().skip(1)) {
+                        let x = dot(axis, a) - k * h;
+                        let y = dot(axis, b) - k * h;
+                        if x <= eps {
+                            part.push(a)
+                        }
+                        if (x > eps && y < -eps) || (y > eps && x < -eps) {
+                            part.push(sub(a, scale(sub(a, b), x / (x - y))))
+                        }
+                    }
+                    if part.len() >= 3 {
+                        pieces.push(part)
+                    }
+                }
+                pending.push((child, pieces));
+            }
+            split = true;
+            break;
+        }
+        if !split {
+            out.push(cell)
+        }
+        if out.len() + pending.len() > 1024 {
+            return Err("collision split budget exceeded".into());
+        }
+    }
+    Ok(out)
+}
 pub fn decompose(mesh: Mesh) -> Result<Vec<Mesh>, String> {
     const LIMIT: &str =
         "collision partition budget exceeded: simplify the mesh or supply compound parts";
@@ -154,6 +221,10 @@ pub fn decompose(mesh: Mesh) -> Result<Vec<Mesh>, String> {
     }
     let mut cells = vec![bounds];
     let count = support.len();
+    let adaptive = cuts.len() > 12;
+    if adaptive {
+        cuts.clear()
+    }
     for (idx, (n, h)) in support.into_iter().chain(cuts).enumerate() {
         let mut next = vec![];
         for cell in cells {
@@ -183,6 +254,9 @@ pub fn decompose(mesh: Mesh) -> Result<Vec<Mesh>, String> {
     }
     let mut out = vec![];
     let mut total = 0.;
+    if adaptive && !cells.is_empty() {
+        cells = selective(cells.remove(0), &mesh, eps)?
+    }
     for cell in cells {
         let part = triangulate(cell, eps);
         if part.0.len() < 4 || !inside(mean(&part.0), &mesh) {

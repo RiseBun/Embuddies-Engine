@@ -70,6 +70,14 @@
 <h3>刚体位置 · 相对父级 · m</h3><div id="origin"></div><h3>零件位置 · 相对刚体 · m</h3><div id="position"></div>
 <label>密度 · kg/m³<input type="number" id="density" min="1" max="30000" step="50"></label>
 <label>摩擦系数<input type="number" id="friction" min="0" max="5" step=".05"></label>
+<details id="modeling" hidden><summary>实体建模 · Rust</summary>
+<p>零件局部坐标，单位为米。可编辑下方配方，或添加操作数。保存时重新计算碰撞体和质量。</p>
+<label>运算<select id="operation"><option value="difference">差集 · 切除</option><option value="union">并集 · 合并</option><option value="intersection">交集 · 保留重叠</option></select></label>
+<label>操作数<select id="toolShape"><option value="box">长方体</option><option value="cylinder">圆柱体</option></select></label>
+<button id="addTool" class="wide">添加到配方</button>
+<textarea id="recipe" aria-label="几何配方 JSON" spellcheck="false" rows="12"></textarea>
+<button class="wide primary" id="buildSolid">构建并验证实体</button>
+<button class="wide" id="revertSolid">还原配方</button></details>
 <p id="draft" hidden>预览中 · 尚未保存</p><button id="discard" class="wide">放弃预览</button><button class="primary wide" id="save">保存并验证</button><p>拖动坐标轴移动，按住 Shift 按厘米吸附。保存后生成新版本。</p></section></div>
 <div id="train" hidden><section><h2>训练策略</h2><p>在当前模型上并行训练，评测使用新关节目标。任务为关节跟踪。</p>
 <label>物理后端<select id="backend"><option value="independent">Rust · 仅关节（无接触）</option><option value="cuda">Rust CUDA · 仅关节（无接触）</option><option value="cuda_contacts">Rust CUDA · 接触动力学</option><option value="contacts">Rust · 接触动力学</option><option value="rust">MuJoCo · Rust CPU</option><option value="warp" id="wp">Warp CUDA</option></select></label><label>并行世界<input id="worlds" type="number" min="1" max="256" step="1"></label><label>算法<select id="algo"><option value="ppo">PPO</option><option value="bc">行为克隆</option></select></label>

@@ -9,7 +9,7 @@ from . import _native
 from .native_studio import NativeScene, compile_native
 from . import load_model
 from . import World
-from .scene import compile_scene
+from .scene import compile_scene, SHAPES, GEOMETRY
 from .design import DEFAULT, design, rgba
 from .live import change
 from .rua import advance
@@ -51,7 +51,7 @@ def check(scene):
     if len(parts) > 120:
         raise ValueError("零件数量超出限制")
     for p in parts:
-        if p["kind"] not in ("box", "sphere", "cylinder", "mesh", "sweep"):
+        if p["kind"] not in SHAPES:
             raise ValueError("请导出自包含的场景或 baked.json")
         if p["kind"] == "mesh":
             v = np.asarray(p["vertices"], float)
@@ -406,6 +406,8 @@ class Desk:
                 id=p["id"],
                 body=b["id"],
                 kind=p["kind"],
+                recipe=({k:p[k] for k in GEOMETRY if k in p}
+                        if self.native and "inertial" not in b else None),
                 color=p.get("rgba", [0.35, 0.55, 0.8, 1]),
                 pos=p.get("pos", [0, 0, 0]),
                 density=p.get("density", 600),

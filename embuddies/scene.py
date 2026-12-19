@@ -8,6 +8,30 @@ import numpy as np
 from ._native import sweep, scene_transaction
 
 
+RECIPES = ("difference", "union", "intersection", "lathe")
+SHAPES = ("box", "sphere", "cylinder", "mesh", "sweep", *RECIPES)
+GEOMETRY = ("kind", "size", "height", "radius", "vertices", "faces", "profile",
+            "sectors", "path", "operands")
+
+
+def replace_geometry(scene, part_id, recipe):
+    """Replace local geometry, retaining identity, pose, material and revision input."""
+    if not isinstance(recipe, dict) or recipe.get("kind") not in SHAPES or set(recipe)-set(GEOMETRY):
+        raise ValueError("invalid recipe, edit pose and material separately")
+    result = deepcopy(scene)
+    matches = [(b,p) for b in result["bodies"] for p in b["parts"] if p["id"] == part_id]
+    if len(matches)!=1 or "inertial" in matches[0][0]:
+        raise ValueError("expected one part without a locked inertia override")
+    _, part = matches[0]
+    for key in GEOMETRY:
+        part.pop(key, None)
+    part.update(deepcopy(recipe))
+    if part["kind"] in RECIPES:
+        from .dynamics import local_mesh
+        local_mesh(part)
+    return result
+
+
 def edit(scene, body, part, **changes):
     result = deepcopy(scene)
     by_id = {b["id"]: b for b in result["bodies"]}
@@ -39,10 +63,14 @@ def mesh(p, root):
         m = tm.load_mesh(path)
     elif kind == "mesh":
         m = tm.Trimesh(p["vertices"], p["faces"])
-    elif kind in ("difference", "intersection", "union"):
-        m = getattr(tm.boolean, kind)(
-            [mesh(x, root) for x in p["operands"]], engine="manifold"
-        )
+    elif kind in ("difference", "intersection", "union", "lathe"):
+        if p.get("backend") == "manifold" and kind != "lathe":
+            m = getattr(tm.boolean, kind)(
+                [mesh(x, root) for x in p["operands"]], engine="manifold"
+            )
+        else:
+            from .dynamics import local_mesh
+            return tm.Trimesh(*local_mesh(p), process=False)
     else:
         raise ValueError(kind)
     m.apply_scale(p.get("scale", 1.0))

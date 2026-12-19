@@ -209,3 +209,4 @@ pub mod sweep;
 pub mod solid;
 
 pub mod partition;
+pub mod recipe;

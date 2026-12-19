@@ -5,7 +5,7 @@ import json
 import numpy as np
 
 from ._native import ContactBatch, convex_cells
-from .dynamics import mechanism, properties, IndependentReach, local_mesh
+from .dynamics import mechanism, properties, IndependentReach, local_mesh, RECIPES
 
 
 def convex_geometry(part):
@@ -57,7 +57,7 @@ def compile_contact(scene):
             cells = [None]
             offset = np.array(part.get("pos", [0]*3), dtype=float)
             rot = part.get("quat", [1,0,0,0])
-            if shape in ("mesh","sweep"):
+            if shape in ("mesh","sweep",*RECIPES):
                 proxy = scene.get("collision_proxies",{}).get(part["id"],"convex_cells")
                 if proxy == "convex_hull":
                     cells = [convex_geometry(part)]

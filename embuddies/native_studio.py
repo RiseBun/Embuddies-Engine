@@ -9,7 +9,7 @@ from PIL import Image
 from ._native import frame_quat
 
 from . import World
-from .dynamics import body_properties
+from .dynamics import body_properties, RECIPES, local_mesh
 
 
 def bake(scene):
@@ -19,7 +19,9 @@ def bake(scene):
     for body in doc["bodies"]:
         for i, part in enumerate(body["parts"]):
             kind = part["kind"]
-            if kind == "mesh":
+            if kind in RECIPES:
+                vertices, faces = local_mesh(part)
+            elif kind == "mesh":
                 mesh = (part["vertices"],part["faces"])
             elif kind == "sweep":
                 mesh = sweep(part["profile"],part["path"])
@@ -30,8 +32,9 @@ def bake(scene):
                     diameter = 2 * part["radius"]
                     size = [diameter,diameter,part.get("height",diameter)]
                 mesh = primitive(kind,size)
-            scale = np.broadcast_to(part.get("scale",1.),(3,)).tolist()
-            vertices, faces = solid_mesh(mesh,scale,part.get("quat",[1,0,0,0]),part.get("pos",[0,0,0]))
+            if kind not in RECIPES:
+                scale = np.broadcast_to(part.get("scale",1.),(3,)).tolist()
+                vertices, faces = solid_mesh(mesh,scale,part.get("quat",[1,0,0,0]),part.get("pos",[0,0,0]))
             body["parts"][i] = dict(kind="mesh",id=part["id"],vertices=vertices,faces=faces,
                                     finish=part.get("finish","auto"),rgba=part.get("rgba",[0.35,0.55,0.8,1]),
                                     density=part.get("density",600.),friction=part.get("friction",0.7))
@@ -51,7 +54,7 @@ def compile_native(scene, folder):
             if part["kind"] == "cylinder":
                 proxies[part["id"]] = ("cylinder_box" if physics.get("cylinder_proxy")=="box"
                                        else "cylinder_48")
-            elif part["kind"] in ("mesh", "sweep"):
+            elif part["kind"] in ("mesh", "sweep", *RECIPES):
                 part.clear()
                 part.update(deepcopy(mesh))
                 proxies[part["id"]] = "convex_cells"

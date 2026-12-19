@@ -1,0 +1,18 @@
+{
+  "kind": "difference",
+  "operands": [
+    {
+      "kind": "box",
+      "size": [
+        0.32,
+        0.24,
+        0.04
+      ]
+    },
+    {
+      "kind": "cylinder",
+      "radius": 0.045,
+      "height": 0.1
+    }
+  ]
+}

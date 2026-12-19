@@ -9,9 +9,14 @@ from ._native import Articulations
 from .robot import Reach
 
 
+from .scene import RECIPES
+
+
 def local_mesh(part):
     """Convert a closed surface to body-local SI coordinates, including part pose."""
-    from ._native import solid_mesh, sweep
+    from ._native import solid_mesh, sweep, solid_recipe
+    if part["kind"] in RECIPES:
+        return solid_recipe(json.dumps(part, allow_nan=False))
     raw = (sweep(part["profile"],part["path"]) if part["kind"]=="sweep"
            else (part["vertices"],part["faces"]))
     scale = np.broadcast_to(part.get("scale",1.),(3,)).tolist()
@@ -22,7 +27,7 @@ def properties(parts):
     """Compound inertia about COM, including rotated parts and parallel-axis terms."""
     pieces = []
     for p in parts:
-        if p["kind"] in ("mesh","sweep"):
+        if p["kind"] in ("mesh","sweep",*RECIPES):
             from ._native import mesh_moments
             density = float(p.get("density",600))
             if not np.isfinite(density) or density <= 0:

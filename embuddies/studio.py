@@ -302,6 +302,12 @@ def create(root, endpoint="http://127.0.0.1:8000/v1", model="Qwen/Qwen3.8-27B-FP
                 )
             )
             d.publish(s, None, f"导入 {op.upper()} · {unit}")
+        elif op == "geometry":
+            from .scene import replace_geometry
+            if not d.native:
+                raise ValueError("需要原生工作台")
+            s = replace_geometry(d.scene,p["id"],p["recipe"])
+            d.publish(s,None,"几何建模 · "+p["id"])
         elif op == "edit":
             if not re.fullmatch("#[0-9a-fA-F]{6}", p["color"]):
                 raise ValueError("invalid color")

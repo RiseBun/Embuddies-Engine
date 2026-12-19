@@ -1,9 +1,6 @@
 //! Standalone mesh authoring for tools, CI and headless asset workers.
-use emb_geometry::{
-    asset, hull, partition, solid,
-    sweep::{self, Mesh},
-};
-use serde_json::{json, Value};
+use emb_geometry::{asset, hull, partition, recipe::recipe, solid};
+use serde_json::json;
 use std::{
     ffi::OsString,
     fs::File,
@@ -12,7 +9,7 @@ use std::{
 };
 
 const HELP: &str = "emb mesh INPUT [OUTPUT] [--scale FACTOR] [--density KG_M3] [--convex]
-Input: STL, OBJ or JSON recipe (box, cylinder, sphere, lathe, sweep).
+Input: STL, OBJ or JSON recipe (box, cylinder, sphere, lathe, sweep, mesh, union, intersection, difference).
 Output: OBJ, binary STL or a standalone Engine JSON scene. Existing files are never overwritten.
 Without OUTPUT, print only mass and geometry properties. All lengths in metres.";
 
@@ -21,52 +18,6 @@ fn format(p: &Path) -> Result<String, String> {
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase)
         .ok_or("missing extension".into())
-}
-fn recipe(raw: &[u8]) -> Result<Mesh, String> {
-    let v: Value = serde_json::from_slice(raw).map_err(|e| e.to_string())?;
-    let scalar = |name: &str| {
-        v[name]
-            .as_f64()
-            .ok_or_else(|| format!("missing numeric {name}"))
-    };
-    let profile =
-        || serde_json::from_value::<Vec<[f64; 2]>>(v["profile"].clone()).map_err(|e| e.to_string());
-    match v["kind"].as_str().unwrap_or("") {
-        "box" => solid::primitive(
-            "box",
-            serde_json::from_value(v["size"].clone()).map_err(|e| e.to_string())?,
-        ),
-        "sphere" => {
-            // Stay within the native convex cell vertex budget (482 vertices).
-            let r = scalar("radius")?;
-            let mut p = vec![[0., -r]];
-            for i in 1..16 {
-                let (s, c) = (std::f64::consts::PI * i as f64 / 16.).sin_cos();
-                p.push([r * s, -r * c]);
-            }
-            p.push([0., r]);
-            solid::lathe(&p, 32)
-        }
-        "cylinder" => {
-            let d = scalar("radius")? * 2.;
-            solid::primitive("cylinder", [d, d, scalar("height")?])
-        }
-        "lathe" => solid::lathe(
-            &profile()?,
-            match v.get("sectors") {
-                Some(n) => n
-                    .as_u64()
-                    .and_then(|x| usize::try_from(x).ok())
-                    .ok_or("invalid sectors")?,
-                None => 48,
-            },
-        ),
-        "sweep" => sweep::sweep(
-            profile()?,
-            serde_json::from_value(v["path"].clone()).map_err(|e| e.to_string())?,
-        ),
-        _ => Err("unknown recipe kind".into()),
-    }
 }
 pub fn run(args: impl Iterator<Item = OsString>) -> Result<(), String> {
     let mut args = args.peekable();

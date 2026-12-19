@@ -31,6 +31,8 @@ function tab(panel){
  }}
 for(const b of document.querySelectorAll('nav button'))b.onclick=()=>{tab(b.dataset.panel);if(compact.matches)document.body.classList.add('fold')};
 function choose(b,p,btn){
+ $('modeling').hidden=!p.recipe;
+ $('recipe').value=p.recipe?JSON.stringify(p.recipe,null,2):'';
  selected=p;$('finish').value=p.finish||'auto';$('draft').hidden=true;if(loaded===S.key)viewport?.select(p.id);
  document.querySelectorAll('#tree button').forEach(x=>x.classList.toggle('chosen',btn===x));
  $('part').textContent=p.id;$('body').textContent=b.id+' · '+p.kind+' · 刚体质量 '+num(b.mass)+' kg'+({cylinder_box:' · 旧版盒体近似',mesh_box:' · 旧版盒体近似',cylinder_48:' · 48 边圆柱接触',convex_cells:' · Rust 多凸体接触',convex_hull:' · 凸包接触（填平凹陷）'}[S.proxies?.[p.id]]||'');
@@ -39,6 +41,19 @@ function choose(b,p,btn){
  const label=el('label','XYZ'[i]),input=el('input');input.type='number';input.step=.01;input.value=v;label.append(input);return label
  }))
 }
+$('revertSolid').onclick=()=>{$('recipe').value=JSON.stringify(selected.recipe,null,2)};
+$('addTool').onclick=()=>{
+ try{
+  const base=JSON.parse($('recipe').value);
+  const tool=$('toolShape').value==='box'?{kind:'box',size:[.02,.02,.1],pos:[0,0,0]}:{kind:'cylinder',radius:.01,height:.1,sectors:16,pos:[0,0,0]};
+  $('recipe').value=JSON.stringify({kind:$('operation').value,operands:[base,tool]},null,2);
+  $('recipe').scrollTop=$('recipe').scrollHeight;
+ }catch(e){message('请先修正配方 JSON')}
+};
+$('buildSolid').onclick=()=>{
+ try{action('geometry',{id:selected.id,recipe:JSON.parse($('recipe').value)},'正在重建网格与碰撞体…')}
+ catch(e){message('请先修正配方 JSON')}
+};
 function renderTree(){
  $('tree').replaceChildren();let first;
  for(const b of S.bodies){

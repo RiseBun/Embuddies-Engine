@@ -92,6 +92,11 @@ fn solid_mesh(
     emb_geometry::solid::transform(mesh, scale, quat, pos).map_err(PyValueError::new_err)
 }
 #[pyfunction]
+fn solid_recipe(py: Python<'_>, raw: String) -> PyResult<Mesh> {
+    py.allow_threads(|| emb_geometry::recipe::recipe(raw.as_bytes()))
+        .map_err(PyValueError::new_err)
+}
+#[pyfunction]
 fn convex_cells(mesh: emb_geometry::sweep::Mesh) -> PyResult<Vec<emb_geometry::sweep::Mesh>> {
     emb_geometry::partition::decompose(mesh).map_err(PyValueError::new_err)
 }
@@ -180,6 +185,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(frame_quat, m)?)?;
     m.add_function(wrap_pyfunction!(encode_mesh, m)?)?;
     m.add_function(wrap_pyfunction!(convex_hull, m)?)?;
+    m.add_function(wrap_pyfunction!(solid_recipe, m)?)?;
     m.add_function(wrap_pyfunction!(convex_cells, m)?)?;
     m.add_function(wrap_pyfunction!(mesh_moments, m)?)?;
     m.add_function(wrap_pyfunction!(primitive, m)?)?;
