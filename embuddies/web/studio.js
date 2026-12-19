@@ -18,7 +18,7 @@ async function action(op,p={},note='正在验证场景…'){
  try{
  const state=await api('/action/'+op+'?key='+S.key,{method:'POST',headers:{'X-Studio':S.nonce},body:p instanceof File?p:JSON.stringify(p)});
  setState(state);message('');
- if(op==='rua'||op==='policy')play()
+ if(['rua','policy','tabletop','arm_demo'].includes(op))play()
  }catch(e){message(e.message,8000)}
  finally{busy=false}
 }
@@ -54,6 +54,8 @@ function renderTree(){
 function setState(state){
  pause();if(!S)$('worlds').value=state.default_worlds;S=state;step=0;
  const rust=S.runtime==='rust';
+ $('pickRow').hidden=!S.arm_demo;
+ $('pickRow').style.display=S.arm_demo?'flex':'none';
  $('armRow').hidden=!S.arm_demo;
  $('armRow').style.display=S.arm_demo?'flex':'none';
  $('response').hidden=!rust;
@@ -101,7 +103,12 @@ function setState(state){
 function seek(i){
  step=i;$('time').value=i;
  const row=S.trace?.frames[i];$('clock').textContent=num((row?.tick||0)*S.dt)+' s';$('steps').textContent=(row?.tick||0)+' 步';
- $('error').textContent=row?num(row.error)+' rad':'';
+ $('error').textContent=row?(row.lift_m!==undefined?(row.error*1000).toFixed(1)+' mm':num(row.error)+' rad'):'';
+ if(row?.stage){
+  const stage={sense:'定位',approach:'接近',descend:'下降',close:'夹持',lift:'抬升',hold:'保持'};
+  $('mode').textContent=stage[row.stage]+' · 抬升误差';
+  $('note').textContent='左右指受力 '+row.pad_n.map(x=>x.toFixed(2)).join(' / ')+' N · 抬升 '+(row.lift_m*1000).toFixed(1)+' mm';
+ }
  $('cursor').setAttribute('d','M'+600*i/Math.max(1,+$('time').max)+' 0V52');
  draw()
 }
@@ -138,6 +145,7 @@ $('render').onpointermove=e=>{if(!drag)return;cam[0]=(drag[2]-(e.clientX-drag[0]
 $('render').onlostpointercapture=()=>drag=null;
 $('render').onwheel=e=>{e.preventDefault();cam[2]=Math.min(6,Math.max(.25,cam[2]*Math.exp(e.deltaY*.001)));draw()};
 $('reset').onclick=()=>{cam=[115,-26,1.92];draw()};
+$('tablePick').onclick=()=>action('tabletop',{kind:$('pickShape').value},'Rust · 深度定位与抓取仿真…');
 $('armDemo').onclick=()=>action('arm_demo',{});
 $('preset').onclick=()=>action('preset',{joints:+$('dof').value});
 $('generate').onclick=()=>action('generate',{prompt:$('prompt').value},'EUA 正在设计并验证新场景…');

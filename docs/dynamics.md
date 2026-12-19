@@ -127,3 +127,39 @@ Gravity compensation and differential IK command the arm. Success requires
 over 70 mm lift and nonzero bilateral finger impulses without support for
 five consecutive recorded samples. No attachment constraints are used.
 This tests retention, not perception, reaching, real hardware or contact parity.
+
+## Depth-driven tabletop picks
+
+With the same EMB_PANDA_XML, run the native wheel and reference environment separately.
+
+```sh
+python -m embuddies.pick_audit pick.json --workers 4 --seed 5241
+python /path/to/scripts/verify_native_pick.py
+# Reference build with MuJoCo
+python /path/to/scripts/compare_tabletop.py paired.json --seed 5241
+```
+
+In Python, use embuddies.tabletop.tabletop(xml, xy, kind, size, density)
+and batch(scenes, workers). Each Rust worker operates on its own world copy.
+The calibrated virtual depth camera samples at reset. pick::locate unprojects
+optical depth above a known support within a rectangular ROI and estimates
+a trimmed bounding box for one isolated object. It consumes no mask, RGB,
+payload pose or object class. Occlusions, multiple objects, moving targets and
+unknown support surfaces require a different estimator.
+
+Pick::command tracks a fixed orientation using damped least squares, joint limits,
+quintic Cartesian interpolation and gravity compensation. Commands update every
+10 ticks using joint positions and the magnitude of the net force on each finger
+at the last physics substep. Ground truth and contact partners are reserved for
+scoring. The target lift is 100 mm. Success requires completion and the same
+70 mm, five-sample bilateral hold criterion as the pinch demo. No attachment,
+force retuning or retries. A miss can indicate a tracking or grip timeout.
+A lost grip indicates sustained force loss. The native audit compares complete
+serial and parallel traces, with setup and sensing included in both timings.
+
+The 24 light trials use 300 kg/m³ and the 6 stress trials 8000 kg/m³, with
+independently sampled locations and dimensions (32–56 mm). They are separate
+populations, not matched pairs for causal estimation. The reference script
+replays identical native controls, including any early stop, and scores its
+final five samples. Success agreement does not imply identical contact forces.
+HDF5 stores the initial input depth separately from post-action camera frames.

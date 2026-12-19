@@ -132,6 +132,25 @@ def export_trace(folder, trace, output):
         for name,field in [("qpos","q"),("qvel","v")]:
             if not np.allclose(h[name][:],[r[field] for r in frames],atol=1e-10,rtol=0):
                 raise ValueError("状态重放不一致，已取消导出")
+        if trace.get("estimate") is not None:
+            from .tabletop import locate
+            scene=json.loads((folder/"physics.json").read_bytes())
+            cfg=scene["pick"]
+            world=World.load(scene)
+            try:
+                frame=world.render(**cfg["sensor"])
+            finally:
+                world.close()
+            goal,_,pixels=locate(frame,cfg["bounds"])
+            if pixels!=trace["pixels"] or not np.allclose(goal,trace["estimate"],rtol=0,atol=1e-9):
+                raise ValueError("深度定位重放不一致")
+            g=h.create_group("pick")
+            g.attrs.update(goal=goal,sensor_tick=0,status=trace["status"])
+            for key in ("depth","origin","axes","intrinsics"):
+                g.create_dataset(key,data=frame[key])
+            for key in ("pad_n","lift_m","bilateral"):
+                g.create_dataset(key,data=[row[key] for row in frames])
+            g.create_dataset("stage",data=np.asarray([r["stage"] for r in frames],dtype="S16"))
         h.attrs.update(revision=folder.name,controller=trace["mode"],
                        success=bool(trace["success"]),replay_verified=True)
         h.create_dataset("authored_json",data=np.frombuffer((folder/"scene.json").read_bytes(),"u1"))

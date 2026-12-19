@@ -221,6 +221,22 @@ def create(root, endpoint="http://127.0.0.1:8000/v1", model="Qwen/Qwen3.8-27B-FP
                     raise ValueError("请选择自由物体")
                 parts = source["parts"]
             d.publish(cell(p["task"], parts), None, "Panda · " + p["task"])
+        elif op == "tabletop":
+            if not d.native or not os.getenv("EMB_PANDA_XML"):
+                raise ValueError("请先配置本地 Panda 模型")
+            from .tabletop import tabletop,run
+            from .desk import atomic
+            kind=p["kind"]
+            rng=np.random.default_rng(p.get("seed"))
+            scene=tabletop(os.environ["EMB_PANDA_XML"],
+                           rng.uniform([.34,-.145],[.55,.145]).tolist(),kind,
+                           float(rng.uniform(.032,.056)))
+            result=run(scene)
+            if not result["pixels"]:
+                raise ValueError(result["status"])
+            d.publish(scene,None,"Rust · 深度抓取")
+            atomic(d.folder/"trace.json",encoded(result))
+            d.play=result
         elif op == "arm_demo":
             if not d.native or not os.getenv("EMB_PANDA_XML"):
                 raise ValueError("请配置本地 Panda 模型")

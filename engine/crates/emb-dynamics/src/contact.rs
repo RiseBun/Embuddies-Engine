@@ -144,7 +144,7 @@ fn mounted_shapes(bodies: &[Body], mounts: &[Mount], frames: &[Frame]) -> Vec<Sh
 }
 #[derive(Clone)]
 pub struct World {
-    model: Model,
+    pub(crate) model: Model,
     pub state: State,
     bodies: Vec<Body>,
     mounts: std::sync::Arc<[Mount]>,

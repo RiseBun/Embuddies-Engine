@@ -68,3 +68,16 @@ fn coupled_slider_transmits_external_load() {
     assert_eq!(state.q[0], state.q[1]);
     assert_eq!(state.v, [0.005; 2]);
 }
+
+#[test]
+fn bounded_tool_targets() {
+    let model = Model::new(vec![slider()], 0.002, [0.; 3]).unwrap();
+    let r = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+    let q = model
+        .solve_tool(&[0.], 0, [0., 0., 0.1], [0., 0., 0.6], r)
+        .unwrap();
+    assert!((q[0] - 0.5).abs() < 1e-5);
+    assert!(model.solve_tool(&q, 0, [0.; 3], [0., 0., 1.5], r).is_err());
+    assert!(model.solve_tool(&q, 0, [0.; 3], [f64::NAN; 3], r).is_err());
+    assert!(model.solve_tool(&q, 2, [0.; 3], [0.; 3], r).is_err());
+}

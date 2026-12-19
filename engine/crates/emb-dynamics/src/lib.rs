@@ -4,6 +4,7 @@ pub mod camera;
 mod collision;
 pub mod contact;
 pub mod convex;
+pub mod pick;
 pub mod session;
 type V = [f64; 3];
 type R = [V; 3];

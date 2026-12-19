@@ -85,6 +85,31 @@ impl Articulations {
             .evaluate(&State { q, v, tick: 0 }, &acc, link, point)
             .map_err(PyValueError::new_err)
     }
+    fn pick(
+        &self,
+        q: Vec<f64>,
+        link: usize,
+        tip: V,
+        fingers: [usize; 2],
+        goal: V,
+        clearance: f64,
+        height: f64,
+        period: f64,
+    ) -> PyResult<Pick> {
+        emb_dynamics::pick::Pick::new(
+            self.models[0].clone(),
+            q,
+            link,
+            tip,
+            fingers,
+            goal,
+            clearance,
+            height,
+            period,
+        )
+        .map(Pick)
+        .map_err(PyValueError::new_err)
+    }
     fn observe(&self) -> Vec<View> {
         self.states
             .iter()
@@ -420,4 +445,111 @@ impl Dynamics {
     fn close(&mut self) {
         self.session = None;
     }
+}
+
+#[pyfunction]
+pub fn locate(
+    depth: Vec<f32>,
+    size: [usize; 2],
+    intrinsics: [f64; 4],
+    origin: V,
+    axes: [V; 3],
+    bounds: [V; 2],
+) -> PyResult<(V, V, usize)> {
+    emb_dynamics::pick::locate(&depth, size, intrinsics, origin, axes, bounds)
+        .map_err(PyValueError::new_err)
+}
+#[pyclass]
+pub struct Pick(emb_dynamics::pick::Pick);
+#[pymethods]
+impl Pick {
+    fn command(&mut self, q: Vec<f64>, forces: [f64; 2]) -> PyResult<Option<(Vec<f64>, V)>> {
+        self.0.command(q, forces).map_err(PyValueError::new_err)
+    }
+    fn stage(&self) -> &'static str {
+        self.0.stage()
+    }
+}
+
+type PickSpec = (
+    [usize; 2],
+    [f64; 4],
+    V,
+    [V; 3],
+    [V; 2],
+    usize,
+    V,
+    [usize; 2],
+    f64,
+    f64,
+);
+type PickSample = (
+    &'static str,
+    Vec<f64>,
+    [f64; 2],
+    Vec<f64>,
+    Vec<f64>,
+    Vec<[usize; 2]>,
+);
+type PickReport = (V, V, usize, &'static str, Vec<PickSample>);
+#[pyfunction]
+pub fn pick_batch(
+    py: Python<'_>,
+    worlds: Vec<PyRef<'_, Dynamics>>,
+    specs: Vec<PickSpec>,
+    workers: usize,
+) -> PyResult<Vec<PickReport>> {
+    use emb_dynamics::pick::{simulate_batch, Trial};
+    if worlds.len() != specs.len() || worlds.len() > 256 {
+        return Err(PyValueError::new_err("invalid trial specs"));
+    }
+    let mut trials = vec![];
+    for (
+        w,
+        ([width, height], intrinsics, origin, axes, bounds, link, tip, fingers, clearance, lift),
+    ) in worlds.iter().zip(specs)
+    {
+        if width.saturating_mul(height) > 512 * 512 {
+            return Err(PyValueError::new_err(
+                "pick depth image exceeds 262144 pixels",
+            ));
+        }
+        let camera = emb_dynamics::camera::Camera {
+            width,
+            height,
+            intrinsics,
+            origin,
+            axes,
+        };
+        trials.push(Trial {
+            world: w.get()?.world().clone(),
+            camera,
+            bounds,
+            link,
+            tip,
+            fingers,
+            clearance,
+            lift,
+        });
+    }
+    drop(worlds);
+    let logs = py
+        .allow_threads(|| simulate_batch(&mut trials, workers))
+        .map_err(PyValueError::new_err)?;
+    Ok(logs
+        .into_iter()
+        .map(|result| match result {
+            Ok(r) => (
+                r.target,
+                r.extent,
+                r.pixels,
+                r.status,
+                r.rows
+                    .into_iter()
+                    .map(|s| (s.stage, s.action, s.forces, s.q, s.v, s.pairs))
+                    .collect(),
+            ),
+            Err(e) => ([0.; 3], [0.; 3], 0, e, vec![]),
+        })
+        .collect())
 }
