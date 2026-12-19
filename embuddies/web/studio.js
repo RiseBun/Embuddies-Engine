@@ -30,7 +30,7 @@ for(const b of document.querySelectorAll('nav button'))b.onclick=()=>{tab(b.data
 function choose(b,p,btn){
  selected=p;$('finish').value=p.finish||'auto';$('draft').hidden=true;if(loaded===S.key)viewport?.select(p.id);
  document.querySelectorAll('#tree button').forEach(x=>x.classList.toggle('chosen',btn===x));
- $('part').textContent=p.id;$('body').textContent=b.id+' · '+p.kind+' · 刚体质量 '+num(b.mass)+' kg'+(S.proxies?.[p.id]?' · 盒体碰撞近似':'');
+ $('part').textContent=p.id;$('body').textContent=b.id+' · '+p.kind+' · 刚体质量 '+num(b.mass)+' kg'+({cylinder_box:' · 旧版盒体近似',mesh_box:' · 旧版盒体近似',cylinder_48:' · 48 边圆柱接触',convex_hull:' · 凸包接触（填平凹陷）'}[S.proxies?.[p.id]]||'');
  $('color').value=paint(p.color);$('scale').value=1;$('density').value=p.density;$('friction').value=p.friction;
  for(const [key,vec] of [['position',p.pos],['origin',b.pos]])$(key).replaceChildren(...vec.map((v,i)=>{
  const label=el('label','XYZ'[i]),input=el('input');input.type='number';input.step=.01;input.value=v;label.append(input);return label
@@ -54,6 +54,11 @@ function renderTree(){
 function setState(state){
  pause();if(!S)$('worlds').value=state.default_worlds;S=state;step=0;
  const rust=S.runtime==='rust';
+ $('response').hidden=!rust;
+ $('law').value=S.response?'soft':'rigid';
+ $('coefficients').hidden=!S.response;
+ $('stiffness').value=S.response?.stiffness??10000;
+ $('damping').value=S.response?.damping??100;
  $('title').textContent=S.name;$('status').textContent=rust?'● Rust 原生':'● MuJoCo 参考';
  for(const option of $('download').options){
   option.hidden=rust?['world.xml','paired.json','rust.json','warp.json'].includes(option.value):['physics.json','trajectory.h5'].includes(option.value)
@@ -128,6 +133,12 @@ $('generate').onclick=()=>action('generate',{prompt:$('prompt').value},'EUA 正�
 $('history').onchange=e=>action('restore',{revision:e.target.value});
 $('save').onclick=()=>action('edit',{id:selected.id,finish:$('finish').value,pos:[...$('position').querySelectorAll('input')].map(x=>+x.value),origin:[...$('origin').querySelectorAll('input')].map(x=>+x.value),scale:+$('scale').value,density:+$('density').value,color:$('color').value,friction:+$('friction').value});
 $('apply').onclick=()=>action('goal',{goal:[...$('joints').querySelectorAll('input')].map(x=>+x.value)});
+$('law').onchange=()=>$('coefficients').hidden=$('law').value!=='soft';
+$('save-response').onclick=()=>{
+ const k=$('stiffness').valueAsNumber,d=$('damping').valueAsNumber,soft=$('law').value==='soft';
+ if(soft&&(!(k>0)||!(d>=0)))return message('请输入正刚度和非负阻尼');
+ action('response',{response:soft?{stiffness:k,damping:d}:null})
+};
 $('rua').onclick=()=>action('rua',{},'RUA 正在评估候选动作…');
 $('import').onclick=()=>$('upload').click();
 $('upload').onchange=async e=>{

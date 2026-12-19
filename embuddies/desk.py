@@ -329,7 +329,7 @@ class Desk:
         elif backend in ("rust", "independent", "contacts"):
             if backend == "contacts":
                 from .contact import compile_contact
-                native_scene = self.model.scene if self.native else dict(self.scene, cylinder_proxy="box")
+                native_scene = self.model.scene if self.native else self.scene
                 compile_contact(native_scene)
                 native_path = out / "contact-scene.json"
                 atomic(native_path, encoded(native_scene))
@@ -410,6 +410,7 @@ class Desk:
             name=str(self.scene.get("name", "导入场景"))[:48],
             runtime="rust" if self.native else "reference",
             proxies=m.proxies if self.native else {},
+            response=self.scene.get("contact_response") if self.native else None,
             dt=m.dt if self.native else m.opt.timestep,
             contact=(
                 self.scene["task"]["kind"]

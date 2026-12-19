@@ -98,7 +98,20 @@ impl Articulations {
 }
 
 use emb_dynamics::contact::{Body, World};
-type Collider = (Option<usize>, bool, V, f64, f64, V, [f64; 4], V, V);
+type Convex = (Vec<V>, Vec<[usize; 3]>);
+type Collider = (
+    Option<usize>,
+    String,
+    V,
+    f64,
+    f64,
+    V,
+    [f64; 4],
+    V,
+    V,
+    Option<Convex>,
+    Option<(V, [V; 3])>,
+);
 type Free = (usize, V, [f64; 4], V, V);
 type Reaction = (usize, usize, V, V, f64, V);
 type Observation = (View, Vec<Free>, Vec<Reaction>);
@@ -115,6 +128,7 @@ impl ContactBatch {
         dt: f64,
         spec: Vec<Spec>,
         geometry: Vec<Collider>,
+        compliance: [f64; 2],
         count: usize,
         workers: usize,
     ) -> PyResult<Self> {
@@ -124,19 +138,38 @@ impl ContactBatch {
         let mut robot = Articulations::new(vec![(dt, spec)], workers)?;
         let bodies = geometry
             .into_iter()
-            .map(|(link, sphere, half, mass, friction, p, quat, v, w)| Body {
-                link,
-                sphere,
-                half,
-                mass,
-                friction,
-                p,
-                quat,
-                v,
-                w,
-            })
-            .collect();
-        let world = World::new(robot.models.remove(0), bodies).map_err(PyValueError::new_err)?;
+            .map(
+                |(link, kind, half, mass, friction, p, quat, v, w, mesh, inertial)| {
+                    use emb_dynamics::convex::Hull;
+                    let hull = match kind.as_str() {
+                        "box" | "sphere" => None,
+                        "cylinder" => Some(Hull::cylinder(half[0], half[2])?.shared()),
+                        "mesh" => {
+                            let (v, f) = mesh.ok_or("missing hull")?;
+                            Some(Hull::new(v, f)?.shared())
+                        }
+                        _ => return Err("unsupported collider"),
+                    };
+                    Ok(Body {
+                        link,
+                        sphere: kind == "sphere",
+                        half,
+                        mass,
+                        friction,
+                        p,
+                        quat,
+                        v,
+                        w,
+                        hull,
+                        inertial,
+                    })
+                },
+            )
+            .collect::<Result<Vec<_>, &str>>()
+            .map_err(PyValueError::new_err)?;
+        let world = World::new(robot.models.remove(0), bodies)
+            .and_then(|w| w.with_compliance((compliance != [0.; 2]).then_some(compliance)))
+            .map_err(PyValueError::new_err)?;
         Ok(Self {
             worlds: vec![world; count],
             workers,
@@ -242,8 +275,13 @@ impl Dynamics {
 #[pymethods]
 impl Dynamics {
     #[new]
-    fn new(dt: f64, spec: Vec<Spec>, geometry: Vec<Collider>) -> PyResult<Self> {
-        let w = ContactBatch::new(dt, spec, geometry, 1, 1)?
+    fn new(
+        dt: f64,
+        spec: Vec<Spec>,
+        geometry: Vec<Collider>,
+        compliance: [f64; 2],
+    ) -> PyResult<Self> {
+        let w = ContactBatch::new(dt, spec, geometry, compliance, 1, 1)?
             .worlds
             .remove(0);
         Ok(Self {

@@ -8,6 +8,9 @@ use super::{
 pub struct Body {
     pub link: Option<usize>,
     pub sphere: bool,
+    pub hull: Option<std::sync::Arc<crate::convex::Hull>>,
+    /// Optional local center and full inertia about it. v is COM velocity.
+    pub inertial: Option<(V, R)>,
     pub half: V,
     pub mass: f64,
     pub friction: f64,
@@ -37,6 +40,7 @@ impl Body {
             r: basis(self.quat),
             half: self.half,
             sphere: self.sphere,
+            hull: self.hull.clone(),
         };
         if let Some(i) = self.link {
             s.p = add(f[i].p, rotate(f[i].r, s.p));
@@ -44,7 +48,16 @@ impl Body {
         }
         s
     }
+    fn center(&self) -> V {
+        self.inertial
+            .map_or(self.p, |(c, _)| add(self.p, rotate(basis(self.quat), c)))
+    }
     fn inertia(&self) -> V {
+        if self.hull.as_ref().is_some_and(|h| h.cylinder) {
+            let r2 = self.half[0] * self.half[0];
+            let xy = self.mass * (r2 / 4. + self.half[2].powi(2) / 3.);
+            return [xy, xy, self.mass * r2 / 2.];
+        }
         if self.sphere {
             return [0.4 * self.mass * self.half[0].powi(2); 3];
         }
@@ -54,20 +67,34 @@ impl Body {
     }
     fn inv(&self, x: V) -> V {
         let r = basis(self.quat);
+        if let Some((_, inertia)) = self.inertial {
+            let mut b = r.map(|e| dot(x, e));
+            let mut m = inertia.concat();
+            solve(&mut m, &mut b, 3).expect("validated inertia");
+            return rotate(r, b);
+        }
         let inertia = self.inertia();
         rotate(r, std::array::from_fn(|i| dot(x, r[i]) / inertia[i]))
     }
     fn integrate(&mut self, h: f64) -> Result<(), &'static str> {
         let r = basis(self.quat);
         let inertia = self.inertia();
-        let momentum = rotate(r, std::array::from_fn(|i| dot(self.w, r[i]) * inertia[i]));
+        let center = self.center();
+        let momentum = if let Some((_, tensor)) = self.inertial {
+            rotate(r, rotate(tensor, r.map(|e| dot(e, self.w))))
+        } else {
+            rotate(r, std::array::from_fn(|i| dot(self.w, r[i]) * inertia[i]))
+        };
         let [s, x, y, z] = self.quat;
         let u = [x, y, z];
         let v = add(u, mul(add(mul(self.w, s), cross(self.w, u)), h * 0.5));
         self.quat = [s - h * 0.5 * dot(self.w, u), v[0], v[1], v[2]];
         normalize(&mut self.quat)?;
         self.w = self.inv(momentum);
-        self.p = add(self.p, mul(self.v, h));
+        self.p = add(center, mul(self.v, h));
+        if let Some((c, _)) = self.inertial {
+            self.p = sub(self.p, rotate(basis(self.quat), c))
+        }
         if !self
             .p
             .iter()
@@ -95,6 +122,7 @@ pub struct World {
     pub state: State,
     bodies: Vec<Body>,
     pub contacts: Vec<Contact>,
+    compliance: Option<[f64; 2]>,
 }
 struct Row {
     j: Vec<f64>,
@@ -109,6 +137,7 @@ struct Constraint {
     lambda: V,
     mu: f64,
     bias: f64,
+    softness: f64,
     hit: Contact,
 }
 fn backsolve(l: &[f64], mut x: Vec<f64>) -> Vec<f64> {
@@ -136,7 +165,7 @@ impl Row {
         for (i, b) in pair.iter().enumerate() {
             let d = if i == 0 { mul(dir, -1.) } else { dir };
             if b.mass > 0. {
-                arms[i] = cross(sub(p, b.p), d);
+                arms[i] = cross(sub(p, b.center()), d);
                 angular[i] = b.inv(arms[i]);
                 den += 1. / b.mass + dot(arms[i], angular[i]);
             }
@@ -215,6 +244,24 @@ impl World {
             {
                 return Err("invalid collider");
             }
+            if let Some((c, t)) = b.inertial {
+                if !c.iter().chain(t.iter().flatten()).all(|x| x.is_finite())
+                    || (0..3).any(|i| (0..3).any(|j| (t[i][j] - t[j][i]).abs() > 1e-9))
+                    || solve(&mut t.concat(), &mut [0.; 3], 3).is_err()
+                {
+                    return Err("invalid collider inertia");
+                }
+            }
+            if let Some(h) = &b.hull {
+                if b.sphere {
+                    return Err("ambiguous shape");
+                }
+                for p in &h.points {
+                    for i in 0..3 {
+                        b.half[i] = b.half[i].max(p[i].abs())
+                    }
+                }
+            }
             normalize(&mut b.quat)?;
         }
         Ok(Self {
@@ -222,6 +269,7 @@ impl World {
             model,
             bodies,
             contacts: vec![],
+            compliance: None,
         })
     }
     pub(super) fn shapes(&self) -> Vec<Shape> {
@@ -257,6 +305,21 @@ impl World {
         self.model.frames(&self.state, &mut frames);
         frames.into_iter().map(|f| (f.p, f.r)).collect()
     }
+    /// Per-contact normal stiffness (N/m) and damping (N s/m).
+    pub fn with_compliance(mut self, parameters: Option<[f64; 2]>) -> Result<Self, &'static str> {
+        if let Some([k, d]) = parameters {
+            if !k.is_finite()
+                || k <= 0.
+                || !d.is_finite()
+                || d < 0.
+                || !(1. / (self.model.dt * (d + self.model.dt * k))).is_finite()
+            {
+                return Err("invalid contact stiffness or damping");
+            }
+        }
+        self.compliance = parameters;
+        Ok(self)
+    }
     pub fn initial_penetration(&self) -> f64 {
         let shapes = self.shapes();
         let mut depth = 0.0_f64;
@@ -265,7 +328,7 @@ impl World {
                 if Self::ignored(&self.model, a, b) {
                     continue;
                 }
-                for (_, _, d) in hits(shapes[i], shapes[j]) {
+                for (_, _, d) in hits(&shapes[i], &shapes[j]) {
                     depth = depth.max(d)
                 }
             }
@@ -303,18 +366,25 @@ impl World {
                     if Self::ignored(m, x, y) {
                         continue;
                     }
-                    for (point, n, depth) in hits(shapes[a], shapes[b]) {
+                    for (point, n, depth) in hits(&shapes[a], &shapes[b]) {
                         let t = cross(n, if n[0].abs() < 0.8 { ID[0] } else { ID[1] });
                         let t = mul(t, 1. / dot(t, t).sqrt());
                         let rows = [n, t, cross(n, t)].map(|d| Row::new(m, f, l, [x, y], point, d));
                         if rows[0].den < 1e-12 {
                             continue;
                         }
+                        // Implicit Kelvin-Voigt normal response. Use the accumulated
+                        // impulse in the residual so iterations do not harden the spring.
+                        let (bias, softness) = match self.compliance {
+                            Some([k, d]) => (depth * k / (d + h * k), 1. / (h * (d + h * k))),
+                            None => ((0.18 * (depth - 1e-5).max(0.) / h).min(1.), 0.),
+                        };
                         constraints.push(Constraint {
                             rows,
                             mu: (x.friction * y.friction).sqrt(),
                             lambda: [0.; 3],
-                            bias: (0.18 * (depth - 1e-5).max(0.) / h).min(1.),
+                            bias,
+                            softness,
                             hit: Contact {
                                 a,
                                 b,
@@ -334,7 +404,10 @@ impl World {
                     let pair = [c.hit.a, c.hit.b];
                     let r = &c.rows[0];
                     let old = c.lambda[0];
-                    c.lambda[0] = (old + (c.bias - r.speed(&bodies, pair, v)) / r.den).max(0.);
+                    c.lambda[0] = (old
+                        + (c.bias - r.speed(&bodies, pair, v) - c.softness * old)
+                            / (r.den + c.softness))
+                        .max(0.);
                     r.apply(&mut bodies, pair, v, c.lambda[0] - old);
                     let old = c.lambda;
                     for i in 1..3 {

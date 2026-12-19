@@ -139,6 +139,45 @@ pub fn transform((mut v, f): Mesh, scale: V, q: [f64; 4], pos: V) -> Result<Mesh
     Ok((v, f))
 }
 
+/// Signed tetrahedron integration relative to a mesh vertex, at unit density.
+/// Input must be a closed, consistently oriented surface.
+pub fn moments(mesh: Mesh) -> Result<(f64, V, [V; 3]), String> {
+    let (v, faces) = transform(mesh, [1.; 3], [1., 0., 0., 0.], [0.; 3])?;
+    let origin = v[0];
+    let mut volume = 0.;
+    let mut com = [0.; 3];
+    let mut second = [[0.; 3]; 3];
+    for face in faces {
+        let [a, b, c] = face.map(|i| sub(v[i], origin));
+        let m = dot(a, cross(b, c)) / 6.;
+        volume += m;
+        let sum: V = std::array::from_fn(|i| a[i] + b[i] + c[i]);
+        for i in 0..3 {
+            com[i] += m * sum[i] / 4.;
+            for j in 0..3 {
+                second[i][j] +=
+                    m * (sum[i] * sum[j] + a[i] * a[j] + b[i] * b[j] + c[i] * c[j]) / 20.;
+            }
+        }
+    }
+    let com = com.map(|x| x / volume);
+    for i in 0..3 {
+        for j in 0..3 {
+            second[i][j] -= volume * com[i] * com[j]
+        }
+    }
+    let tr = second[0][0] + second[1][1] + second[2][2];
+    let tensor = std::array::from_fn(|i| {
+        std::array::from_fn(|j| {
+            if i == j {
+                tr - second[i][j]
+            } else {
+                -second[i][j]
+            }
+        })
+    });
+    Ok((volume, std::array::from_fn(|i| origin[i] + com[i]), tensor))
+}
 #[cfg(test)]
 mod tests {
     use super::*;

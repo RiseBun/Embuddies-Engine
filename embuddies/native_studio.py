@@ -49,21 +49,12 @@ def compile_native(scene, folder):
     for b, vb in zip(physics["bodies"], visual["bodies"], strict=True):
         for part, mesh in zip(b["parts"], vb["parts"], strict=True):
             if part["kind"] == "cylinder":
-                physics["cylinder_proxy"] = "box"
-                proxies[part["id"]] = "cylinder_box"
+                proxies[part["id"]] = ("cylinder_box" if physics.get("cylinder_proxy")=="box"
+                                       else "cylinder_48")
             elif part["kind"] in ("mesh", "sweep"):
-                v = np.asarray(mesh["vertices"])
-                lo, hi = v.min(0), v.max(0)
-                if b.get("joint", {}).get("type") == "free":
-                    # Keep the reference point unchanged for the visual timeline.
-                    hi = np.maximum(abs(lo),abs(hi))
-                    lo = -hi
-                proxy = dict(id=part["id"], kind="box", pos=((hi+lo)*0.5).tolist(),
-                             size=(hi-lo).tolist(), density=mesh["density"],
-                             friction=mesh["friction"], rgba=mesh["rgba"])
                 part.clear()
-                part.update(proxy)
-                proxies[part["id"]] = "mesh_box"
+                part.update(deepcopy(mesh))
+                proxies[part["id"]] = "convex_hull"
     physics["collision_proxies"] = proxies
     model = NativeScene(physics)
     if model.world._native.initial_penetration() > 0.002:

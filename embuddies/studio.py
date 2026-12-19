@@ -295,6 +295,15 @@ def create(root, endpoint="http://127.0.0.1:8000/v1", model="Qwen/Qwen3.8-27B-FP
                 changes[body["id"]] = dict(pos=origin.tolist())
             s, _ = change(d.scene, changes)
             d.publish(s, None, "编辑 " + p["id"])
+        elif op == "response":
+            if not d.native:
+                raise ValueError("仅原生后端支持接触响应编辑")
+            s = dict(d.scene)
+            if p["response"] is None:
+                s.pop("contact_response",None)
+            else:
+                s["contact_response"] = p["response"]
+            d.publish(s,d.meta["plan"],"接触响应")
         elif op == "goal":
             if d.scene.get("robot") == "panda":
                 raise ValueError("请选择操作任务")

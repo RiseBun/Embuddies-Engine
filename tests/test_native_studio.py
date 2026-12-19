@@ -72,7 +72,18 @@ class NativeStudio(unittest.TestCase):
         self.post("train",dict(mode="ppo",backend="warp",updates=1),422)
         self.post("preset",dict(joints=5))
         self.assertEqual(self.state["nu"],5)
-        self.assertEqual(self.get("/file/physics.json").json()["cylinder_proxy"],"box")
+        self.assertEqual(self.get("/file/physics.json").json()["collision_proxies"]["hub1"],"cylinder_48")
+
+    def test_response(self):
+        before = self.state["key"]
+        self.post("response",dict(response=dict(stiffness=10000,damping=-5)),422)
+        self.assertEqual(self.client.get("/state").json()["key"],before)
+        params = dict(stiffness=10000,damping=100)
+        self.post("response",dict(response=params))
+        self.assertEqual(self.state["response"],params)
+        self.assertEqual(self.get("/file/physics.json").json()["contact_response"],params)
+        self.post("restore",dict(revision=before))
+        self.assertIsNone(self.state["response"])
 
     def test_stl(self):
         import trimesh as tm
@@ -80,5 +91,5 @@ class NativeStudio(unittest.TestCase):
              headers={"X-Studio":self.state["nonce"]},content=tm.creation.box().export(file_type="stl"))
         self.assertEqual(resp.status_code,200,resp.content[:160])
         self.state = resp.json()
-        self.assertIn("mesh_box",self.state["proxies"].values())
+        self.assertIn("convex_hull",self.state["proxies"].values())
         self.assertEqual(self.get("/visual").json()["scene"]["bodies"][-1]["parts"][0]["kind"],"mesh")

@@ -42,11 +42,30 @@ world.restore(start)
 
 Supply a static support explicitly. No implicit infinite plane. Body rotations
 use normalized wxyz, dimensions use metres, angular velocity is world-frame.
-Spheres and oriented boxes support fixed, driven and free motion. Free bodies
-require one centered primitive. Driven parts use the same compound inertia as
-the isolated solver. Studio's contact training makes a separate job-local JSON
-with `cylinder_proxy: "box"` for bounding-box contacts, preserving cylinder mass
-and inertia. Other unsupported shapes fail. Use `--contacts` for native PPO/BC
+Supported collision geometry includes oriented boxes, spheres, cylinders and
+convex envelopes of closed triangle meshes and sweeps. Cylinders have analytic
+inertia, sensor rays, sphere contacts and fully supported box-face contacts.
+Other contacts use an inscribed 48-sided prism (radial deficit at most
+1 - cos(pi/48), or 0.214% of radius). Explicit legacy cylinder_proxy="box"
+preserves the old approximation. For meshes, SciPy computes hull topology once
+during compilation, Rust checks face consistency and applies separating-axis
+tests, edge clipping and contact reduction. A hull may contain at most 512
+vertices. Use small collision meshes for throughput. A single hull fills
+concavities. Rust integrates mass and inertia from the original closed surface,
+including off-center COMs. Free bodies support one part, with linear velocity
+at COM, pose at the body origin and angular velocity in world axes.
+
+By default each normal is a unilateral rigid impulse. To request a compliant
+law set contact_response to {"stiffness":10000,"damping":100} in scene JSON.
+These illustrative coefficients apply to each contact point in N/m and N s/m.
+They are not calibrated material properties. The normal solver uses implicit
+spring-damper feedback and accumulated impulses. Run
+`python -m embuddies.geometry_audit results.json` in a reference installation
+to compare 4 diagnostic and 16 additional drop orientations. The MuJoCo
+comparison uses its own default contact parameters, not the native law.
+Agreement on terminal pose does not imply force or trajectory equivalence.
+
+Use `--contacts` for native PPO/BC
 tracking, with one training JSON and one evaluation JSON. The default CLI
 example is a joint tracking task, not a grasp policy. Studio policy replay uses the selected runtime.
 

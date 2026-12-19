@@ -9,10 +9,27 @@ from ._native import Articulations
 from .robot import Reach
 
 
+def local_mesh(part):
+    """Convert a closed surface to body-local SI coordinates, including part pose."""
+    from ._native import solid_mesh, sweep
+    raw = (sweep(part["profile"],part["path"]) if part["kind"]=="sweep"
+           else (part["vertices"],part["faces"]))
+    scale = np.broadcast_to(part.get("scale",1.),(3,)).tolist()
+    return solid_mesh(raw,scale,part.get("quat",[1,0,0,0]),part.get("pos",[0,0,0]))
+
+
 def properties(parts):
     """Compound inertia about COM, including rotated parts and parallel-axis terms."""
     pieces = []
     for p in parts:
+        if p["kind"] in ("mesh","sweep"):
+            from ._native import mesh_moments
+            density = float(p.get("density",600))
+            if not np.isfinite(density) or density <= 0:
+                raise ValueError("invalid density")
+            volume,center,tensor = mesh_moments(local_mesh(p))
+            pieces.append((volume*density,np.array(center),density*np.array(tensor)))
+            continue
         scale = float(p.get("scale", 1))
         density = float(p.get("density", 600))
         kind = p["kind"]

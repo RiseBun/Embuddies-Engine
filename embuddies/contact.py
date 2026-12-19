@@ -5,7 +5,28 @@ import json
 import numpy as np
 
 from ._native import ContactBatch
-from .dynamics import mechanism, properties, IndependentReach
+from .dynamics import mechanism, properties, IndependentReach, local_mesh
+
+
+def convex_geometry(part):
+    """Triangulate the convex envelope once during scene preparation."""
+    from scipy.spatial import ConvexHull, QhullError
+    vertices, _ = local_mesh(part)
+    v = np.asarray(vertices)
+    try:
+        hull = ConvexHull(v)
+    except QhullError as error:
+        raise ValueError("degenerate collision hull") from error
+    if len(hull.vertices)>512:
+        raise ValueError("collision hull exceeds 512 vertices. Simplify the surface first.")
+    faces = hull.simplices.copy()
+    a,b,c = v[faces].transpose(1,0,2)
+    flip = (np.cross(b-a,c-a)*hull.equations[:,:3]).sum(axis=1)<0
+    faces[flip] = faces[flip,::-1]
+    index = np.full(len(v),-1)
+    index[hull.vertices] = np.arange(len(hull.vertices))
+    return v[hull.vertices].tolist(), index[faces].tolist()
+
 
 
 def compile_contact(scene):
@@ -41,36 +62,58 @@ def compile_contact(scene):
             raise ValueError("unsupported fixed frame or compound free body")
         for part in body["parts"]:
             shape = part["kind"]
-            scale = float(part.get("scale", 1))
-            proxy = shape == "cylinder" and scene.get("cylinder_proxy") == "box"
-            collision = part
-            if proxy:
-                shape = "box"
-                collision = dict(size=[2*part["radius"],2*part["radius"],part["height"]])
-            if not scale > 0 or shape not in ("box", "sphere"):
-                raise ValueError("Rust contact requires boxes and spheres")
-            half = (np.array(collision["size"])*0.5 if shape == "box" else
-                    np.full(3,part["radius"])) * scale
+            geometry = inertial = None
             offset = np.array(part.get("pos", [0]*3), dtype=float)
             rot = part.get("quat", [1,0,0,0])
+            if shape in ("mesh","sweep"):
+                geometry = convex_geometry(part)
+                half = np.max(np.abs(geometry[0]),axis=0)
+                offset,rot = np.zeros(3),[1,0,0,0]
+                shape = "mesh"
+            else:
+                scale = float(part.get("scale",1))
+                if not scale > 0:
+                    raise ValueError("invalid scale")
+                if shape == "box":
+                    half = np.asarray(part["size"])*0.5
+                elif shape == "sphere":
+                    half = np.full(3,part["radius"])
+                elif shape == "cylinder":
+                    half = np.array([part["radius"],part["radius"],0.5*part["height"]])
+                    if scene.get("cylinder_proxy") == "box":
+                        shape = "box"
+                else:
+                    raise ValueError("unsupported collider")
+                half = half * scale
             mass = 0.
             if kind == "fixed":
                 offset += origins[key]
             if kind == "free":
                 if np.any(offset) or rot != [1,0,0,0] or body.get("gravcomp",0):
                     raise ValueError("free primitive must be centered in its body frame")
-                mass = properties([part])[0]
+                mass, center, tensor = properties([part])
+                if shape == "mesh":
+                    inertial = (center,tensor)
                 offset,rot = pos,quat
-            colliders.append((link,shape=="sphere",half.tolist(),mass,
+            colliders.append((link,shape,half.tolist(),mass,
                               part.get("friction",0.7),offset.tolist(),rot,
-                              body.get("velocity",[0]*3),body.get("omega",[0]*3)))
+                              body.get("velocity",[0]*3),body.get("omega",[0]*3),
+                              geometry,inertial))
             label = (key, part["id"])
             if label in labels:
                 raise ValueError("duplicate collider name")
             labels.append(label)
     dt = scene.get("dt",0.002)
     links = mechanism(dict(bodies=robot))[1][1] if robot else []
-    return names, labels, (dt,links,colliders)
+    params = scene.get("contact_response")
+    compliance = [0.,0.]
+    if params is not None:
+        if not isinstance(params,dict) or set(params) != {"stiffness","damping"}:
+            raise ValueError("expected contact_response stiffness and damping")
+        compliance = [float(params["stiffness"]),float(params["damping"])]
+        if not compliance[0] > 0 or not compliance[1] >= 0:
+            raise ValueError("invalid contact response")
+    return names, labels, (dt,links,colliders,compliance)
 
 
 class ContactWorld:
@@ -119,6 +162,8 @@ class ContactReach(IndependentReach):
             raise ValueError("contact tracking requires a single shared training scene")
         super().__init__(paths)
         scene = json.loads(Path(paths[0]).read_bytes())
+        self.contact_response = scene.get("contact_response")
+        self.collision_proxies = scene.get("collision_proxies",{})
         self.cylinder_proxy = scene.get("cylinder_proxy")
         self.batch = ContactWorld(scene,len(paths),min(8,max(1,len(paths)//8)))
         if self.robot.names != self.batch.joints:

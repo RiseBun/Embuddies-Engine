@@ -6,6 +6,8 @@ fn block(p: [f64; 3], half: [f64; 3], mass: f64) -> Body {
     Body {
         link: None,
         sphere: false,
+        hull: None,
+        inertial: None,
         half,
         mass,
         friction: 0.7,

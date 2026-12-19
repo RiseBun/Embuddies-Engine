@@ -84,9 +84,14 @@ fn solid_mesh(
 ) -> PyResult<emb_geometry::sweep::Mesh> {
     emb_geometry::solid::transform(mesh, scale, quat, pos).map_err(PyValueError::new_err)
 }
+#[pyfunction]
+fn mesh_moments(mesh: emb_geometry::sweep::Mesh) -> PyResult<(f64, [f64; 3], [[f64; 3]; 3])> {
+    emb_geometry::solid::moments(mesh).map_err(PyValueError::new_err)
+}
 mod articulations;
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(mesh_moments, m)?)?;
     m.add_function(wrap_pyfunction!(primitive, m)?)?;
     m.add_function(wrap_pyfunction!(solid_mesh, m)?)?;
     m.add_function(wrap_pyfunction!(sweep, m)?)?;

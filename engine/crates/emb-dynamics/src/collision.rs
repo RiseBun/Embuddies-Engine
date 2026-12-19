@@ -1,11 +1,12 @@
 //! Narrow phase for spheres and oriented boxes. Normals point from A to B.
 use super::*;
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct Shape {
     pub p: V,
     pub r: R,
     pub half: V,
     pub sphere: bool,
+    pub hull: Option<std::sync::Arc<crate::convex::Hull>>,
 }
 impl Shape {
     fn radius(&self, d: V) -> f64 {
@@ -39,7 +40,7 @@ impl Shape {
     }
 }
 pub(super) type Hit = (V, V, f64);
-fn ball(a: Shape, b: Shape) -> Vec<Hit> {
+fn ball(a: &Shape, b: &Shape) -> Vec<Hit> {
     let c = if b.sphere { b.p } else { b.closest(a.p) };
     let d = sub(c, a.p);
     let l = dot(d, d).sqrt();
@@ -87,7 +88,7 @@ fn clip(poly: Vec<V>, o: V, n: V, h: f64) -> Vec<V> {
     }
     out
 }
-fn face(a: Shape, b: Shape, k: usize, n: V) -> Vec<Hit> {
+fn face(a: &Shape, b: &Shape, k: usize, n: V) -> Vec<Hit> {
     let mut j = 0;
     for i in 1..3 {
         if dot(n, b.r[i]).abs() > dot(n, b.r[j]).abs() {
@@ -118,10 +119,13 @@ fn face(a: Shape, b: Shape, k: usize, n: V) -> Vec<Hit> {
         })
         .collect()
 }
-pub(super) fn hits(a: Shape, b: Shape) -> Vec<Hit> {
+pub(super) fn hits(a: &Shape, b: &Shape) -> Vec<Hit> {
     let d = sub(b.p, a.p);
     if (0..3).any(|i| d[i].abs() > a.radius(ID[i]) + b.radius(ID[i])) {
         return vec![];
+    }
+    if a.hull.is_some() || b.hull.is_some() {
+        return crate::convex::collide(a, b);
     }
     if a.sphere {
         return ball(a, b);

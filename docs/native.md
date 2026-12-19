@@ -64,8 +64,7 @@ finally:
 
 A frame uses current collision geometry. RGB uses opaque diffuse colors,
 a directional light and hard shadows. It is a synthetic sensor, without
-textures, transparency, optical distortion or rolling shutter. A cylinder
-proxy also appears as a box. No graphics device or display is required.
+textures, transparency, optical distortion or rolling shutter. Cylinders use analytic rays. Mesh sensors use the collision hull, so cavities may be filled. No graphics device or display is required.
 The axes are three world-space vectors (right, down, forward). Intrinsics are
 fx, fy, cx, cy in pixels, pixel centers use integer coordinates. Default
 vertical field of view is 45 degrees. Depth is optical Z in metres. Background

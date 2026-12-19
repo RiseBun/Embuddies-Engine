@@ -15,6 +15,8 @@ assert not any(r.lower().startswith("mujoco") and ";" not in r
 print("Native-only extension",_native.__file__)
 suite = unittest.defaultTestLoader.discover(str(Path(__file__).resolve().parents[1]/"tests"),
                                              "test_native_world.py")
+suite.addTests(unittest.defaultTestLoader.discover(str(Path(__file__).resolve().parents[1]/"tests"),
+                                                "test_native_geometry.py"))
 if not suite.countTestCases() or not unittest.TextTestRunner().run(suite).wasSuccessful():
     raise SystemExit(1)
 with tempfile.TemporaryDirectory() as tmp:

@@ -215,6 +215,8 @@ def _train(out, dof, updates, seed, mode, device, train, test_xml, warp_worlds, 
             ]
         )
         result = dict(
+            contact_response=getattr(env,"contact_response",None),
+            collision_proxies=getattr(env,"collision_proxies",{}),
             cylinder_proxy=getattr(env, 'cylinder_proxy', None),
             contacts=independent == "contacts" or not independent,
             eval_sha256=eval_digest,
