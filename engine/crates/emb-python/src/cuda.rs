@@ -844,10 +844,15 @@ impl CudaCamera {
         rig: Option<&Arc<Rig>>,
         batch: u32,
     ) -> ResultD<Image> {
-        self.0
+        let mut image = self
+            .0
             .lock()
             .map_err(|_| "camera lock poisoned")?
-            .capture(frame, rig, batch)
+            .capture(frame, rig, batch)?;
+        if frame[19] > 0. && frame[18] >= 10. {
+            image.finish_studio(frame[0] as usize, frame[1] as usize);
+        }
+        Ok(image)
     }
 }
 #[pymethods]

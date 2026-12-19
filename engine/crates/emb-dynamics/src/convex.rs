@@ -17,6 +17,8 @@ fn unit(d: V) -> Option<V> {
 #[derive(Debug)]
 pub struct Hull {
     local_bounds: (V, V),
+    faces: Vec<Face>,
+    lighting: OnceLock<Vec<f64>>,
     pub(crate) points: Vec<V>,
     pub(crate) planes: Vec<(V, f64)>,
     edges: Vec<[usize; 2]>,
@@ -52,7 +54,7 @@ impl Hull {
         }
         let mut planes: Vec<(V, f64)> = vec![];
         let mut adjacency = BTreeMap::new();
-        for [a, b, c] in faces {
+        for &[a, b, c] in &faces {
             if a.max(b).max(c) >= points.len() {
                 return Err("bad hull indices");
             }
@@ -91,6 +93,8 @@ impl Hull {
             return Err("hull lacks volume");
         }
         Ok(Self {
+            faces,
+            lighting: OnceLock::new(),
             local_bounds: Hull::extents(&points),
             points,
             planes,
@@ -122,12 +126,61 @@ impl Hull {
             edges.extend([[a, a + 1], [a, b], [a + 1, b + 1]]);
         }
         Ok(Self {
+            faces: vec![],
+            lighting: OnceLock::new(),
             local_bounds: Hull::extents(&points),
             points,
             planes,
             edges,
             directions,
             cylinder: true,
+        })
+    }
+    /// Cached corner normals are generated only for shaded views. Weight by
+    /// corner angle to avoid seams from coplanar fan triangulation. Do not
+    /// blend across a crease steeper than 35 degrees.
+    pub(crate) fn lighting(&self) -> &[f64] {
+        self.lighting.get_or_init(|| {
+            let mut incident = vec![Vec::new(); self.points.len()];
+            let mut tris = Vec::new();
+            for &ix in &self.faces {
+                let p = ix.map(|i| self.points[i]);
+                let u = sub(p[1], p[0]);
+                let v = sub(p[2], p[0]);
+                let area = cross(u, v);
+                let len = dot(area, area).sqrt();
+                let face = mul(area, 1. / len);
+                for i in 0..3 {
+                    let x = sub(p[(i + 1) % 3], p[i]);
+                    let y = sub(p[(i + 2) % 3], p[i]);
+                    incident[ix[i]].push((face, len.atan2(dot(x, y))));
+                }
+                tris.push((
+                    ix,
+                    face,
+                    p[0],
+                    mul(cross(v, face), 1. / len),
+                    mul(cross(face, u), 1. / len),
+                ));
+            }
+            let mut data = vec![];
+            for (ix, face, a, u, v) in tris {
+                let corners = ix.map(|i| {
+                    let mut sum = [0.; 3];
+                    for &(n, angle) in &incident[i] {
+                        if dot(n, face) > 0.8191520442889918 {
+                            sum = add(sum, mul(n, angle));
+                        }
+                    }
+                    unit(sum).unwrap_or(face)
+                });
+                if corners.iter().any(|&n| dot(n, face) < 1. - 1e-12) {
+                    for x in [face, a, u, v, corners[0], corners[1], corners[2]] {
+                        data.extend(x);
+                    }
+                }
+            }
+            data
         })
     }
     pub fn shared(self) -> Arc<Self> {
@@ -159,6 +212,8 @@ fn cube() -> &'static Hull {
             planes.extend([(d, 1.), (mul(d, -1.), 1.)])
         }
         Hull {
+            faces: vec![],
+            lighting: OnceLock::new(),
             local_bounds: Hull::extents(&points),
             points,
             planes,

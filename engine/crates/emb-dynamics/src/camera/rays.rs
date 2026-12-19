@@ -221,3 +221,34 @@ fn convex_ray(s: &Shape, x: V, d: V) -> Option<(f64, V)> {
         (far, rotate(s.r, back))
     })
 }
+
+// GPU payload for a hull is a sequence of seven vec3s per smoothed triangle.
+// CPU and NVPTX resolve the same barycentric field at the exact plane hit.
+// Only lighting consumes this value. Physics and sensor normals stay planar.
+pub(super) fn lighting_normal(s: &Shape, position: V, geometric: V, data: &[f64]) -> V {
+    if data.is_empty() {
+        return geometric;
+    }
+    let p = s.r.map(|v| dot(v, sub(position, s.p)));
+    let n = s.r.map(|v| dot(v, geometric));
+    for t in data.chunks_exact(21) {
+        let vector = |k: usize| [t[k], t[k + 1], t[k + 2]];
+        if dot(vector(0), n) < 1. - 1e-11 {
+            continue;
+        }
+        let rel = sub(p, vector(3));
+        let u = dot(rel, vector(6));
+        let v = dot(rel, vector(9));
+        if u >= -1e-7 && v >= -1e-7 && u + v <= 1. + 1e-7 {
+            let normal = add(
+                mul(vector(12), 1. - u - v),
+                add(mul(vector(15), u), mul(vector(18), v)),
+            );
+            return rotate(
+                s.r,
+                mul(normal, 1. / root64(dot(normal, normal).max(1e-24))),
+            );
+        }
+    }
+    geometric
+}

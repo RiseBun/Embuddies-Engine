@@ -83,8 +83,7 @@ impl Index<'_> {
         let a = self.a;
         let mut best = traverse(nodes(&a[27..], a[22] as usize), o, d, limit, any, |i| {
             intersect(&self.shape(i), o, d)
-        })
-        .map(|(j, t, n)| (a[a[25] as usize + j * 19 + 18] as usize, t, n));
+        });
         if let Some((_, t, _)) = best {
             if any {
                 return best;
@@ -116,7 +115,7 @@ impl Index<'_> {
             if t < distance || (t == distance && chosen != usize::MAX && i < chosen) {
                 chosen = i;
                 distance = t;
-                best = Some((a[20] as usize + tris[j].slot, t, rotate(r, normal)));
+                best = Some((a[21] as usize + tris[j].slot, t, rotate(r, normal)));
             }
             Some((t, normal))
         });
@@ -155,33 +154,53 @@ pub unsafe extern "ptx-kernel" fn camera_pixel(
         geometry: core::slice::from_raw_parts(geometry, glen),
     };
     let o = vec3(a, 6);
-    let d = rotate(
-        mat(a, 9),
-        [
-            ((i % width) as f64 - a[4]) / a[2],
-            (((i % pixels) / width) as f64 - a[5]) / a[3],
-            1.,
-        ],
-    );
-    let (id, z, n, rgb) = if let Some((j, t, n)) = tree.hit(o, d, f64::INFINITY, false) {
-        let p = add(add(o, mul(d, t)), mul(n, 1e-6));
-        let k = a[24] as usize + 5 * j;
-        let color = vec3(a, k);
-        let rgb = if a[19] > 0. {
-            paint::Paint::new(color, [a[k + 3], a[k + 4]]).shade(&tree, p, n, d, a[18] as usize)
-        } else {
-            let sun = [-0.48, -0.36, 0.8];
-            let mut l = dot(n, sun).max(0.);
-            if l > 0. && tree.hit(p, sun, f64::INFINITY, true).is_some() {
-                l = 0.
+    let x = (i % width) as f64;
+    let y = ((i % pixels) / width) as f64;
+    let (id, z, n, rgb) = paint::resolve(
+        if a[19] > 0. { a[18] as usize } else { 1 },
+        i % pixels,
+        |sx, sy, samples, seed| {
+            let d = rotate(
+                mat(a, 9),
+                [(x + sx - a[4]) / a[2], (y + sy - a[5]) / a[3], 1.],
+            );
+            if let Some((idx, t, n)) = tree.hit(o, d, f64::INFINITY, false) {
+                let count = a[21] as usize;
+                let j = if idx < count {
+                    a[a[25] as usize + idx * 19 + 18] as usize
+                } else {
+                    a[20] as usize + (idx - count)
+                };
+                let p = add(add(o, mul(d, t)), mul(n, 1e-6));
+                let k = a[24] as usize + 5 * j;
+                let color = vec3(a, k);
+                let rgb = if a[19] > 0. {
+                    let light_n = if idx < count {
+                        let last = a[25] as usize + (count - 1) * 19;
+                        let table = a[last + 16] as usize + 4 * (a[last + 17] as usize);
+                        let data = &a[a[table + idx] as usize..a[table + idx + 1] as usize];
+                        rays::lighting_normal(&tree.shape(idx), add(o, mul(d, t)), n, data)
+                    } else {
+                        n
+                    };
+                    paint::Paint::new(color, [a[k + 3], a[k + 4]])
+                        .shade(&tree, p, light_n, d, samples, seed)
+                } else {
+                    let sun = [-0.48, -0.36, 0.8];
+                    let mut l = dot(n, sun).max(0.);
+                    if l > 0. && tree.hit(p, sun, f64::INFINITY, true).is_some() {
+                        l = 0.
+                    }
+                    let gain = 0.22 + 0.08 * n[2] + 0.7 * l;
+                    color.map(|c| (255. * pow(c * gain, 1. / 2.2) + 0.5) as u8)
+                };
+                ((j + 1) as u16, t, n, rgb)
+            } else {
+                (0, 0., [0.; 3], [22, 26, 32])
             }
-            let gain = 0.22 + 0.08 * n[2] + 0.7 * l;
-            color.map(|c| (255. * pow(c * gain, 1. / 2.2) + 0.5) as u8)
-        };
-        ((j + 1) as u16, t as f32, n, rgb)
-    } else {
-        (0, 0., [0.; 3], [22, 26, 32])
-    };
+        },
+    );
+    let z = z as f32;
     // Consecutive planes allow one synchronous copy without host-side deinterleaving.
     out.add(i * 4).cast::<f32>().write(z);
     for k in 0..3 {

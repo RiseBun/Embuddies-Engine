@@ -1,5 +1,5 @@
 //! Linear-light GGX direct illumination, analytic studio cards and short-range occlusion.
-use super::{add, dot, mul, root64, sub, trig, Index, V};
+use super::{add, cross, dot, mul, root64, sub, trig, Index, V};
 use core::f64::consts::PI;
 fn unit(v: V) -> V {
     mul(v, 1. / root64(dot(v, v).max(1e-24)))
@@ -49,13 +49,18 @@ impl Paint {
             f0: base.map(|x| 0.04 * (1. - metal) + x * metal),
         }
     }
-    pub fn shade(&self, tree: &Index, p: V, n: V, d: V, samples: usize) -> [u8; 3] {
+    pub fn shade(&self, tree: &Index, p: V, n: V, d: V, samples: usize, pixel: usize) -> [u8; 3] {
         let v = unit(mul(d, -1.));
         let nv = dot(n, v).clamp(0.001, 1.);
         let refl = sub(mul(n, 2. * nv), v);
         let a2 = self.rough * self.rough * self.rough * self.rough;
         let ambient = 0.16 + 0.08 * n[2];
         let mut env = 0.07 + 0.14 * (refl[2] + 1.) * 0.5;
+        // Fixed screen-space rotation: stable on replay and across batch order.
+        let mut seed = pixel as u32;
+        seed = (seed ^ (seed >> 16)).wrapping_mul(0x7feb352d);
+        seed = (seed ^ (seed >> 15)).wrapping_mul(0x846ca68b);
+        let phase = (seed ^ (seed >> 16)) as f64 * (2. * PI / 4294967296.);
         let mut radiance = [0.; 3];
         for (axis, tint, width) in [
             ([-0.55, -0.42, 0.84], [2.8, 2.68, 2.48], 0.26),
@@ -74,7 +79,7 @@ impl Paint {
                 let ray = if samples == 1 {
                     l
                 } else {
-                    let theta = (j as f64) * 2.399963229728653;
+                    let theta = phase + (j as f64) * 2.399963229728653;
                     let r = width * root64((j as f64 + 0.5) / samples as f64);
                     let (s, c) = trig(theta);
                     unit(add(l, [r * c, r * s, -r * (c * l[0] + s * l[1])]))
@@ -102,18 +107,34 @@ impl Paint {
             }
         }
         let mut ao = 1.;
-        for delta in [
-            [0.68, 0., 0.],
-            [-0.68, 0., 0.],
-            [0., 0.68, 0.],
-            [0., -0.68, 0.],
-            [0., 0., 0.68],
-            [0., 0., -0.68],
-        ] {
-            if tree.hit(p, unit(add(n, delta)), 0.09, true).is_some() {
-                ao -= 0.12;
+        // Cosine-weighted hemisphere, with occlusion fading to zero at 9 cm.
+        let t = unit(cross(
+            n,
+            if n[2].abs() < 0.9 {
+                [0., 0., 1.]
+            } else {
+                [1., 0., 0.]
+            },
+        ));
+        let b = cross(n, t);
+        for j in 0..6 {
+            let u = (j as f64 + 0.5) / 6.;
+            let (sy, cx) = trig(phase + 2.399963229728653 * j as f64);
+            let ray = add(
+                mul(n, root64(1. - u)),
+                mul(add(mul(t, cx), mul(b, sy)), root64(u)),
+            );
+            if let Some((_, dist, _)) = tree.hit(p, ray, 0.09, false) {
+                ao -= 0.12 * (1. - dist / 0.09).max(0.);
             }
         }
+        // Long softbox reflection defines curvature on brushed metals.
+        let strip = unit([0.7, -0.65, 0.38]);
+        let along = dot(refl, unit([0.65, 0.7, 0.]));
+        let across = dot(refl, cross(strip, unit([0.65, 0.7, 0.])));
+        let blur = 0.006 + 0.24 * self.rough * self.rough;
+        env += dot(refl, strip).max(0.) * 0.18 / root64(blur)
+            * exponential(-across * across / blur - 2. * along * along);
         let f = fresnel(self.f0, nv);
         core::array::from_fn(|k| {
             encode(radiance[k] + ao * (self.base[k] * (1. - self.metal) * ambient + f[k] * env))
@@ -131,3 +152,48 @@ fn pow(x: f64, e: f64) -> f64 {
 }
 #[cfg(target_arch = "nvptx64")]
 use super::{exponential, pow};
+
+// The optical-axis observation always comes from the center ray. The high
+// quality preset distributes its light budget over a rotated five-point grid.
+pub(super) fn resolve(
+    samples: usize,
+    pixel: usize,
+    trace: impl Fn(f64, f64, usize, usize) -> (u16, f64, V, [u8; 3]),
+) -> (u16, f64, V, [u8; 3]) {
+    if samples < 10 {
+        return trace(0., 0., samples, pixel);
+    }
+    let mut center = trace(0., 0., samples / 5, pixel);
+    let linear = |v: u8| {
+        let x = v as f64 / 255.;
+        if x <= 0.04045 {
+            x / 12.92
+        } else {
+            pow((x + 0.055) / 1.055, 2.4)
+        }
+    };
+    let mut sum = center.3.map(linear);
+    for (k, [x, y]) in [[-0.4, -0.2], [0.2, -0.4], [0.4, 0.2], [-0.2, 0.4]]
+        .into_iter()
+        .enumerate()
+    {
+        let rgb = trace(
+            x,
+            y,
+            samples / 5 + usize::from(k < samples % 5),
+            pixel ^ (0x178453 * (k + 1)),
+        )
+        .3;
+        sum = add(sum, rgb.map(linear));
+    }
+    center.3 = sum.map(|x| {
+        let v = x * 0.2;
+        (0.5 + 255.
+            * if v <= 0.0031308 {
+                12.92 * v
+            } else {
+                1.055 * pow(v, 1. / 2.4) - 0.055
+            }) as u8
+    });
+    center
+}

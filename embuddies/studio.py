@@ -144,11 +144,12 @@ def create(root, endpoint="http://127.0.0.1:8000/v1", model="Qwen/Qwen3.8-27B-FP
         ratio: float = 1.6,
         studio: bool = False,
         gpu: bool = False,
+        quality: bool = False,
     ):
         d.guard(key)
         if not -360 <= az <= 360 or not -89 <= el <= 0 or not 0.25 <= dist <= 6:
             raise ValueError("invalid camera")
-        return Response(d.frame(step, az, el, dist, ratio,studio,gpu), media_type="image/jpeg")
+        return Response(d.frame(step, az, el, dist, ratio,studio,gpu,quality), media_type="image/jpeg")
 
     @app.post("/action/{op}")
     async def handle(op: str, request: Request, key: str):
@@ -181,7 +182,7 @@ def create(root, endpoint="http://127.0.0.1:8000/v1", model="Qwen/Qwen3.8-27B-FP
             tmp = tempfile.TemporaryDirectory()
             output = Path(tmp.name)/"trajectory.h5"
             try:
-                await asyncio.to_thread(export_trace,d.folder,d.play,output,p.get("gpu") is True)
+                await asyncio.to_thread(export_trace,d.folder,d.play,output,p.get("gpu") is True,p.get("quality") is True)
                 return FileResponse(output,filename=f"{key}.h5",background=BackgroundTask(tmp.cleanup))
             except BaseException:
                 tmp.cleanup()

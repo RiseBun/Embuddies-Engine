@@ -99,3 +99,19 @@ inertia and collision geometry.
 Run `python scripts/verify_bevel.py bevel-output` with CUDA on the native
 wheel. Then run `python scripts/compare_bevel.py bevel-output` with the
 reference wheel to compare final probe heights on those saved scenes.
+
+## Native camera v3
+
+Use the quality toggle in Rust Studio to preview and record with 16 shadow
+samples. The device selector separately chooses CPU or CUDA. From Python,
+use `render(shading="studio", shadow_samples=16)`. Budgets of 10–16 split
+light samples between five subpixel rays and filter the resolved RGB on the
+host, respecting normals, depth and part boundaries. Lower budgets trace one
+primary ray. The phase is deterministic and independent of replay row.
+Convex hull lighting interpolates angle-weighted normals within a 35 degree
+crease threshold. Visual skins use their existing mesh normals.
+Segmentation, metric depth and sensor normals always describe the pixel
+center. RGB may mix foreground and background at silhouettes. Use sensor
+shading for unfiltered RGB. New recordings identify the renderer as
+`emb-camera-v3`. Use the original renderer to reproduce v2 studio colors.
+Run `python scripts/verify_lighting.py output` with a CUDA-enabled build.

@@ -458,7 +458,7 @@ class Desk:
             warp=not self.native and bool(os.getenv("EMB_WARP_PATH")),
         )
 
-    def frame(self, frame, az, el, dist, ratio=1.6, studio=False, gpu=False):
+    def frame(self, frame, az, el, dist, ratio=1.6, studio=False, gpu=False, quality=False):
         m = self.model
         ratio = round(max(0.6, min(ratio, 2.6)), 2)
         if self.native:
@@ -466,7 +466,7 @@ class Desk:
             if self.play and frame >= 0:
                 rows = self.play["frames"]
                 row = rows[min(frame,len(rows)-1)]
-            return m.frame(row,az,el,dist,ratio,studio,gpu)
+            return m.frame(row,az,el,dist,ratio,studio,gpu,quality)
         import mujoco as mj
         height = round(min(1024, 1120 / ratio))
         width = round(ratio * height)

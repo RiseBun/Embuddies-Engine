@@ -85,7 +85,7 @@ function renderTree(){
 function setState(state){
  pause();if(!S)$('worlds').value=state.default_worlds;S=state;step=0;
  const rust=S.runtime==='rust';
- $('rustCamera').hidden=!rust;
+ $('rustCamera').hidden=!rust;$('quality').hidden=!rust;
  $('cameraGPU').hidden=!rust||!S.cuda_pick;
  if($('cameraGPU').hidden)cameraGPU=false;
  for(const id of ['gripRow','seedRow']){
@@ -167,7 +167,7 @@ async function draw(){
  if(pending){queued=true;return}
  pending=true;const id=seq;
  try{
- const r=await fetch('/frame?'+new URLSearchParams({key:S.key,step,az:cam[0],el:cam[1],dist:cam[2],studio:studioCamera,gpu:cameraGPU,ratio:$('viewer').clientWidth/$('viewer').clientHeight}));
+ const r=await fetch('/frame?'+new URLSearchParams({key:S.key,step,az:cam[0],el:cam[1],dist:cam[2],studio:studioCamera,gpu:cameraGPU,quality,ratio:$('viewer').clientWidth/$('viewer').clientHeight}));
  if(!r.ok)throw Error(cameraGPU?'CUDA 渲染失败，请检查显存或切换 CPU':'渲染失败，请刷新场景');
  const url=URL.createObjectURL(await r.blob());
  if(id===seq){const old=$('render').src;$('render').src=url;if(old.startsWith('blob:'))URL.revokeObjectURL(old)}
@@ -246,7 +246,7 @@ async function downloadTrajectory(){
  if(busy)return;
  const key=S.key;busy=true;message('正在重放动作并校验传感器数据…',0);
  try{
-  const r=await fetch('/action/dataset?key='+key,{method:'POST',headers:{'X-Studio':S.nonce},body:JSON.stringify({gpu:cameraGPU})});
+  const r=await fetch('/action/dataset?key='+key,{method:'POST',headers:{'X-Studio':S.nonce},body:JSON.stringify({gpu:cameraGPU,quality})});
   if(!r.ok)throw Error((await r.json()).error||r.statusText);
   const link=el('a');link.href=URL.createObjectURL(await r.blob());link.download=key+'.h5';
   link.click();setTimeout(()=>URL.revokeObjectURL(link.href),30000);
@@ -323,7 +323,7 @@ $('reset').onclick=()=>{cam=[115,-26,1.92];draw()};
 $('prev').onclick=()=>{pause();seek(Math.max(0,step-1))};
 $('next').onclick=()=>{pause();seek(Math.min(S.trace.frames.length-1,step+1))};
 
-let viewport,loaded=null,attempt=0,physical=false,studioCamera=false,cameraGPU=false;
+let viewport,loaded=null,attempt=0,physical=false,studioCamera=false,cameraGPU=false,quality=false;
 function fallback(){
  physical=true;$('modelview').hidden=true;$('render').hidden=false;$('physics').classList.add('on');
  $('physics').textContent=S?.runtime==='rust'?'Rust':'MuJoCo';$('lights').disabled=$('gridbtn').disabled=true;
@@ -379,6 +379,12 @@ try{
   move:(v,free)=>{tab('edit');const b=S.bodies.find(o=>o.id===selected.body);document.querySelectorAll(free?'#origin input':'#position input').forEach((o,i)=>o.value=+(v[i]+(free?b.pos[i]:0)).toFixed(6));$('draft').hidden=false}
  })
 }catch(e){console.warn(e);fallback()}
+$('quality').onclick=()=>{
+ pause();quality=!quality;
+ $('quality').classList.toggle('on',quality);
+ $('quality').setAttribute('aria-pressed',String(quality));
+ if(!studioCamera)$('rustCamera').click();else draw()
+};
 $('cameraGPU').onclick=()=>{
  pause();cameraGPU=!cameraGPU;
  $('cameraGPU').textContent=cameraGPU?'CUDA':'CPU';

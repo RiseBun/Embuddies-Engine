@@ -37,7 +37,7 @@ def record(scene, actions, out, *, stride=1, width=160, height=120, efforts=None
                            scene_sha256=hashlib.sha256(raw).hexdigest(),
                            labels=json.dumps(world.labels),joints=json.dumps(world.joints),
                            free_bodies=json.dumps(world.free_bodies),alignment="post_action",
-                           shading=shading,shadow_samples=shadow_samples,renderer="emb-camera-v2")
+                           shading=shading,shadow_samples=shadow_samples,renderer="emb-camera-v3")
             h.create_dataset("scene_json", data=np.frombuffer(raw,"u1"))
             if surfaces:
                 group=h.create_group("visuals")

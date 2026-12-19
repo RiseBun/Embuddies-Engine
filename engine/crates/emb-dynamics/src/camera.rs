@@ -22,6 +22,65 @@ pub struct Image {
     pub ids: Vec<u8>,
     pub normals: Vec<u8>,
 }
+impl Image {
+    /// Small edge-aware RGB resolve on host, shared by CPU and CUDA readback.
+    /// Never combine worlds or change the center ray's sensor planes.
+    pub fn finish_studio(&mut self, width: usize, height: usize) {
+        if width < 3 || height < 3 {
+            return;
+        }
+        let src = &self.rgb;
+        let mut dst = src.clone();
+        let z = |i: usize| f32::from_le_bytes(self.depth[i * 4..i * 4 + 4].try_into().unwrap());
+        for base in (0..src.len() / 3).step_by(width * height) {
+            for y in 1..height - 1 {
+                for x in 1..width - 1 {
+                    let i = base + y * width + x;
+                    if z(i) == 0. {
+                        continue;
+                    }
+                    let rgb =
+                        |j: usize| [src[j * 3], src[j * 3 + 1], src[j * 3 + 2]].map(f32::from);
+                    let center = rgb(i);
+                    let mut total = 2.;
+                    let mut sums = center.map(|c| 2. * c);
+                    for j in [
+                        i - width - 1,
+                        i - width,
+                        i - width + 1,
+                        i - 1,
+                        i + 1,
+                        i + width - 1,
+                        i + width,
+                        i + width + 1,
+                    ] {
+                        if self.ids[i * 2..i * 2 + 2] != self.ids[j * 2..j * 2 + 2]
+                            || self.normals[i * 12..i * 12 + 12]
+                                != self.normals[j * 12..j * 12 + 12]
+                            || (z(i) - z(j)).abs() > 0.02 * z(i)
+                        {
+                            continue;
+                        }
+                        let c = rgb(j);
+                        let delta = (c[0] - center[0])
+                            .abs()
+                            .max((c[1] - center[1]).abs())
+                            .max((c[2] - center[2]).abs());
+                        let w = 1. / (1. + (delta / 22.).powi(4));
+                        total += w;
+                        for k in 0..3 {
+                            sums[k] += w * c[k];
+                        }
+                    }
+                    for k in 0..3 {
+                        dst[3 * i + k] = (sums[k] / total).round() as u8;
+                    }
+                }
+            }
+        }
+        self.rgb = dst;
+    }
+}
 impl Camera {
     pub fn render(&self, world: &World, colors: &[V]) -> Result<Image, &'static str> {
         self.capture(world, colors, None, 1, 1, None)
@@ -107,32 +166,50 @@ impl Camera {
             };
             for y in rows {
                 for x in 0..self.width {
-                    let d = rotate(self.axes, [(x as f64 - cx) / fx, (y as f64 - cy) / fy, 1.]);
-                    let (id, z, normal) = if let Some((i, z, n)) =
-                        tree.hit(self.origin, d, f64::INFINITY, false)
-                    {
-                        let part = ids[i];
-                        let point = add(add(self.origin, mul(d, z)), mul(n, 1e-6));
-                        if let Some(mat) = &paints {
-                            image
-                                .rgb
-                                .extend(mat[part].shade(&tree, point, n, d, samples));
-                        } else {
-                            let mut light = dot(n, sun).max(0.);
-                            if light > 0. && tree.hit(point, sun, f64::INFINITY, true).is_some() {
-                                light = 0.;
-                            }
-                            let gain = 0.22 + 0.08 * n[2] + 0.7 * light;
-                            image.rgb.extend(
-                                colors[part]
-                                    .map(|v| (255. * (v * gain).powf(1. / 2.2)).round() as u8),
+                    let (id, z, normal, rgb) = paint::resolve(
+                        if paints.is_some() { samples } else { 1 },
+                        y * self.width + x,
+                        |sx, sy, samples, seed| {
+                            let d = rotate(
+                                self.axes,
+                                [(x as f64 + sx - cx) / fx, (y as f64 + sy - cy) / fy, 1.],
                             );
-                        }
-                        ((part + 1) as u16, z, n)
-                    } else {
-                        image.rgb.extend([22, 26, 32]);
-                        (0, 0., [0.; 3])
-                    };
+                            if let Some((i, z, n)) = tree.hit(self.origin, d, f64::INFINITY, false)
+                            {
+                                let part = ids[i];
+                                let point = add(add(self.origin, mul(d, z)), mul(n, 1e-6));
+                                let rgb = if let Some(mat) = &paints {
+                                    let light_n = if let Some(s) = shapes.get(i) {
+                                        let data =
+                                            s.hull.as_ref().map_or(&[][..], |h| h.lighting());
+                                        rays::lighting_normal(
+                                            s,
+                                            add(self.origin, mul(d, z)),
+                                            n,
+                                            data,
+                                        )
+                                    } else {
+                                        n
+                                    };
+                                    mat[part].shade(&tree, point, light_n, d, samples, seed)
+                                } else {
+                                    let mut light = dot(n, sun).max(0.);
+                                    if light > 0.
+                                        && tree.hit(point, sun, f64::INFINITY, true).is_some()
+                                    {
+                                        light = 0.;
+                                    }
+                                    let gain = 0.22 + 0.08 * n[2] + 0.7 * light;
+                                    colors[part]
+                                        .map(|v| (255. * (v * gain).powf(1. / 2.2)).round() as u8)
+                                };
+                                ((part + 1) as u16, z, n, rgb)
+                            } else {
+                                (0, 0., [0.; 3], [22, 26, 32])
+                            }
+                        },
+                    );
+                    image.rgb.extend(rgb);
                     image.depth.extend((z as f32).to_le_bytes());
                     image.ids.extend(id.to_le_bytes());
                     for n in normal {
@@ -142,8 +219,14 @@ impl Camera {
             }
             image
         };
+        let finish = |mut image: Image| {
+            if paints.is_some() && samples >= 10 {
+                image.finish_studio(self.width, self.height);
+            }
+            image
+        };
         if workers == 1 || self.height == 1 {
-            return Ok(stripe(0..self.height));
+            return Ok(finish(stripe(0..self.height)));
         }
         std::thread::scope(|scope| {
             let rows = self.height.div_ceil(workers);
@@ -171,7 +254,7 @@ impl Camera {
                 image.ids.extend(chunk.ids);
                 image.normals.extend(chunk.normals);
             }
-            Ok(image)
+            Ok(finish(image))
         })
     }
 }

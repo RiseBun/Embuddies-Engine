@@ -85,6 +85,19 @@ impl Camera {
                 }
             }
         }
+        // Lighting table directly follows the last hull plane. Poses share
+        // the same local triangle coordinates and differ only by rigid pose.
+        if materials.is_some() {
+            let table = a.len();
+            a.resize(table + shapes.len() + 1, 0.);
+            for (i, s) in shapes.iter().enumerate() {
+                a[table + i] = a.len() as f64;
+                if let Some(h) = &s.hull {
+                    a.extend_from_slice(h.lighting());
+                }
+            }
+            a[table + shapes.len()] = a.len() as f64;
+        }
         a[26] = a.len() as f64;
         let mut bounds = vec![];
         let mut offset = 0usize;

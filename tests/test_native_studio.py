@@ -50,9 +50,11 @@ class NativeStudio(unittest.TestCase):
         self.assertNotEqual(first,self.get("/frame",step=0,studio=True).content)
         import h5py, io
         export = self.client.post("/action/dataset",params=dict(key=self.state["key"]),
-                                  headers={"X-Studio":self.state["nonce"]},json={})
+                                  headers={"X-Studio":self.state["nonce"]},json={"quality":True})
         self.assertEqual(export.status_code,200,export.content[:100])
         with h5py.File(io.BytesIO(export.content)) as h:
+            self.assertEqual(h.attrs["renderer"],"emb-camera-v3")
+            self.assertEqual(h.attrs["shadow_samples"],16)
             self.assertTrue(h.attrs["replay_verified"])
             np.testing.assert_array_equal(h["tick"][:],np.arange(10,481,10))
             self.assertEqual(h["rgb"].shape,(48,120,160,3))

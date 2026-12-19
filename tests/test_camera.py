@@ -93,6 +93,19 @@ class CameraTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 w.render(**args)
 
+    def test_high_quality_preserves_sensor_planes(self):
+        w=World.load(chain(1))
+        self.addCleanup(w.close)
+        base=w.render(**self.cfg)
+        quality=dict(self.cfg,shading="studio",shadow_samples=16)
+        high=w.render(**quality)
+        parallel=w.render(**quality,workers=3)
+        for key in ("normal","depth","part_id","rgb"):
+            np.testing.assert_array_equal(high[key],parallel[key])
+            if key!="rgb":
+                np.testing.assert_array_equal(high[key],base[key])
+        self.assertTrue(np.any(high["rgb"]!=base["rgb"]))
+
     def test_record_surfaces(self):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/"clip.h5"
@@ -103,5 +116,6 @@ class CameraTest(unittest.TestCase):
                 self.assertEqual(h["visuals/0"][:].tobytes(),surface()["data"])
                 self.assertEqual(h.attrs["shading"],"studio")
                 self.assertEqual(h.attrs["shadow_samples"],2)
+                self.assertEqual(h.attrs["renderer"],"emb-camera-v3")
                 self.assertEqual(h["contact_force"].shape,(2,1,3))
                 self.assertTrue((h["part_id"][:]==2).any())

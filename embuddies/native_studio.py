@@ -136,7 +136,7 @@ class NativeScene:
             if row:
                 view.close()
 
-    def frame(self, row, az, el, dist, ratio, studio=False, gpu=False):
+    def frame(self, row, az, el, dist, ratio, studio=False, gpu=False, quality=False):
         if studio and self._skin is None:
             surfaces = arm_surfaces(self.authored)
             if surfaces:
@@ -151,7 +151,7 @@ class NativeScene:
         view = self.world.replay_view(row["q"]) if row else self.world
         try:
             rgb = view.render(round(height*ratio),height,origin=origin.tolist(),
-                              shading="studio" if studio else "sensor",workers=6,shadow_samples=4,
+                              shading="studio" if studio else "sensor",workers=6,shadow_samples=16 if studio and quality else 4,
                               visual=studio and self._skin,cuda_device=0 if gpu else None,
                               axes=np.stack((right,down,forward)).tolist())["rgb"]
             out = io.BytesIO()
@@ -162,7 +162,7 @@ class NativeScene:
                 view.close()
 
 
-def export_trace(folder, trace, output, gpu=False):
+def export_trace(folder, trace, output, gpu=False, quality=False):
     """Replay held controls and reject any export inconsistent with the timeline."""
     import h5py
     from .record import record
@@ -172,7 +172,7 @@ def export_trace(folder, trace, output, gpu=False):
         raise ValueError("请先重新执行当前场景，生成完整动作序列")
     efforts=[r["effort"] for r in frames] if "effort" in frames[0] else None
     record(folder/"physics.json", [r["action"] for r in frames], output, stride=10,efforts=efforts,
-           shading="studio",workers=4,shadow_samples=4,cuda_device=0 if gpu else None,
+           shading="studio",workers=4,shadow_samples=16 if quality else 4,cuda_device=0 if gpu else None,
            surfaces=arm_surfaces(json.loads((folder/"scene.json").read_bytes())))
     with h5py.File(output,"r+") as h:
         for name,field in [("qpos","q"),("qvel","v")]:
