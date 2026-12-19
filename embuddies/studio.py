@@ -1,0 +1,269 @@
+"""Single-user Engine Studio. Bind to loopback and use SSH forwarding."""
+
+import signal
+import argparse, asyncio, io, json, os, re, secrets, urllib.error
+from contextlib import asynccontextmanager
+from pathlib import Path
+import numpy as np
+import uvicorn
+from fastapi import FastAPI, Request
+from fastapi.responses import Response, FileResponse, JSONResponse
+from .desk import Desk, geometry, encoded, change
+from .design import DEFAULT, Plan, design, request_plan, rgba
+
+WEB = Path(__file__).parent / "web"
+
+
+def create(root, endpoint="http://127.0.0.1:8000/v1", model="Qwen/Qwen3.8-27B-FP8"):
+    nonce = secrets.token_urlsafe(32)
+    d = Desk(root)
+
+    @asynccontextmanager
+    async def lifespan(app):
+        yield
+        d.close()
+
+    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.middleware("http")
+    async def local(request, call_next):
+        host = request.headers.get("host", "")
+        if not re.fullmatch(r"(?:localhost|127\.0\.0\.1)(?::\d{1,5})?", host):
+            return Response(status_code=403)
+        if request.headers.get("sec-fetch-site") == "cross-site":
+            return Response(status_code=403)
+        if request.method == "POST":
+            if (
+                request.headers.get("x-studio") != nonce
+                or request.headers.get("origin", f"http://{host}") != f"http://{host}"
+            ):
+                return Response(status_code=403)
+        try:
+            res = await call_next(request)
+        except (
+            ValueError,
+            KeyError,
+            IndexError,
+            TypeError,
+            AttributeError,
+            AssertionError,
+        ) as exc:
+            res = JSONResponse({"error": str(exc)[:340]}, status_code=422)
+        except (urllib.error.URLError, TimeoutError, ConnectionError):
+            res = JSONResponse(
+                {"error": "EUA 模型服务未就绪，请稍后重试。当前场景已保留。"},
+                status_code=503,
+            )
+        res.headers.update(
+            {
+                "Cache-Control": "no-store",
+                "X-Frame-Options": "DENY",
+                "Content-Security-Policy": "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+            }
+        )
+        return res
+
+    @app.get("/")
+    async def index():
+        return FileResponse(WEB / "index.html")
+
+    @app.get("/studio.js")
+    async def js():
+        return FileResponse(WEB / "studio.js")
+
+    @app.get("/style.css")
+    async def css():
+        return FileResponse(WEB / "style.css")
+
+    @app.get("/state")
+    async def state():
+        return dict(d.summary(), nonce=nonce, model=model)
+
+    @app.get("/job")
+    async def status():
+        return {"job": d.job()}
+
+    @app.get("/file/{name}")
+    async def file(name: str, key: str):
+        d.guard(key)
+        if name in (
+            "policy.pt",
+            "report.json",
+            "paired.json",
+            "rust.json",
+            "warp.json",
+        ):
+            done = sorted(
+                d.folder.glob("job-*/report.json"), key=lambda p: p.stat().st_mtime
+            )
+            if not done or not done[-1].with_name(name).is_file():
+                return Response(status_code=404)
+            return FileResponse(done[-1].with_name(name), filename=name)
+        if (
+            name not in ["scene.json", "world.xml", "trace.json", "baked.json"]
+            or not (d.folder / name).exists()
+        ):
+            return Response(status_code=404)
+        return FileResponse(d.folder / name, filename=name)
+
+    @app.get("/frame")
+    async def frame(
+        key: str,
+        step: int = -1,
+        az: float = 115,
+        el: float = -26,
+        dist: float = 1.6,
+        ratio: float = 1.6,
+    ):
+        d.guard(key)
+        if not -360 <= az <= 360 or not -89 <= el <= 0 or not 0.25 <= dist <= 6:
+            raise ValueError("invalid camera")
+        return Response(d.frame(step, az, el, dist, ratio), media_type="image/jpeg")
+
+    @app.post("/action/{op}")
+    async def handle(op: str, request: Request, key: str):
+        data = bytearray()
+        async for chunk in request.stream():
+            data.extend(chunk)
+            if len(data) > 3_000_000:
+                return Response(status_code=413)
+        d.guard(key)
+        p = {} if op == "stl" else json.loads(data)
+        if op == "generate":
+            prompt = p["prompt"].strip()
+            if not 1 <= len(prompt) <= 500:
+                raise ValueError("请输入 1 到 500 个字")
+            instruction = prompt
+            for attempt in range(2):
+                plan = await asyncio.to_thread(
+                    request_plan,
+                    instruction,
+                    d.meta["plan"] or DEFAULT,
+                    endpoint,
+                    model,
+                )
+                d.guard(key)
+                try:
+                    d.publish(design(plan), plan, "EUA · " + prompt)
+                    break
+                except ValueError as exc:
+                    if attempt:
+                        raise
+                    instruction = (
+                        prompt
+                        + "\n上次方案在物理验证中被拒绝。请调整位置与尺寸："
+                        + str(exc)[:160]
+                        + "\n"
+                        + json.dumps(plan)
+                    )
+        elif op == "preset":
+            plan = Plan.model_validate(
+                dict(
+                    DEFAULT,
+                    joints=p["joints"],
+                    goal=([0.44, 0.26, -0.48, 0.16, -0.24, 0.28][: p["joints"]]),
+                )
+            ).model_dump()
+            d.publish(design(plan), plan, "参数化生成")
+        elif op == "restore":
+            if p["revision"] not in d.revisions:
+                raise ValueError("unknown revision")
+            d.select(p["revision"])
+        elif op == "json":
+            d.publish(p, None, "导入场景")
+        elif op == "stl":
+            part = geometry(bytes(data))
+            suffix = secrets.token_hex(3)
+            part["id"] = "asset" + suffix
+            import copy
+
+            s = copy.deepcopy(d.scene)
+            s["bodies"].append(
+                dict(
+                    id="import" + suffix,
+                    pos=[-0.4, -0.25, 0.18],
+                    joint=dict(type="free"),
+                    parts=[part],
+                )
+            )
+            d.publish(s, None, "导入 STL")
+        elif op == "edit":
+            if not re.fullmatch("#[0-9a-fA-F]{6}", p["color"]):
+                raise ValueError("invalid color")
+            pos = np.asarray(p["pos"], float)
+            if (
+                pos.shape != (3,)
+                or not np.all(abs(pos) <= 10)
+                or not 0.05 <= p["scale"] <= 5
+                or not 1 <= p["density"] <= 30000
+                or not 0 <= p["friction"] <= 5
+            ):
+                raise ValueError("属性超出范围")
+            part = next(
+                (
+                    part
+                    for b in d.scene["bodies"]
+                    for part in b["parts"]
+                    if part["id"] == p["id"]
+                ),
+                None,
+            )
+            if not part:
+                raise ValueError("unknown part")
+            values = dict(
+                pos=pos.tolist(),
+                rgba=rgba(p["color"]),
+                density=p["density"],
+                friction=p["friction"],
+                scale=(np.asarray(part.get("scale", 1)) * p["scale"]).tolist(),
+            )
+            changes = {p["id"]: values}
+            if "origin" in p:
+                origin = np.asarray(p["origin"], float)
+                if origin.shape != (3,) or not np.all(abs(origin) <= 10):
+                    raise ValueError("刚体位置超出范围")
+                body = next(b for b in d.scene["bodies"] if part in b["parts"])
+                changes[body["id"]] = dict(pos=origin.tolist())
+            s, _ = change(d.scene, changes)
+            d.publish(s, None, "编辑 " + p["id"])
+        elif op == "goal":
+            import copy
+
+            s = copy.deepcopy(d.scene)
+            s["task"]["goal"] = p["goal"]
+            d.publish(s, None, "修改关节目标")
+        elif op == "train":
+            d.train(p["mode"], int(p["updates"]), p.get("backend", "rust"))
+        elif op == "stop":
+            if d.worker and d.worker[0].poll() is None:
+                try:
+                    os.killpg(d.worker[0].pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+        elif op in ("rua", "policy"):
+            d.simulate(op == "policy")
+        else:
+            return Response(status_code=404)
+        return await state()
+
+    return app
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--root", type=Path, default=Path("runs/studio"))
+    p.add_argument("--port", type=int, default=8096)
+    p.add_argument("--endpoint", default="http://127.0.0.1:8000/v1")
+    p.add_argument("--model", default="Qwen/Qwen3.8-27B-FP8")
+    a = p.parse_args()
+    uvicorn.run(
+        create(a.root, a.endpoint, a.model),
+        host="127.0.0.1",
+        port=a.port,
+        access_log=False,
+        proxy_headers=False,
+    )
+
+
+if __name__ == "__main__":
+    main()

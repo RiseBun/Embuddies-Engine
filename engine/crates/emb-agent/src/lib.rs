@@ -1,3 +1,4 @@
+pub mod metrics;
 use emb_core::Tick;
 #[derive(Clone, Debug)]
 pub struct Observation {

@@ -70,11 +70,27 @@ def run(xml, count, steps, lab=False):
     elapsed = time.perf_counter() - start
     q = wd.qpos.numpy().copy()
     errors = []
+    worst = (-1.0, None)
     for row, u in zip(q, actions):
         mj.mj_resetData(m, d)
         d.ctrl[:] = u
         mj.mj_step(m, d, nstep=steps)
-        errors.append(np.max(np.abs(row - d.qpos)))
+        delta = np.abs(row - d.qpos)
+        if not np.isfinite(delta).all():
+            raise ValueError(f"nonfinite trajectory at world {len(errors)}")
+        peak = int(delta.argmax())
+        if delta[peak] > worst[0]:
+            worst = (
+                delta[peak],
+                dict(
+                    world=len(errors),
+                    qpos=peak,
+                    ctrl=u.tolist(),
+                    cpu=float(d.qpos[peak]),
+                    gpu=float(row[peak]),
+                ),
+            )
+        errors.append(delta[peak])
     print(
         dict(
             device=str(wd.qpos.device),
@@ -83,6 +99,9 @@ def run(xml, count, steps, lab=False):
             steps=steps,
             seconds_after_first=elapsed,
             max_error=float(max(errors)),
+            p99=float(np.quantile(errors, 0.99)),
+            failed=int(np.count_nonzero(np.asarray(errors) >= 1e-3)),
+            worst=worst[1],
             spread=float(np.ptp(q, axis=0).max()),
         )
     )

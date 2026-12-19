@@ -5,7 +5,6 @@ import xml.etree.ElementTree as ET
 from copy import deepcopy
 from pathlib import Path
 import numpy as np
-import trimesh as tm
 from ._native import sweep, scene_transaction
 
 
@@ -22,6 +21,8 @@ def edit(scene, body, part, **changes):
 
 
 def mesh(p, root):
+    import trimesh as tm
+
     kind = p["kind"]
     if kind == "box":
         m = tm.creation.box(extents=p["size"])
@@ -70,6 +71,8 @@ def bake(scene, root=Path(".")):
 
 
 def hulls(m):
+    import trimesh as tm
+
     if m.is_convex:
         return [m.convex_hull]
     import coacd
@@ -94,6 +97,7 @@ def compile_scene(scene, folder, root=Path(".")):
     import mujoco as mj
 
     baked = bake(scene, root)
+    recipes = {p["id"]: p for b in scene["bodies"] for p in b["parts"]}
     folder = Path(folder)
     folder.mkdir(exist_ok=True, parents=True)
     xml = ET.Element("mujoco", model="embuddies")
@@ -119,6 +123,7 @@ def compile_scene(scene, folder, root=Path(".")):
             bodies[b.get("parent")],
             "body",
             name=key,
+            gravcomp=fmt(b.get("gravcomp", 0.0)),
             pos=fmt(b.get("pos", [0] * 3)),
             quat=fmt(b.get("quat", [1, 0, 0, 0])),
         )
@@ -168,6 +173,35 @@ def compile_scene(scene, folder, root=Path(".")):
                 density="0",
                 rgba=fmt(p["rgba"]),
             )
+            recipe = recipes[name]
+            scale = recipe.get("scale", 1.0)
+            kind = recipe["kind"]
+            if (
+                scene.get("analytic_collisions")
+                and kind in ("box", "sphere", "cylinder")
+                and np.isscalar(scale)
+                and scale > 0
+            ):
+                if kind == "box":
+                    size = np.array(recipe["size"]) / 2
+                elif kind == "sphere":
+                    size = np.array([recipe["radius"]])
+                else:
+                    size = np.array([recipe["radius"], recipe["height"] / 2])
+                add(
+                    body,
+                    "geom",
+                    name=name + "_h0",
+                    type=kind,
+                    size=fmt(size * scale),
+                    pos=fmt(recipe.get("pos", [0] * 3)),
+                    quat=fmt(recipe.get("quat", [1, 0, 0, 0])),
+                    group="3",
+                    rgba="0 0 0 0",
+                    density=fmt(p["density"]),
+                    friction=fmt([p["friction"], 0.005, 0.0001]),
+                )
+                continue
             for k, h in enumerate(hulls(m)):
                 label = f"{name}_h{k}"
                 add(

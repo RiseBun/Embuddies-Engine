@@ -1,0 +1,400 @@
+"""Studio projects. Persistent immutable revision directories, scratch render data."""
+
+import io, json, os, secrets, tempfile, time, subprocess, sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import numpy as np
+from PIL import Image
+import mujoco as mj
+from . import World
+from .scene import compile_scene
+from .design import DEFAULT, design, rgba
+from .live import change
+from .rua import advance
+
+
+def atomic(path, data):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        f.write(data)
+    Path(f.name).replace(path)
+
+
+def read(path):
+    return json.loads(path.read_bytes())
+
+
+def encoded(obj):
+    return json.dumps(obj, ensure_ascii=False, allow_nan=False).encode()
+
+
+def geometry(data):
+    """Binary STL only. Do not load paths, scripts, textures or external references."""
+    import trimesh as tm
+
+    n = int.from_bytes(data[80:84], "little")
+    if not 4 <= n <= 10000 or len(data) != 84 + 50 * n:
+        raise ValueError("请上传 4–10000 面的二进制 STL")
+    m = tm.load_mesh(io.BytesIO(data), file_type="stl")
+    if not m.is_volume or not np.isfinite(m.vertices).all():
+        raise ValueError("需要封闭、法向一致的实体网格")
+    m.apply_translation(-m.bounds.mean(axis=0))
+    m.apply_scale(0.12 / m.extents.max())
+    return dict(
+        kind="mesh",
+        vertices=m.vertices.tolist(),
+        faces=m.faces.tolist(),
+        rgba=rgba("#BD96FB"),
+    )
+
+
+def check(scene):
+    if (
+        not isinstance(scene, dict)
+        or not isinstance(scene.get("bodies"), list)
+        or not 1 <= len(scene["bodies"]) <= 48
+    ):
+        raise ValueError("需要有效的场景 JSON")
+    if len(encoded(scene)) > 3_000_000:
+        raise ValueError("场景文件过大")
+    parts = [p for b in scene["bodies"] for p in b["parts"]]
+    if len(parts) > 120:
+        raise ValueError("零件数量超出限制")
+    for p in parts:
+        if p["kind"] not in ("box", "sphere", "cylinder", "mesh", "sweep"):
+            raise ValueError("请导出自包含的场景或 baked.json")
+        if p["kind"] == "mesh":
+            v = np.asarray(p["vertices"], float)
+            f = np.asarray(p["faces"])
+            if (
+                v.ndim != 2
+                or v.shape[1] != 3
+                or f.ndim != 2
+                or f.shape[1] != 3
+                or len(f) > 10000
+                or f.dtype.kind not in "iu"
+                or f.min() < 0
+                or f.max() >= len(v)
+            ):
+                raise ValueError("无效网格")
+        if p["kind"] == "sweep" and len(p["profile"]) * len(p["path"]) > 5000:
+            raise ValueError("截面过大")
+    if not 0.0001 <= scene.get("dt", 0.002) <= 0.01:
+        raise ValueError("仿真步长超出范围")
+
+
+def task(model, scene):
+    goal = np.asarray(scene.get("task", {}).get("goal", []), float)
+    if not model.nu:
+        return [], []
+    if (
+        goal.shape != (model.nu,)
+        or not np.isfinite(goal).all()
+        or np.any(goal < model.actuator_ctrlrange[:, 0])
+        or np.any(goal > model.actuator_ctrlrange[:, 1])
+    ):
+        raise ValueError("每个驱动都需要一个限位内的目标")
+    return goal, model.jnt_qposadr[model.actuator_trnid[:, 0]]
+
+
+def rollout(path, m, scene, policy=None):
+    goal, idx = task(m, scene)
+    if not m.nu:
+        raise ValueError("场景没有驱动器")
+    lo, hi = m.actuator_ctrlrange.T
+    center, scale = (hi + lo) / 2, (hi - lo) / 2
+    vi = m.jnt_dofadr[m.actuator_trnid[:, 0]]
+    w = World.load(path, timestep=m.opt.timestep)
+    logs = []
+    rows = []
+    try:
+        first = w.observe()
+
+        def score(q):
+            return float(np.max(abs(np.asarray(q)[idx] - goal)))
+
+        def record(o):
+            rows.append(
+                dict(tick=o.tick, q=list(o.qpos), v=list(o.qvel), error=score(o.qpos))
+            )
+
+        record(first)
+        ctrl = np.clip(np.array(first.qpos)[idx], lo, hi).tolist()
+        with ThreadPoolExecutor(1) as pool:
+            for _ in range(6 if policy is None else 48):
+                if policy is None:
+                    q = np.asarray(w.observe().qpos)[idx]
+                    tails = [
+                        [np.clip(q + k * (goal - q), lo, hi).tolist()] * 70
+                        for k in (0.3, 0.5, 0.7, 0.85, 1.0, 1.1, 1.2, 1.35)
+                    ]
+                    report = advance(w, pool, [ctrl] * 10, tails, score)
+                    logs.append(report)
+                    ctrl = tails[report["selected"]][0]
+                    count = 69
+                else:
+                    o = w.observe()
+                    x = np.r_[
+                        (np.array(o.qpos)[idx] - center) / scale,
+                        np.array(o.qvel)[vi] * 0.1 / scale,
+                        (goal - center) / scale,
+                    ]
+                    ctrl = np.clip(center + scale * policy(x), lo, hi).tolist()
+                    count = 10
+                for i in range(count):
+                    o = w.step(ctrl)
+                    if o.tick % 10 == 0:
+                        record(o)
+        return dict(
+            mode="RUA" if policy is None else "Policy",
+            frames=rows,
+            branches=logs,
+            success=max(r["error"] for r in rows[-5:]) < 0.1,
+        )
+    finally:
+        w.close()
+
+
+class Desk:
+    def __init__(self, root):
+        self.root = Path(root).resolve()
+        self.root.mkdir(exist_ok=True, parents=True)
+        self.worker = None
+        self.renderer = None
+        self.history = self.root / "history.json"
+        self.revisions = read(self.history) if self.history.exists() else []
+        if self.revisions:
+            self.select(self.revisions[-1])
+        else:
+            self.publish(design(DEFAULT), DEFAULT, "初始场景")
+
+    def close(self):
+        if self.renderer:
+            self.renderer.close()
+        self.renderer = None
+
+    def guard(self, key):
+        if key != self.key:
+            raise ValueError("场景已更新，请刷新后重试")
+
+    def select(self, key):
+        if key not in self.revisions:
+            raise ValueError("未知版本")
+        folder = self.root / key
+        model = mj.MjModel.from_xml_path(str(folder / "world.xml"))
+        meta = read(folder / "meta.json")
+        scene = read(folder / "scene.json")
+        self.close()
+        self.key, self.folder, self.model, self.meta, self.scene = (
+            key,
+            folder,
+            model,
+            meta,
+            scene,
+        )
+        self.play = (
+            read(folder / "trace.json") if (folder / "trace.json").exists() else None
+        )
+
+    def publish(self, scene, plan, note):
+        check(scene)
+        key = secrets.token_hex(8)
+        folder = self.root / key
+        with tempfile.TemporaryDirectory(dir=self.root) as stage:
+            m = compile_scene(scene, stage)
+            task(m, scene)
+            d = mj.MjData(m)
+            mj.mj_forward(m, d)
+            if any(c.dist < -0.002 for c in d.contact):
+                raise ValueError("初始碰撞穿透超过 2 mm，未修改当前版本")
+            meta = dict(note=note, plan=plan, created=time.time())
+            Path(stage, "meta.json").write_bytes(encoded(meta))
+            os.replace(stage, folder)
+        self.revisions.append(key)
+        self.select(key)
+        atomic(self.history, encoded(self.revisions))
+
+    @staticmethod
+    def report(path):
+        info = read(path)
+        paired = path.with_name("paired.json")
+        if paired.exists():
+            info["paired"] = read(paired)
+        return info
+
+    def job(self):
+        if self.worker is None or (
+            self.worker[2] != self.key and self.worker[0].poll() is not None
+        ):
+            done = sorted(
+                self.folder.glob("job-*/report.json"), key=lambda f: f.stat().st_mtime
+            )
+            return (
+                dict(version=self.key, status="done", report=self.report(done[-1]))
+                if done
+                else None
+            )
+        proc, folder, rev = self.worker
+        code = proc.poll()
+        info = (
+            read(folder / "progress.json")
+            if (folder / "progress.json").exists()
+            else {}
+        )
+        return dict(
+            version=rev,
+            status="running" if code is None else "done" if code == 0 else "error",
+            report=self.report(folder / "report.json") if code == 0 else None,
+            **info,
+        )
+
+    def train(self, mode, updates, backend="rust"):
+        if mode not in ("ppo", "bc") or not 1 <= updates <= 300:
+            raise ValueError("训练参数无效")
+        if self.worker and self.worker[0].poll() is None:
+            raise ValueError("已有训练任务正在运行")
+        if not self.model.nu:
+            raise ValueError("缺少可训练关节")
+        data = self.folder / "world.xml"
+        out = self.folder / ("job-" + secrets.token_hex(5))
+        out.mkdir()
+        args = [
+            sys.executable,
+            "-m",
+            "embuddies",
+            "train",
+            str(out),
+            "--mode",
+            mode,
+            "--updates",
+            str(updates),
+            "--train",
+            str(data),
+            "--test-xml",
+            str(data),
+        ]
+        env = os.environ.copy()
+        if backend == "warp":
+            if not os.getenv("EMB_WARP_PATH"):
+                raise ValueError("未配置 Warp 环境")
+            env["EMB_REFERENCE_PATH"] = os.getenv("PYTHONPATH", "")
+            env["PYTHONPATH"] = (
+                os.environ["EMB_WARP_PATH"] + os.pathsep + os.getenv("PYTHONPATH", "")
+            )
+            args += ["--warp-worlds", "128"]
+        elif backend != "rust":
+            raise ValueError("unknown backend")
+        with open(out / "log", "wb") as f:
+            proc = subprocess.Popen(
+                args,
+                env=env,
+                stdout=f,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        self.worker = proc, out, self.key
+
+    def simulate(self, trained):
+        policy = None
+        if trained:
+            import torch
+            from .learn import network
+
+            root = self.folder
+            jobs = sorted(
+                root.glob("job-*/report.json"), key=lambda p: p.stat().st_mtime
+            )
+            if not jobs:
+                raise ValueError("请先完成当前版本的训练")
+            saved = torch.load(
+                jobs[-1].with_name("policy.pt"), map_location="cpu", weights_only=True
+            )
+            net = network(self.model.nu, self.model.nu)
+            net.load_state_dict(saved["policy"])
+            net.eval()
+
+            def policy(x):
+                return net(torch.tensor(x, dtype=torch.float32)).tanh().detach().numpy()
+
+        result = rollout(self.folder / "world.xml", self.model, self.scene, policy)
+        atomic(self.folder / "trace.json", encoded(result))
+        self.play = result
+
+    def summary(self):
+        m = self.model
+
+        def part(b, p):
+            return dict(
+                id=p["id"],
+                body=b["id"],
+                kind=p["kind"],
+                color=p.get("rgba", [0.35, 0.55, 0.8, 1]),
+                pos=p.get("pos", [0, 0, 0]),
+                density=p.get("density", 600),
+                friction=p.get("friction", 0.7),
+                scale=p.get("scale", 1.0),
+            )
+
+        return dict(
+            key=self.key,
+            version=self.revisions.index(self.key) + 1,
+            history=self.revisions,
+            meta=self.meta,
+            name=str(self.scene.get("name", "导入场景"))[:48],
+            dt=m.opt.timestep,
+            nu=m.nu,
+            bodies=[
+                dict(
+                    id=b["id"],
+                    mass=float(m.body(b["id"]).mass[0]),
+                    pos=b.get("pos", [0, 0, 0]),
+                    joint=b.get("joint", {}).get("type", "fixed"),
+                    parts=[part(b, p) for p in b["parts"]],
+                )
+                for b in self.scene["bodies"]
+            ],
+            goals=task(m, self.scene)[0].tolist() if m.nu else [],
+            limits=m.actuator_ctrlrange.tolist(),
+            trace=self.play,
+            trained=any(self.folder.glob("job-*/report.json")),
+            job=self.job(),
+            warp=bool(os.getenv("EMB_WARP_PATH")),
+        )
+
+    def frame(self, frame, az, el, dist, ratio=1.6):
+        m = self.model
+        ratio = round(max(0.6, min(ratio, 2.6)), 2)
+        height = round(min(1024, 1120 / ratio))
+        width = round(ratio * height)
+        if (
+            self.renderer
+            and self.renderer.width != width
+            or self.renderer
+            and self.renderer.height != height
+        ):
+            self.close()
+        if self.renderer is None:
+            m.vis.global_.offwidth = width
+            m.vis.global_.offheight = height
+            m.geom_size[m.geom("floor").id, :2] = 0
+            m.vis.quality.shadowsize = 2048
+            m.vis.headlight.ambient[:] = [0.38, 0.38, 0.4]
+            m.vis.headlight.diffuse[:] = [0.58, 0.58, 0.58]
+            m.geom_rgba[m.geom("floor").id] = [0.115, 0.133, 0.168, 1]
+            self.renderer = mj.Renderer(m, height, width)
+        d = mj.MjData(m)
+        if self.play and frame >= 0:
+            row = self.play["frames"][min(len(self.play["frames"]) - 1, frame)]
+            d.qpos[:] = row["q"]
+            d.qvel[:] = row["v"]
+        mj.mj_forward(m, d)
+        camera = mj.MjvCamera()
+        mj.mjv_defaultFreeCamera(m, camera)
+        camera.lookat[:] = [0, 0, 0.25]
+        camera.distance = dist * max(0.82, 1.14 / ratio)
+        camera.azimuth = az
+        camera.elevation = el
+        self.renderer.update_scene(d, camera=camera)
+        buf = io.BytesIO()
+        Image.fromarray(self.renderer.render()).save(buf, "JPEG", quality=90)
+        return buf.getvalue()

@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Embuddies · Engine Studio</title><link rel="stylesheet" href="/style.css"></head>
+<body>
+<svg width="0" height="0" style="position:absolute"><defs>
+<symbol id="cube" viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5"/></symbol>
+<symbol id="spark" viewBox="0 0 24 24"><path d="m10 4 2.6 7L20 14l-7.4 2.5L10 23l-2.6-6.5L1 14l6.4-3zM19 1v7m-3.5-3.5h7"/></symbol>
+<symbol id="up" viewBox="0 0 24 24"><path d="M12 16V3M7 8l5-5 5 5M4 14v6h16v-6"/></symbol>
+<symbol id="play-icon" viewBox="0 0 24 24"><path d="M6 4v16l13-8z" fill="currentColor"/></symbol>
+<symbol id="reset" viewBox="0 0 24 24"><path d="M4 11a8 8 0 1 1 2 7M4 4v7h7"/></symbol>
+<symbol id="axis" viewBox="0 0 24 24"><path d="M12 3v11l-9 5m9-5 9 5M9 6l3-3 3 3M3 15v4h4m10 0h4v-4"/></symbol>
+</defs></svg>
+<header><div class="brand"><svg><use href="#cube"/></svg>Embuddies <span>Studio</span></div><div class="sep"></div>
+<strong id="title">正在连接</strong><select id="history" aria-label="切换历史版本"></select>
+<div class="flex"></div><span id="status">连接中</span>
+<button id="import" title="导入自包含场景 JSON 或二进制 STL"><svg><use href="#up"/></svg>导入</button><input type="file" hidden id="upload" accept=".json,.stl">
+<select id="download" aria-label="导出文件"><option value="">导出</option><option>scene.json</option><option>world.xml</option><option>baked.json</option><option>trace.json</option><option>report.json</option><option>paired.json</option><option>rust.json</option><option>warp.json</option><option>policy.pt</option></select></header>
+<main>
+<aside id="left">
+<section><h2><svg><use href="#spark"/></svg>EUA 环境设计</h2>
+<textarea id="prompt" maxlength="500" placeholder="描述机械臂、关节目标、物体与布局…">生成一个四关节蓝色机械臂，桌面放两个橙色圆柱。</textarea>
+<button class="primary wide" id="generate"><svg><use href="#spark"/></svg>生成新场景</button>
+<div class="row pad"><select id="dof" aria-label="自由度"><option>2</option><option selected>3</option><option>4</option><option>5</option><option>6</option></select>轴<button class="flex" id="preset">按参数新建</button></div>
+<p id="source"></p></section>
+<div id="treeheading"><h2><svg><use href="#cube"/></svg>场景层级</h2><span id="count"></span></div>
+<div id="tree"></div>
+</aside>
+<article>
+<div id="viewer">
+<img id="render" alt="MuJoCo 场景" draggable="false">
+<div class="hud"><span class="live"></span> MUJOCO <span id="dims"></span></div>
+<button id="reset" title="相机复位"><svg><use href="#reset"/></svg>复位视角</button>
+<div id="gizmo" hidden><svg viewBox="0 0 85 85"><path d="M41 47V16" stroke="#78b7ff"/><path d="M41 47l-26 14" stroke="#f18c80"/><path d="M41 47l29 13" stroke="#a9dc80"/><text x="37" y="12" fill="#78b7ff">Z</text><text x="6" y="68" fill="#f18c80">X</text><text x="72" y="66" fill="#a9dc80">Y</text></svg></div>
+<div class="hint">拖动旋转 · 滚轮缩放</div>
+<div id="message" role="status" hidden></div>
+</div>
+<footer>
+<div class="row"><button id="play" aria-label="播放"><svg><use href="#play-icon"/></svg></button><span id="clock">0.000 s</span>
+<input type="range" id="time" min="0" max="1" value="0" aria-label="回放时间"><span id="steps">0 步</span></div>
+<div class="row metrics"><strong id="mode">仿真时间线</strong><span id="error"></span><span id="pass"></span></div>
+<svg id="plot" preserveAspectRatio="none" viewBox="0 0 600 52"><path d="M0 1H600M0 26H600M0 51H600" stroke="#303740" fill="none"/><path id="curve" fill="none" stroke="#87e2bf" stroke-width="2" vector-effect="non-scaling-stroke"/><path id="cursor" stroke="#e8effa" d="M1 0V52"/></svg>
+</footer>
+</article>
+<aside id="right">
+<nav><button data-panel="run" class="active">仿真</button><button data-panel="edit">属性</button><button data-panel="train">训练</button></nav>
+<div id="run">
+<section><h2><svg><use href="#axis"/></svg>关节目标 <small>rad</small></h2>
+<div id="joints"></div><button id="apply" class="wide">保存新目标</button></section>
+<section><h2>RUA 在线决策</h2><p>执行当前指令时并行评估 8 个后续动作，以关节误差筛选下一步。</p>
+<button class="primary wide" id="rua"><svg><use href="#play-icon"/></svg>运行 RUA</button>
+<p id="note"></p><div id="branches"></div></section></div>
+<div id="edit" hidden><section><h2 id="part"></h2><p id="body"></p>
+<label>颜色<input type="color" id="color"></label><label>相对缩放<input type="number" id="scale" step=".05" min=".05" max="5"></label>
+<h3>刚体位置 · 相对父级 · m</h3><div id="origin"></div><h3>零件位置 · 相对刚体 · m</h3><div id="position"></div>
+<label>密度 · kg/m³<input type="number" id="density" min="1" max="30000" step="50"></label>
+<label>摩擦系数<input type="number" id="friction" min="0" max="5" step=".05"></label>
+<button class="primary wide" id="save">保存并验证</button><p>编辑会生成新版本。可从顶部版本列表切换回旧场景。</p></section></div>
+<div id="train" hidden><section><h2>训练策略</h2><p>在当前模型上并行训练，评测使用新关节目标。任务为关节跟踪。</p>
+<label>物理后端<select id="backend"><option value="rust">Rust ×32</option><option value="warp" id="wp">Warp ×128</option></select></label><label>算法<select id="algo"><option value="ppo">PPO</option><option value="bc">行为克隆</option></select></label>
+<label>更新轮数<input type="number" id="updates" min="1" max="300" value="240"></label>
+<button class="primary wide" id="start">开始训练</button>
+<div id="progress"></div><button class="wide" id="stop" hidden>停止训练</button></section>
+<section><h2>策略测试</h2><p>使用当前版本最近完成的策略，在左侧场景中闭环回放。</p>
+<button id="policy" class="wide"><svg><use href="#play-icon"/></svg>运行已训练策略</button></section></div>
+</aside>
+</main><script src="/studio.js"></script></body></html>

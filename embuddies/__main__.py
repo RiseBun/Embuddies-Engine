@@ -33,6 +33,7 @@ def main():
     train.add_argument("--device", default="cuda")
     train.add_argument("--train", type=Path, nargs="+")
     train.add_argument("--test-xml", type=Path)
+    train.add_argument("--warp-worlds", type=int, default=0)
     a = parser.parse_args()
     if a.op == "train":
         from .learn import run

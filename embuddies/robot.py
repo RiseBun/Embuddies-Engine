@@ -62,8 +62,8 @@ class Robot:
         for i, name in enumerate(self.names):
             jid = m.actuator_trnid[i, 0]
             if m.actuator_trntype[i] == mj.mjtTrn.mjTRN_JOINT and m.jnt_type[jid] in (
-                mj.mjtJoint.mjJNT_HINGE,
-                mj.mjtJoint.mjJNT_SLIDE,
+                int(mj.mjtJoint.mjJNT_HINGE),
+                int(mj.mjtJoint.mjJNT_SLIDE),
             ):
                 self.joints[name] = (m.jnt_qposadr[jid], m.jnt_dofadr[jid])
 

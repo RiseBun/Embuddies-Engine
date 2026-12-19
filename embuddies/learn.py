@@ -1,6 +1,6 @@
 """Compact fixed-horizon PPO and behavior cloning reference."""
 
-import json
+import json, hashlib, os, subprocess, sys
 from pathlib import Path
 import numpy as np
 import torch
@@ -18,12 +18,23 @@ def network(n, out):
     )
 
 
-def run(out, dof, updates, seed, mode, device, train=None, test_xml=None):
+def run(
+    out, dof, updates, seed, mode, device, train=None, test_xml=None, warp_worlds=0
+):
+    if warp_worlds:
+        with torch.cuda.stream(torch.cuda.Stream()):
+            return _train(
+                out, dof, updates, seed, mode, device, train, test_xml, warp_worlds
+            )
+    return _train(out, dof, updates, seed, mode, device, train, test_xml, warp_worlds)
+
+
+def _train(out, dof, updates, seed, mode, device, train, test_xml, warp_worlds):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
-    n, T = 32, 32
+    n, T = warp_worlds or 32, 32
 
     def make(i, length):
         p = out / f"arm{i}"
@@ -33,11 +44,29 @@ def run(out, dof, updates, seed, mode, device, train=None, test_xml=None):
     if updates < 1 or bool(train) != bool(test_xml):
         raise ValueError("positive updates and paired train/test paths required")
     paths = train or [make(i, l) for i, l in enumerate([0.13, 0.15, 0.17, 0.19])]
+    evaluation = test_xml or make(4, 0.16)
+    eval_digest = hashlib.sha256(Path(evaluation).read_bytes()).hexdigest()
     if len(paths) > n:
         raise ValueError("at most 32 training models")
-    env = Reach([paths[i % len(paths)] for i in range(n)])
+    if warp_worlds:
+        from .warp_reach import WarpReach
+
+        if len(paths) != 1 or device != "cuda" or not test_xml:
+            raise ValueError("Warp requires one training model, a test model and cuda")
+        env = WarpReach(paths[0], n)
+        test = (
+            env
+            if Path(test_xml).resolve() == Path(paths[0]).resolve()
+            else WarpReach(test_xml, n)
+        )
+    else:
+        env = Reach([paths[i % len(paths)] for i in range(n)])
+        test = Reach([evaluation] * n)
     dof = len(env.q)
-    test = Reach([test_xml or make(4, 0.16)] * n)
+
+    def control(a):
+        return a if warp_worlds else a.cpu().numpy()
+
     if env.robot.names != test.robot.names or env.robot.joints != test.robot.joints:
         raise ValueError("incompatible evaluation robot")
 
@@ -54,8 +83,11 @@ def run(out, dof, updates, seed, mode, device, train=None, test_xml=None):
         x = test.reset(targets)
         ok = []
         for _ in range(T):
-            x, _, done = test.step(pi(tensor(x)).tanh().cpu().numpy())
+            x, _, done = test.step(control(pi(tensor(x)).tanh()))
             ok.append(done)
+        if warp_worlds:
+            ok = torch.stack(ok).cpu().numpy()
+            x = x.cpu().numpy()
         return dict(
             held5=int(np.all(ok[-5:], axis=0).sum()),
             mae=float(np.abs(x[:, :dof] - targets).mean()),
@@ -73,7 +105,7 @@ def run(out, dof, updates, seed, mode, device, train=None, test_xml=None):
                     s = tensor(x)
                     dist = torch.distributions.Normal(pi(s), std)
                     z = dist.sample() if mode == "ppo" else torch.atanh(s[:, -dof:])
-                    x, r, _ = env.step(z.tanh().cpu().numpy())
+                    x, r, _ = env.step(control(z.tanh()))
                     buf.append(
                         (s, z, dist.log_prob(z).sum(-1), tensor(r), vf(s).flatten())
                     )
@@ -88,7 +120,7 @@ def run(out, dof, updates, seed, mode, device, train=None, test_xml=None):
                 adv = ((adv - adv.mean()) / (adv.std() + 1e-8)).flatten()
                 states, z, old = states.flatten(0, 1), z.flatten(0, 1), old.flatten()
             for _ in range(4):
-                for idx in torch.randperm(n * T, device=device).split(256):
+                for idx in torch.randperm(n * T, device=device).split(max(256, n * 2)):
                     pred = pi(states[idx])
                     if mode == "bc":
                         loss = (pred.tanh() - z[idx].tanh()).square().mean()
@@ -110,6 +142,12 @@ def run(out, dof, updates, seed, mode, device, train=None, test_xml=None):
                     loss.backward()
                     nn.utils.clip_grad_norm_([*pi.parameters(), *vf.parameters()], 0.5)
                     optim.step()
+            if k % 5 == 0 or k + 1 == updates:
+                p = out / "progress.tmp"
+                p.write_text(
+                    json.dumps(dict(done=k + 1, total=updates, reward=float(r.mean())))
+                )
+                p.replace(out / "progress.json")
         torch.save(dict(policy=pi.state_dict(), dof=dof), out / "policy.pt")
         pi.load_state_dict(
             torch.load(out / "policy.pt", weights_only=True, map_location=device)[
@@ -117,6 +155,8 @@ def run(out, dof, updates, seed, mode, device, train=None, test_xml=None):
             ]
         )
         result = dict(
+            eval_sha256=eval_digest,
+            policy_sha256=hashlib.sha256((out / "policy.pt").read_bytes()).hexdigest(),
             before=before,
             after=evaluate(),
             seed=seed,
@@ -126,12 +166,25 @@ def run(out, dof, updates, seed, mode, device, train=None, test_xml=None):
             updates=updates,
             steps=n * T * updates,
             eval_worlds=n,
+            physics="warp" if warp_worlds else "rust",
         )
-        (out / "report.json").write_text(json.dumps(result, indent=2))
+        if hashlib.sha256(Path(evaluation).read_bytes()).hexdigest() != eval_digest:
+            raise ValueError("evaluation model changed during training")
+        temp_report = out / "report.tmp"
+        temp_report.write_text(json.dumps(result, indent=2, allow_nan=False))
+        temp_report.replace(out / "report.json")
         print(result)
     finally:
         env.close()
-        test.close()
+        if test is not env:
+            test.close()
+
+    if warp_worlds and "EMB_REFERENCE_PATH" in os.environ:
+        # Run the CPU model in a clean interpreter. Never mix the two MuJoCo ABIs.
+        ref = dict(os.environ, PYTHONPATH=os.environ["EMB_REFERENCE_PATH"])
+        audit = [sys.executable, "-m", "embuddies.audit", str(evaluation), str(out)]
+        subprocess.run(audit + ["--backend", "warp"], check=True)
+        subprocess.run(audit, env=ref, check=True)
 
 
 if __name__ == "__main__":

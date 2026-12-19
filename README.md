@@ -1,5 +1,7 @@
 # Embuddies Engine
 
+[打开 Engine Studio 使用指南](STUDIO.md) · 自然语言创建、导入、编辑、RUA 回放、PPO 与行为克隆。
+
 新功能见 [机器人训练与实拍数据工作流](ROBOTICS.md) 和 [L40S 验证报告](VALIDATION.md)。
 用于具身研究的环境编译、编辑、仿真和轨迹采集工具。输入是带稳定 ID 的零件和关节描述，输出是可编辑场景、可执行 MJCF、批量评测和控制步对齐的 HDF5 数据。
 
@@ -8,7 +10,7 @@
 在 Linux、Python 3.12、Rust 1.88、C 编译器及可用 EGL 环境中运行。以下为源码工作流。CPU 物理接口按 MuJoCo 3.3.1 双精度头文件编译，不能加载 Warp 环境的动态库。
 
 ```bash
-python -m pip install mujoco==3.3.1 numpy scipy trimesh==5.2.5 coacd==1.0.14 manifold3d==4.0.0 h5py
+python -m pip install mujoco==3.3.1 numpy scipy trimesh==5.2.5 coacd==1.0.14 manifold3d==4.0.0 h5py Pillow fastapi uvicorn "pydantic>=2.8" httpx "torch>=2.5"
 export PYTHONPATH=$PWD MUJOCO_GL=egl
 export BLENDER=/path/to/blender  # 可选，不设置时跳过 Blender 测试
 bash verify.sh

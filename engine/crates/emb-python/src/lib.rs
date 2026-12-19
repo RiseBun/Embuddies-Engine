@@ -215,6 +215,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(scene_transaction, m)?)?;
     m.add_function(wrap_pyfunction!(install_asset, m)?)?;
     m.add_function(wrap_pyfunction!(relocate, m)?)?;
+    m.add_function(wrap_pyfunction!(tracking_window, m)?)?;
     m.add_class::<batch::Batch>()?;
     m.add_class::<Native>()?;
     m.add_class::<State>()
@@ -242,4 +243,19 @@ fn relocate(
 ) -> PyResult<String> {
     py.allow_threads(|| emb_physics::MujocoRuntime::load(lib)?.relocate(&path, edits))
         .map_err(PyValueError::new_err)
+}
+
+#[pyfunction]
+fn tracking_window(
+    py: Python<'_>,
+    states: Vec<f64>,
+    goals: Vec<f64>,
+    width: usize,
+    ticks: usize,
+    tolerance: f64,
+) -> PyResult<(Vec<bool>, f64, Vec<f64>)> {
+    let m = py
+        .allow_threads(|| emb_agent::metrics::tracking(&states, &goals, width, ticks, tolerance))
+        .map_err(PyValueError::new_err)?;
+    Ok((m.held, m.mae, m.peak))
 }
