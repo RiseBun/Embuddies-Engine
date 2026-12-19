@@ -32,7 +32,7 @@ def main():
         help="generate a family and train position tracking, or supply MJCF files",
     )
     train.add_argument("out", type=Path)
-    train.add_argument("--mode", choices=["ppo", "bc"], default="ppo")
+    train.add_argument("--mode", choices=["ppo", "bc","rust_ppo"], default="ppo")
     train.add_argument("--updates", type=int, default=240)
     train.add_argument("--dof", type=int, default=3)
     train.add_argument("--seed", type=int, default=7)
@@ -60,11 +60,15 @@ def main():
         print(capture(a.scene, json.loads(a.actions.read_bytes()), a.out, stride=a.stride))
         return
     if a.op == "train":
-        from .learn import run
+        if a.mode=="rust_ppo":
+            from .rust_ppo import run
+        else:
+            from .learn import run
 
         args = vars(a)
         args.pop("op")
-        return run(**args)
+        run(**args)
+        return
     if a.op == "compile":
         compile_scene(json.loads(a.scene.read_text()), a.folder, a.scene.parent)
     elif a.op == "generate":

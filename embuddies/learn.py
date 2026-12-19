@@ -35,6 +35,12 @@ def run(
     host_exchange=False,
     curriculum=False,
 ):
+    if mode=="rust_ppo":
+        from .rust_ppo import run as rust_run
+        return rust_run(out,dof,updates,seed,mode,device,train,test_xml,warp_worlds,worlds,
+                        independent,contacts,cuda_physics,host_exchange,curriculum)
+    if mode not in ("ppo","bc"):
+        raise ValueError("unknown learning mode")
     from ._native import HAS_MUJOCO
     if host_exchange and not cuda_physics:
         raise ValueError("host exchange requires CUDA physics")

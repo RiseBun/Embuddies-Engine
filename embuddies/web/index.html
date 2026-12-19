@@ -14,7 +14,7 @@
 <strong id="title">正在连接</strong><select id="history" aria-label="切换历史版本"></select>
 <div class="flex"></div><span id="status">连接中</span>
 <button id="import" title="导入场景 JSON 或实体 OBJ / STL"><svg><use href="#up"/></svg>导入</button><input type="file" hidden id="upload" accept=".json,.stl,.obj">
-<select id="download" aria-label="导出文件"><option value="">导出</option><option value="part.obj">已保存的选中零件 · OBJ</option><option value="part.stl">已保存的选中零件 · STL</option><option>scene.json</option><option>world.xml</option><option>physics.json</option><option>baked.json</option><option>trace.json</option><option value="trajectory.h5">训练轨迹 · HDF5</option><option>report.json</option><option>paired.json</option><option>rust.json</option><option>warp.json</option><option>policy.pt</option></select></header>
+<select id="download" aria-label="导出文件"><option value="">导出</option><option value="part.obj">已保存的选中零件 · OBJ</option><option value="part.stl">已保存的选中零件 · STL</option><option>scene.json</option><option>world.xml</option><option>physics.json</option><option>baked.json</option><option>trace.json</option><option value="trajectory.h5">训练轨迹 · HDF5</option><option>report.json</option><option>paired.json</option><option>rust.json</option><option>warp.json</option><option value="policy.pt">策略文件</option></select></header>
 <main>
 <aside id="left">
 <section><h2>EUA  /  场景设计</h2>
@@ -94,7 +94,7 @@
 <button class="wide" id="revertSolid">还原配方</button></details>
 <p id="draft" hidden>预览中 · 尚未保存</p><button id="discard" class="wide">放弃预览</button><button class="primary wide" id="save">保存并验证</button><p>原生视口可拖动独立刚体，Shift 按厘米吸附。连杆请通过关节控制。</p></section></div>
 <div id="train" hidden><section><h2>训练策略</h2><p>在当前模型上并行训练，评测使用新关节目标。任务为关节跟踪。</p>
-<label>物理后端<select id="backend"><option value="independent">Rust · 仅关节（无接触）</option><option value="cuda">Rust CUDA · 仅关节（无接触）</option><option value="cuda_contacts">Rust CUDA · 接触动力学</option><option value="contacts">Rust · 接触动力学</option><option value="rust">MuJoCo · Rust CPU</option><option value="warp" id="wp">Warp CUDA</option></select></label><label>并行世界<input id="worlds" type="number" min="1" max="256" step="1"></label><label>算法<select id="algo"><option value="ppo">PPO</option><option value="bc">行为克隆</option></select></label>
+<label>物理后端<select id="backend"><option value="independent">Rust · 仅关节（无接触）</option><option value="cuda">Rust CUDA · 仅关节（无接触）</option><option value="cuda_contacts">Rust CUDA · 接触动力学</option><option value="contacts">Rust · 接触动力学</option><option value="rust">MuJoCo · Rust CPU</option><option value="warp" id="wp">Warp CUDA</option></select></label><label>并行世界<input id="worlds" type="number" min="1" max="256" step="1"></label><label>算法<select id="algo"><option value="ppo">PPO · PyTorch</option><option value="rust_ppo">PPO · Rust CPU</option><option value="bc">行为克隆</option></select></label>
 <label>训练分布<select id="curriculum"><option value="off">固定范围</option><option value="on">自适应目标与驱动扰动</option></select></label>
 <label>更新轮数<input type="number" id="updates" min="1" max="300" value="240"></label>
 <button class="primary wide" id="start">开始训练</button>

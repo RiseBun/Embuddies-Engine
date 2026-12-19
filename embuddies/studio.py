@@ -123,6 +123,8 @@ def create(root, endpoint="http://127.0.0.1:8000/v1", model="Qwen/Qwen3.8-27B-FP
         d.guard(key)
         if name in (
             "policy.pt",
+            "policy.emb",
+            "policy",
             "report.json",
             "paired.json",
             "rust.json",
@@ -131,6 +133,8 @@ def create(root, endpoint="http://127.0.0.1:8000/v1", model="Qwen/Qwen3.8-27B-FP
             done = sorted(
                 d.folder.glob("job-*/report.json"), key=lambda p: p.stat().st_mtime
             )
+            if name=="policy" and done:
+                name="policy.emb" if d.report(done[-1])["algorithm"]=="rust_ppo" else "policy.pt"
             if not done or not done[-1].with_name(name).is_file():
                 return Response(status_code=404)
             return FileResponse(done[-1].with_name(name), filename=name)

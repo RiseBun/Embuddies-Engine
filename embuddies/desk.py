@@ -287,7 +287,9 @@ class Desk:
             raise ValueError("并行世界数超出范围")
         if self.scene.get("robot") == "panda":
             raise ValueError("关节跟踪训练器无法训练接触任务")
-        if mode not in ("ppo", "bc") or not 1 <= updates <= 300:
+        if mode=="rust_ppo" and not self.native:
+            raise ValueError("Rust PPO requires native Studio")
+        if mode not in ("ppo", "bc", "rust_ppo") or not 1 <= updates <= 300:
             raise ValueError("训练参数无效")
         if self.worker and self.worker[0].poll() is None:
             raise ValueError("已有训练任务正在运行")
@@ -328,7 +330,7 @@ class Desk:
             if backend in ("cuda","cuda_contacts"):
                 args.append("--cuda-physics")
                 # Optional CUDA Torch interpreter. Never source paths from a scene.
-                if env.get("EMB_CUDA_PYTHON"):
+                if mode!="rust_ppo" and env.get("EMB_CUDA_PYTHON"):
                     interpreter=Path(env["EMB_CUDA_PYTHON"])
                     if not interpreter.is_absolute() or not interpreter.is_file():
                         raise ValueError("invalid EMB_CUDA_PYTHON interpreter")
@@ -374,24 +376,35 @@ class Desk:
             return
         policy = None
         if trained:
-            import torch
-            from .learn import network
-
             root = self.folder
             jobs = sorted(
                 root.glob("job-*/report.json"), key=lambda p: p.stat().st_mtime
             )
             if not jobs:
                 raise ValueError("请先完成当前版本的训练")
-            saved = torch.load(
-                jobs[-1].with_name("policy.pt"), map_location="cpu", weights_only=True
-            )
-            net = network(self.model.nu, self.model.nu)
-            net.load_state_dict(saved["policy"])
-            net.eval()
+            report=read(jobs[-1])
+            if report.get("algorithm")=="rust_ppo":
+                from hashlib import sha256
+                raw=jobs[-1].with_name("policy.emb").read_bytes()
+                if sha256(raw).hexdigest()!=report["policy_sha256"]:
+                    raise ValueError("policy checksum mismatch")
+                actor=_native.RustPolicy(raw)
+                if actor.dof!=self.model.nu:
+                    raise ValueError("policy dimension mismatch")
+                def policy(x):
+                    return np.asarray(actor.predict(x.tolist()))
+            else:
+                import torch
+                from .learn import network
+                saved = torch.load(
+                    jobs[-1].with_name("policy.pt"), map_location="cpu", weights_only=True
+                )
+                net = network(self.model.nu, self.model.nu)
+                net.load_state_dict(saved["policy"])
+                net.eval()
 
-            def policy(x):
-                return net(torch.tensor(x, dtype=torch.float32)).tanh().detach().numpy()
+                def policy(x):
+                    return net(torch.tensor(x, dtype=torch.float32)).tanh().detach().numpy()
 
         source = self.folder / ("physics.json" if self.native else "world.xml")
         result = rollout(source, self.model, self.scene, policy)

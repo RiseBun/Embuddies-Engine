@@ -87,6 +87,7 @@ function setState(state){
  pause();if(!S)$('worlds').value=state.default_worlds;S=state;step=0;
  const rust=S.runtime==='rust';
  clearMove(false);shown=null;$('moveTools').hidden=!rust;
+ $('algo').querySelector('[value=rust_ppo]').hidden=!rust;
  $('rustCamera').hidden=!rust;$('quality').hidden=!rust;
  $('cameraGPU').hidden=!rust||!S.cuda_pick;
  if($('cameraGPU').hidden)cameraGPU=false;
@@ -343,7 +344,7 @@ async function downloadTrajectory(){
   message('轨迹重放验证通过，已提交下载');
  }catch(e){message(e.message)}finally{busy=false}
 }
-$('download').onchange=e=>{const name=e.target.value;e.target.value='';if(name.startsWith('part.'))return downloadPart(name.slice(5));if(name==='trajectory.h5')return downloadTrajectory();if((name==='policy.pt'||name==='report.json')&&!S.trained)return message('当前版本没有策略');if(['warp.json','rust.json','paired.json'].includes(name)&&!S.paired)return message('当前版本还没有双后端复测');if(name==='trace.json'&&!S.trace)return message('请先执行一次仿真');if(name)location.href='/file/'+name+'?key='+S.key};
+$('download').onchange=e=>{let name=e.target.value;e.target.value='';if(name.startsWith('part.'))return downloadPart(name.slice(5));if(name==='trajectory.h5')return downloadTrajectory();if((name==='policy.pt'||name==='report.json')&&!S.trained)return message('当前版本没有策略');if(['warp.json','rust.json','paired.json'].includes(name)&&!S.paired)return message('当前版本还没有双后端复测');if(name==='trace.json'&&!S.trace)return message('请先执行一次仿真');if(name==='policy.pt')name='policy';if(name)location.href='/file/'+name+'?key='+S.key};
 $('backend').onchange=()=>{
  $('curriculum').disabled=['rust','warp'].includes($('backend').value);
  const warp=$('backend').value==='warp';

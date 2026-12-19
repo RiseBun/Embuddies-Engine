@@ -135,3 +135,32 @@ trajectory. Reference Studio retains its WebGL controls.
 Optional browser test: install Playwright in a test environment and run
 `python scripts/verify_viewport.py output` with Edge on Windows or Playwright
 Chromium on Linux. Uses a temporary scene and an ephemeral loopback port.
+
+## Rust PPO
+
+Select **PPO · Rust CPU** in native Studio or use a fresh output directory:
+
+```sh
+python -m embuddies train run-01 --mode rust_ppo --contacts --worlds 16 --updates 240
+python -m embuddies train run-02 --mode rust_ppo --independent --curriculum --train a.json b.json --test-xml heldout.json
+```
+
+Python and NumPy bridge Engine JSON, goals, environment batches and files.
+Rust implements the two tanh MLPs (64,64), Gaussian policy sampling, rollout
+storage, fixed-horizon GAE (32 steps, gamma .97, lambda .95), clipped
+surrogate (.2), critic loss, global gradient clipping (.5) and Adam. Four
+shuffled epochs are used per update. No Torch import is needed on the CLI
+or in native Studio for this mode. The actor and optimizer run on CPU.
+Add `--cuda-physics` to use GPU simulation with host exchange. For resident
+GPU optimization choose the existing Torch backend. This task tracks joint
+positions even when contacts are enabled. Success requires every normalized
+joint error below .1 throughout the final five control steps.
+
+The portable inference file `policy.emb` stores an EMBPPO01 header, one
+joint count byte and little-endian f64 rows (bias last). It does not resume
+an interrupted optimizer. Studio checks the actor digest before replay.
+Inputs are normalized position, scaled velocity and target vectors in joint
+order. Outputs are normalized tanh actions. Keep report.json with the actor.
+Run `python scripts/verify_rust_ppo.py results --cuda` on a native wheel.
+The separate `scripts/compare_ppo.py` needs PyTorch only for independent
+gradient and optimizer comparisons.
