@@ -36,6 +36,22 @@ does not establish lateral, joint-force, or real-hardware accuracy.
 新功能见 [机器人训练与实拍数据工作流](ROBOTICS.md) 和 [L40S 验证报告](VALIDATION.md)。
 用于具身研究的环境编译、编辑、仿真和轨迹采集工具。输入是带稳定 ID 的零件和关节描述，输出是可编辑场景、可执行 MJCF、批量评测和控制步对齐的 HDF5 数据。
 
+## 原生 Studio
+
+```sh
+emb studio examples/transfer.json --actions examples/transfer-actions.json --stride 20 --open
+emb studio examples/transfer.json --imitation skill --open
+emb studio examples/linear.json --port 8121
+```
+
+每次启动一个实例。首条命令使用动作文件，第二条需要下节训练的策略目录，第三条进入手动关节控制。仅需原生 emb 可执行文件、Engine JSON 和浏览器。页面随 Rust 二进制分发，无需 Python、Node、Blender、MuJoCo 或外部静态资源。当前使用 CPU 并行渲染，原 Python Studio 的 GPU 相机、模型对话和训练作业入口仍单独保留。
+
+- 默认只监听 127.0.0.1:8121。使用 `--port 0` 自动选择空闲端口，终端打印实际地址。关闭浏览器不会结束服务，在终端按 Ctrl+C 停止。只用于可信本机环境，不提供多用户身份验证。服务器使用 SSH 隧道时请保持两端端口相同并访问 127.0.0.1。
+- 单击选取，拖动环绕，滚轮缩放。工具栏可切换 XY 平面或单轴移动、5 mm 吸附和碰撞体视图。子节点在属性面板编辑相对位置。支持创建长方体、球体和圆柱体。修改尺寸时先确认选中外观还是碰撞部件，独立外观不会自动改写碰撞模型。
+- 编辑指令接收与 `emb edit` 相同的 ops 数组。物理验证、外观编译和控制器绑定成功后才生效。修改会回到初态并清空手动轨迹。撤销栈最多 32 份或 64 MiB。选择导出场景写入浏览器下载目录，原始文件保持不变。
+- 拖动时间线回退时从初态重新计算。手动控制可从旧时间点提交新动作替换之后的记录。单次请求至多推进 100000 个物理步。时间线至多 100000 个控制周期，播放速度由渲染和仿真共同决定。
+- `python scripts/audit_studio_cli.py /path/to/emb` 启动临时本机实例，验证策略轨迹与批量采集一致、回退、相机、拾取、无效指令及撤销。该测试只依赖 Python 标准库。
+
 ## Rust 原生模仿学习
 
 ```sh

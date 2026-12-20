@@ -129,32 +129,14 @@ impl Sensors {
             axes: [r, d, z],
             intrinsics: [f, f, 79.5, 59.5],
         };
-        let mut colors = vec![];
-        let mut finishes = vec![];
-        for b in doc["bodies"].as_array().ok_or("expected bodies")? {
-            for part in b["parts"].as_array().ok_or("expected parts")? {
-                let color = match part.get("rgba") {
-                    None => [0.35, 0.55, 0.8],
-                    Some(x) => [
-                        x[0].as_f64().ok_or("invalid red")?,
-                        x[1].as_f64().ok_or("invalid green")?,
-                        x[2].as_f64().ok_or("invalid blue")?,
-                    ],
-                };
-                colors.push(color);
-                if studio {
-                    finishes.push(visual::finish(part)?)
-                }
-            }
+        let Palette {
+            colors,
+            finishes,
+            visuals,
+        } = palette(&doc, &t, show, studio)?;
+        if show && visuals.is_none() {
+            return Err("no visual surfaces".into());
         }
-        let visuals = if show {
-            let v = visual::compile(&doc, &t.joints, &t.labels)?.ok_or("no visual surfaces")?;
-            colors.extend_from_slice(&v.colors);
-            finishes.extend_from_slice(&v.materials);
-            Some(v)
-        } else {
-            None
-        };
         fs::create_dir(&dir)?;
         let open = |name: &str| fs::File::create_new(dir.join(name)).map(io::BufWriter::new);
         let streams = [
@@ -217,4 +199,49 @@ impl Sensors {
         fs::rename(tmp, self.dir.join("camera.json"))?;
         Ok(())
     }
+}
+
+pub(crate) struct Palette {
+    pub colors: Vec<V>,
+    pub finishes: Vec<[f64; 2]>,
+    pub visuals: Option<visual::Visuals>,
+}
+pub(crate) fn palette(
+    doc: &serde_json::Value,
+    t: &scene::Scene,
+    show: bool,
+    studio: bool,
+) -> ResultT<Palette> {
+    let mut colors = vec![];
+    let mut finishes = vec![];
+    for b in doc["bodies"].as_array().ok_or("expected bodies")? {
+        for part in b["parts"].as_array().ok_or("expected parts")? {
+            let color = match part.get("rgba") {
+                None => [0.35, 0.55, 0.8],
+                Some(x) => [
+                    x[0].as_f64().ok_or("invalid red")?,
+                    x[1].as_f64().ok_or("invalid green")?,
+                    x[2].as_f64().ok_or("invalid blue")?,
+                ],
+            };
+            colors.push(color);
+            if studio {
+                finishes.push(visual::finish(part)?)
+            }
+        }
+    }
+    let visuals = if show {
+        visual::compile(doc, &t.joints, &t.labels)?
+    } else {
+        None
+    };
+    if let Some(v) = &visuals {
+        colors.extend_from_slice(&v.colors);
+        finishes.extend_from_slice(&v.materials);
+    }
+    Ok(Palette {
+        colors,
+        finishes,
+        visuals,
+    })
 }

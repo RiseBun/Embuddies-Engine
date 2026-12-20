@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Embuddies · Native Studio</title>
+<link rel="stylesheet" href="/studio.css">
+<header>
+<svg width="28" height="30" viewBox="0 0 28 30" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2 26 9V21L14 28 2 21V9ZM2 9 14 16 26 9M14 16V28M8 6 20 13V18"/></svg>
+<strong>EMBUDDIES</strong><span class="tag">STUDIO</span><i></i>
+<span id="name"></span><span class="stretch"></span>
+<button id="undo" disabled>↶ 撤销</button><button id="redo" disabled>↷ 重做</button>
+<button id="save">导出场景 ↓</button>
+</header>
+<main>
+<aside>
+<h3>场景层级 <span id="total"></span></h3>
+<div id="tree"></div>
+<div class="create"><select id="shape" aria-label="新建几何"><option value="box">长方体</option><option value="sphere">球体</option><option value="cylinder">圆柱体</option></select><button id="add">＋ 添加</button></div>
+<label><input id="free" type="checkbox" checked> 自由刚体</label>
+<h3>执行器 <span id="driver"></span></h3>
+<div id="joints"></div>
+<button id="apply" hidden>执行一个控制周期</button>
+</aside>
+<article>
+<nav>
+<select id="tool" aria-label="交互模式"><option value="rotate">环绕视角</option><option value="xy">移动 XY</option><option value="x">移动 X</option><option value="y">移动 Y</option><option value="z">移动 Z</option></select>
+<label><input id="snap" type="checkbox"> 吸附 5 mm</label>
+<span class="stretch"></span>
+<select id="view" aria-label="渲染模式"><option value="studio">材质预览</option><option value="quality">精细光影</option><option value="flat">传感器</option><option value="collision">碰撞体</option></select>
+<button id="home">复位视角</button>
+</nav>
+<div id="surface"><canvas id="screen" width="960" height="600"></canvas>
+<div id="hud"><span id="mode">PERSPECTIVE</span><span id="selection"></span></div>
+<div id="legend">单击选取　拖动环绕　滚轮缩放　右键拖动环绕</div></div>
+<div id="transport"><button id="reset" title="返回初态">|◀</button><button id="play">播放</button><button id="step">单步</button><input type="range" id="time" min="0" max="0" value="0" aria-label="时间线"><span id="index"></span></div>
+</article>
+<aside class="inspector">
+<h3>属性检查器</h3>
+<section><b id="body"></b><small id="type"></small></section>
+<h4>局部位置 · m</h4>
+<div class="xyz"><label>X<input id="x" type="number" step=".005"></label><label>Y<input id="y" type="number" step=".005"></label><label>Z<input id="z" type="number" step=".005"></label></div>
+<button id="move">应用位置</button>
+<h3>表面与物理</h3>
+<select id="part" aria-label="几何部件"></select>
+<div id="fields">
+<label>颜色<input id="color" type="color"></label>
+<label>表面<select id="finish"><option value="auto">默认</option><option value="steel">钢</option><option value="satin">缎面</option><option value="coat">涂层</option><option value="polymer">聚合物</option></select></label>
+<label>摩擦系数<input id="friction" type="number" min="0" step=".05"></label>
+<label>密度 kg/m³<input id="density" type="number" min="1" step="50"></label>
+<div id="dims"></div>
+<button id="material">应用属性</button></div>
+<button id="remove">移除所选物体</button>
+<details><summary>场景编辑指令</summary>
+<textarea id="ops" aria-label="编辑指令" spellcheck="false" placeholder="JSON 操作数组"></textarea>
+<button id="edit">执行事务</button></details>
+<small>编辑会回到初态。用「导出场景」保存副本，源文件保持不变。</small>
+</aside>
+</main>
+<footer><span id="status" role="status">正在载入…</span><span class="stretch"></span><span id="metrics"></span><i></i><span class="tag">RUST · CPU</span></footer>
+<script src="/studio.js"></script></html>

@@ -4,7 +4,15 @@ mod generate;
 mod mesh;
 mod ppo;
 mod simulate;
+mod studio;
 fn main() {
+    if std::env::args_os().nth(1).is_some_and(|s| s == "studio") {
+        if let Err(e) = studio::run(std::env::args_os().skip(2)) {
+            eprintln!("emb studio: {e}");
+            std::process::exit(2)
+        }
+        return;
+    }
     if std::env::args_os().nth(1).is_some_and(|s| s == "imitate") {
        if let Err(e)=generate::imitate::train(std::env::args_os().skip(2)){
           eprintln!("emb imitate: {e}");
