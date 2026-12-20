@@ -62,27 +62,45 @@ fn solve_edges(
     for k in 0..3 {
         speed[k] -= c.rows[k].speed(bodies, pair, v);
     }
+    project_edges(
+        &mut c.pyramid,
+        &mut c.lambda,
+        c.mu,
+        c.softness,
+        speed,
+        momentum,
+    )
+}
+#[inline(always)]
+fn project_edges(
+    p: &mut Pyramid,
+    impulse: &mut V,
+    friction: f64,
+    softness: f64,
+    speed: V,
+    momentum: f64,
+) -> f64 {
     let mut change = 0f64;
-    let old = c.lambda;
+    let old = *impulse;
     let mut lambda = [0.; 3];
     for edge in 0..4 {
         let t = 1 + edge / 2;
-        let mu = if edge % 2 == 0 { c.mu } else { -c.mu };
-        let prev = c.pyramid.edges[edge];
-        let next = (prev + c.pyramid.step * (speed[0] + mu * speed[t] - c.softness * prev)).max(0.);
-        let delta = next - c.pyramid.previous[edge];
+        let mu = if edge % 2 == 0 { friction } else { -friction };
+        let prev = p.edges[edge];
+        let next = (prev + p.step * (speed[0] + mu * speed[t] - softness * prev)).max(0.);
+        let delta = next - p.previous[edge];
         let extrapolated = if delta.abs() < 1e-12 {
             next
         } else {
             next + momentum * delta
         };
-        c.pyramid.previous[edge] = next;
-        c.pyramid.edges[edge] = extrapolated;
+        p.previous[edge] = next;
+        p.edges[edge] = extrapolated;
         change = change.max(delta.abs()).max((prev - next).abs());
         lambda[0] += extrapolated;
         lambda[t] += mu * extrapolated;
     }
-    c.pyramid.delta = sub(lambda, old);
-    c.lambda = lambda;
+    p.delta = sub(lambda, old);
+    *impulse = lambda;
     change
 }

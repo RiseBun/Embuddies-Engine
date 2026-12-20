@@ -536,6 +536,8 @@ enum Response {
 }
 include!("broadphase.rs");
 include!("pyramid.rs");
+#[cfg(target_arch = "nvptx64")]
+include!("local_contact.rs");
 // The tangent update is a projected gradient step on a circular Coulomb
 // cone. Use one scalar step for the whole tangent plane.
 // Per-axis scaling before radial projection makes sliding depend on the
@@ -878,6 +880,13 @@ fn resolve(
         } else {
             96
         };
+        #[cfg(target_arch = "nvptx64")]
+        let rounds =
+            if pyramidal && stops == 0 && cached_sweeps(constraints, mounts, bodies, v, rounds) {
+                0
+            } else {
+                rounds
+            };
         for sweep in 0..rounds {
             let momentum = if sweep + 1 == rounds {
                 0.

@@ -404,3 +404,27 @@ hardware grip safety. Run scripts/compare_cuda_contacts.py DIR/sweep.json
 in a reference install and scripts/compare_pyramid.py DIR/sweep.json in
 the native install. The latter reads the baseline, checks CPU/GPU parity and
 split-step snapshot replay, and saves all paired heights to DIR/pyramid.json.
+
+### CUDA contact working set
+
+The standalone Rust GPU solver packs iterative pyramid rows into private
+per-thread storage once per substep. It reads velocities from the previous
+sweep and accumulates the next sweep in row order. Contact islands still
+converge separately. Only the final velocities and impulses are published.
+Nothing persists across ticks or snapshots. The host uses the generic solver.
+
+The small layout handles up to four joints and one contacting free body.
+The larger layout supports the existing device joint limit (12) and up to
+eight contacting free bodies. Both handle at most 16 contact points. Larger
+manifolds, more free bodies or active joint limits take the existing general
+path, preserving full constraints within the original device limits.
+Controllers, convergence tolerance and iteration budget are unchanged.
+
+Run scripts/verify_contact_cache.py OUT.json against an installed native
+CUDA wheel. For timings, run scripts/bench_contact_cache.py OLD.json with
+the preceding wheel and then scripts/bench_contact_cache.py NEW.json OLD.json
+with the candidate on the same GPU. This reports medians for three runs of
+160 steps each including observation readback and decoding, excluding setup,
+reset and digest generation. It checks full decoded state hashes at three
+checkpoints, not just terminal success. Use scripts/compare_pyramid.py for
+the separate 700-step MuJoCo comparison.

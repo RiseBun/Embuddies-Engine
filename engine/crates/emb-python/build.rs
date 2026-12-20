@@ -15,6 +15,7 @@ fn main() {
         "device_link.rs",
         "contact.rs",
         "pyramid.rs",
+        "local_contact.rs",
         "broadphase.rs",
         "fixed.rs",
         "collision.rs",
