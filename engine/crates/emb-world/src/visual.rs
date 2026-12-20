@@ -7,7 +7,7 @@ type R<T> = Result<T, String>;
 type V = [f64; 3];
 pub type Label = (String, String);
 pub struct Visuals {
-    pub rig: Rig,
+    pub rig: std::sync::Arc<Rig>,
     pub labels: Vec<Label>,
     pub colors: Vec<V>,
     pub materials: Vec<[f64; 2]>,
@@ -137,7 +137,7 @@ pub fn compile(doc: &Value, joints: &[String], parts: &[Label]) -> R<Option<Visu
     hidden.dedup();
     let rig = Rig::mounted(hidden, surfaces, &free, None)?;
     Ok(Some(Visuals {
-        rig,
+        rig:rig.into(),
         labels,
         colors,
         materials,

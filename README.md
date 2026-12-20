@@ -44,13 +44,28 @@ emb studio examples/transfer.json --imitation skill --open
 emb studio examples/linear.json --port 8121
 ```
 
-每次启动一个实例。首条命令使用动作文件，第二条需要下节训练的策略目录，第三条进入手动关节控制。仅需原生 emb 可执行文件、Engine JSON 和浏览器。页面随 Rust 二进制分发，无需 Python、Node、Blender、MuJoCo 或外部静态资源。当前使用 CPU 并行渲染，原 Python Studio 的 GPU 相机、模型对话和训练作业入口仍单独保留。
+每次启动一个实例。首条命令使用动作文件，第二条需要下节训练的策略目录，第三条进入手动关节控制。仅需原生 emb 可执行文件、Engine JSON 和浏览器。页面随 Rust 二进制分发，无需 Python、Node、Blender、MuJoCo 或外部静态资源。默认使用 CPU 并行渲染，CUDA 构建可启用 GPU 相机。模型对话和训练作业入口仍在 Python Studio 中。
 
 - 默认只监听 127.0.0.1:8121。使用 `--port 0` 自动选择空闲端口，终端打印实际地址。关闭浏览器不会结束服务，在终端按 Ctrl+C 停止。只用于可信本机环境，不提供多用户身份验证。服务器使用 SSH 隧道时请保持两端端口相同并访问 127.0.0.1。
 - 单击选取，拖动环绕，滚轮缩放。工具栏可切换 XY 平面或单轴移动、5 mm 吸附和碰撞体视图。子节点在属性面板编辑相对位置。支持创建长方体、球体和圆柱体。修改尺寸时先确认选中外观还是碰撞部件，独立外观不会自动改写碰撞模型。
 - 编辑指令接收与 `emb edit` 相同的 ops 数组。物理验证、外观编译和控制器绑定成功后才生效。修改会回到初态并清空手动轨迹。撤销栈最多 32 份或 64 MiB。选择导出场景写入浏览器下载目录，原始文件保持不变。
 - 拖动时间线回退时从初态重新计算。手动控制可从旧时间点提交新动作替换之后的记录。单次请求至多推进 100000 个物理步。时间线至多 100000 个控制周期，播放速度由渲染和仿真共同决定。
 - `python scripts/audit_studio_cli.py /path/to/emb` 启动临时本机实例，验证策略轨迹与批量采集一致、回退、相机、拾取、无效指令及撤销。该测试只依赖 Python 标准库。
+
+### CUDA 相机和多世界采集
+
+编译时安装 Rust 的 `nvptx64-nvidia-cuda` 目标，设置环境变量 `EMB_CUDA_BUILD=1` 后运行 `cargo build --locked --release -p emb-cli`。省略该变量的构建仍支持 CPU。运行 CUDA 版需要兼容的 NVIDIA 驱动。Rust PTX 直接嵌入可执行文件，使用驱动 API，不需要 Python、CUDA Toolkit 或其他仿真器。
+
+```sh
+emb studio examples/transfer.json --actions examples/transfer-actions.json --stride 20 --cuda auto --open
+emb simulate examples/transfer.json examples/transfer-actions.json --stride 20 --frames take --visual --studio --cuda 0
+emb episodes examples/transfer.json dataset --episodes 8 --workers 4 --actions examples/transfer-actions.json --stride 20 --frames --visual --studio --cuda 0
+```
+
+- Studio 的 `--cuda auto` 尝试设备 0，初始化失败会打印原因并使用 CPU。显式编号要求设备可用。可在右下角切换 CPU 与 CUDA。拾取保留 CPU 单射线。上述三个命令的物理步进均在 CPU 完成。
+- Rust 库 `emb-cuda` 管理驱动上下文、相机、缓冲区和视觉几何缓存。普通视口只回传 RGB，精细光影需要额外通道消除边缘噪声。GPU 对象按进程复用，场景编辑后重新上传变化的几何。
+- 离线采集要求 `--frames`。每个世界按物理推进顺序编码相机姿态，每批最多 16 帧，遇到尺寸、布局变化或容量限制提前提交。结束时写出尾批。多个采集线程共享一个 CUDA 相机，GPU 提交串行，批内按像素并行。camera.json 记录设备名称和提交批数。恢复采集时检查相机设备和二进制，避免混用不同配置。
+- `python scripts/audit_cuda_studio.py /path/to/emb --device 0 --repeat 5 --out NEW.json` 需要 NumPy。它比较同一视角的 CPU 和 CUDA，检查场景修改与撤销后的缓存，核对逐帧深度、法线、编号、颜色、状态及恢复行为。帧耗时包含本机 HTTP 往返与读回，不含浏览器绘制或设备初始化。
 
 ## Rust 原生模仿学习
 
@@ -197,7 +212,7 @@ emb simulate edited.json examples/linear-actions.json --stride 10 --frames after
 
 第一条命令只检查。第二条命令发布到新路径，已有文件不会被覆盖。输出目录需存在且支持硬链接。第三条命令在编辑后的初始状态重新仿真。输入场景和旧回放不变。
 
-Python 入口为 `from embuddies.scene import edit_native`，调用 `candidate, report = edit_native(scene, request)`。原生 Studio 的「属性 → 场景批量编辑」可以粘贴请求并先检查再提交。对应接口为 `POST /action/edit_preview?key=...` 与 `POST /action/edit_batch?key=...`，沿用 Studio 当前版本 key 及 X-Studio 请求头。预览返回检查报告，提交成功后在新状态的 edit_report 中返回该报告。Studio 额外执行工作台大小限制与场景编译检查。可通过历史版本恢复。
+Python 入口为 `from embuddies.scene import edit_native`，调用 `candidate, report = edit_native(scene, request)`。Python Studio 的「属性 → 场景批量编辑」可以粘贴请求并先检查再提交。对应接口为 `POST /action/edit_preview?key=...` 与 `POST /action/edit_batch?key=...`，沿用 Studio 当前版本 key 及 X-Studio 请求头。预览返回检查报告，提交成功后在新状态的 edit_report 中返回该报告。Studio 额外执行工作台大小限制与场景编译检查。可通过历史版本恢复。
 
 请求为包含 ops 数组的对象。每次最多 128 项，按顺序执行。可填写 base，值为编辑前的规范 JSON 修订号。获取当前编号可提交空 ops 的预览，读取 report.base。变更后使用 report.revision 作为后续请求的 base。max_penetration 是允许的最大初始穿透，单位米，默认 0.002，可调小至 0。检查针对参与求解的碰撞对，不验证任务成功或运动过程的无碰撞性。
 

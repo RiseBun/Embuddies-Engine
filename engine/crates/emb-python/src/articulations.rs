@@ -103,7 +103,7 @@ impl VisualRig {
     fn from_scene(py:Python<'_>,raw:&str,joints:Vec<String>,labels:Vec<(String,String)>)
         ->PyResult<(Self,Vec<V>,Vec<[f64;2]>,Vec<(String,String)>)>{
         let v=py.allow_threads(||emb_world::visual::from_json(raw,&joints,&labels)).map_err(PyValueError::new_err)?;
-        Ok((Self(v.rig.into()),v.colors,v.materials,v.labels))
+        Ok((Self(v.rig),v.colors,v.materials,v.labels))
     }
     #[new]
     #[pyo3(signature=(hidden,sources,free=None,base=None))]
@@ -958,41 +958,8 @@ impl Dynamics {
         let image = py
             .allow_threads(|| {
                 if let Some(dev) = gpu {
-                    let encode = |w: &emb_dynamics::contact::World| {
-                        camera
-                            .gpu_frame(
-                                w,
-                                &colors,
-                                materials.as_deref(),
-                                samples,
-                                rig.map(|r| r.0.as_ref()),
-                            )
-                            .map_err(String::from)
-                    };
-                    if let Some(q) = poses {
-                        let n = q.len();
-                        if n == 0
-                            || n > 256
-                            || n.saturating_mul(size[0]).saturating_mul(size[1]) > 4194304
-                        {
-                            return Err("invalid camera batch".to_owned());
-                        }
-                        let mut views = Vec::new();
-                        let mut stride = None;
-                        for row in q {
-                            let view = encode(&world.replay(&row)?)?;
-                            if stride.is_some_and(|s| s != view.len())
-                                || views.len() + view.len() > 16_777_216
-                            {
-                                return Err("incompatible or oversized camera batch".to_owned());
-                            }
-                            stride = Some(view.len());
-                            views.extend(view);
-                        }
-                        dev.capture(&views, rig.map(|r| &r.0), n as u32)
-                    } else {
-                        dev.capture(&encode(world)?, rig.map(|r| &r.0), 1)
-                    }
+                    dev.0.capture(&camera,world,&colors,materials.as_deref(),samples,
+                        rig.map(|r|&r.0),poses.as_deref(),false)
                 } else {
                     if poses.is_some() {
                         return Err("batch rendering requires CUDA".to_owned());

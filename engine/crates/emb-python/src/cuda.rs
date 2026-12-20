@@ -1,20 +1,15 @@
 //! Optional CUDA driver binding. No vendor SDK or simulator at runtime.
 //! Each batch retains a primary context. Never change the caller's context
 //! outside an operation. Device allocations are private, never Python pointers.
+pub use emb_cuda::COMPILED;
+use emb_cuda::{Api, Context, Guard};
 use emb_dynamics::{DeviceLink, Model};
-use libloading::Library;
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
     prelude::*,
 };
-use std::{
-    ffi::{c_void, CString},
-    ptr::{null, null_mut},
-    sync::Arc,
-};
+use std::{ffi::c_void, ptr::null_mut, sync::Arc};
 
-const PTX: &str = include_str!(concat!(env!("OUT_DIR"), "/device.ptx"));
-pub const COMPILED: bool = !PTX.is_empty();
 #[path = "actor.rs"]
 mod actor;
 pub use actor::CudaPpo;
@@ -29,62 +24,9 @@ type Pointer = u64;
 type ResultD<T> = Result<T, String>;
 type View = (u64, Vec<f64>, Vec<f64>);
 
-macro_rules! driver {
-    ($($name:ident($($arg:ty),*)),* $(,)?)=>{
-        #[allow(non_snake_case)]
-        struct Api{_driver:Library,$($name:unsafe extern "system" fn($($arg),*)->i32,)*}
-        impl Api{
-            unsafe fn load()->ResultD<Self>{
-                #[cfg(windows)]
-                let path=std::path::Path::new("C:\\Windows\\System32\\nvcuda.dll");
-                #[cfg(not(windows))]
-                let path="libcuda.so.1";
-                let lib=Library::new(path).map_err(|e|e.to_string())?;
-                Ok(Self{$($name:*lib.get(concat!(stringify!($name),"\0").as_bytes()).map_err(|e|e.to_string())?,)*_driver:lib})
-            }
-        }
-    }
-}
-driver! {
- cuInit(u32),cuDeviceGet(*mut i32,i32),cuDeviceGetName(*mut i8,i32,i32),
- cuDevicePrimaryCtxRetain(*mut Handle,i32),cuDevicePrimaryCtxRelease_v2(i32),
- cuCtxPushCurrent_v2(Handle),cuCtxPopCurrent_v2(*mut Handle),
- cuModuleLoadData(*mut Handle,*const c_void),cuModuleUnload(Handle),
- cuModuleGetFunction(*mut Handle,Handle,*const i8),
- cuMemsetD32_v2(Pointer,u32,usize),cuMemAlloc_v2(*mut Pointer,usize),cuMemFree_v2(Pointer),
- cuMemcpyHtoD_v2(Pointer,*const c_void,usize),cuMemcpyDtoH_v2(*mut c_void,Pointer,usize),
- cuLaunchKernel(Handle,u32,u32,u32,u32,u32,u32,u32,Handle,*mut Handle,*mut Handle),
- cuGetErrorName(i32,*mut *const i8)
-}
-impl Api {
-    fn check(&self, code: i32, op: &str) -> ResultD<()> {
-        if code == 0 {
-            return Ok(());
-        }
-        unsafe {
-            let mut msg = null();
-            if (self.cuGetErrorName)(code, &mut msg) == 0 && !msg.is_null() {
-                return Err(format!(
-                    "{op}: {}",
-                    std::ffi::CStr::from_ptr(msg).to_string_lossy()
-                ));
-            }
-        }
-        Err(format!("{op}: CUDA error {code}"))
-    }
-}
-struct Guard(Arc<Api>);
-impl Drop for Guard {
-    fn drop(&mut self) {
-        unsafe {
-            (self.0.cuCtxPopCurrent_v2)(&mut null_mut());
-        }
-    }
-}
 struct Device {
     api: Arc<Api>,
-    ordinal: i32,
-    ctx: Handle,
+    context: Context,
     module: Handle,
     function: Handle,
     gather_fn: Handle,
@@ -100,60 +42,23 @@ struct Device {
 unsafe impl Send for Device {}
 impl Device {
     fn enter(&self) -> ResultD<Guard> {
-        unsafe {
-            self.api
-                .check((self.api.cuCtxPushCurrent_v2)(self.ctx), "push context")?;
-        }
-        Ok(Guard(self.api.clone()))
+        self.context.enter()
     }
     fn context(ordinal: i32, stride: u32, kernel: &std::ffi::CStr) -> ResultD<Self> {
-        if !COMPILED {
-            return Err("CUDA kernel absent: build with EMB_CUDA_BUILD=1".into());
-        }
-        unsafe {
-            let api = Arc::new(Api::load()?);
-            api.check((api.cuInit)(0), "cuInit")?;
-            let mut device = 0;
-            api.check((api.cuDeviceGet)(&mut device, ordinal), "select GPU")?;
-            let mut name = [0i8; 256];
-            api.check(
-                (api.cuDeviceGetName)(name.as_mut_ptr(), 255, device),
-                "GPU name",
-            )?;
-            let name = std::ffi::CStr::from_ptr(name.as_ptr())
-                .to_string_lossy()
-                .into_owned();
-            let mut ctx = null_mut();
-            api.check(
-                (api.cuDevicePrimaryCtxRetain)(&mut ctx, device),
-                "retain context",
-            )?;
-            let mut gpu = Self {
-                api: api.clone(),
-                ordinal: device,
-                ctx,
-                module: null_mut(),
-                function: null_mut(),
-                gather_fn: null_mut(),
-                actor_fn: null_mut(),
-                actor_capacity: [0; 5],
-                learner: std::sync::Weak::new(),
-                name,
-                buffers: [0; 12],
-                stride,
-            };
-            let _guard = gpu.enter()?;
-            let code = CString::new(PTX).map_err(|e| e.to_string())?;
-            api.check(
-                (api.cuModuleLoadData)(&mut gpu.module, code.as_ptr().cast()),
-                "load Rust PTX",
-            )?;
-            api.check(
-                (api.cuModuleGetFunction)(&mut gpu.function, gpu.module, kernel.as_ptr()),
-                "resolve kernel",
-            )?;
-            Ok(gpu)
-        }
+        let context = Context::new(ordinal, kernel)?;
+        Ok(Self {
+            api: context.api(),
+            module: context.module(),
+            function: context.function(),
+            name: context.name().into(),
+            context,
+            gather_fn: null_mut(),
+            actor_fn: null_mut(),
+            actor_capacity: [0; 5],
+            learner: std::sync::Weak::new(),
+            buffers: [0; 12],
+            stride,
+        })
     }
     fn new(
         ordinal: i32,
@@ -374,15 +279,10 @@ impl Drop for Device {
                         (self.api.cuMemFree_v2)(ptr);
                     }
                 }
-                if !self.module.is_null() {
-                    (self.api.cuModuleUnload)(self.module);
-                }
             }
-            (self.api.cuDevicePrimaryCtxRelease_v2)(self.ordinal);
         }
     }
 }
-
 #[pyclass]
 pub struct CudaBatch {
     gpu: std::sync::Mutex<Device>,
@@ -897,163 +797,20 @@ pub(crate) fn pick(
         .collect())
 }
 
-use emb_dynamics::camera::{gpu, visual::Rig, Image};
-struct Renderer {
-    device: Device,
-    capacity: [usize; 3],
-    rig: Option<Arc<Rig>>,
-    geometry_words: usize,
-    uploads: u64,
-}
-impl Renderer {
-    fn reserve(&mut self, i: usize, bytes: usize) -> ResultD<()> {
-        let d = &mut self.device;
-        if self.capacity[i] < bytes.max(8) {
-            unsafe {
-                let mut next = 0;
-                d.api.check(
-                    (d.api.cuMemAlloc_v2)(&mut next, bytes.max(8)),
-                    "allocate camera buffer",
-                )?;
-                if d.buffers[i] != 0 {
-                    if let Err(e) = d
-                        .api
-                        .check((d.api.cuMemFree_v2)(d.buffers[i]), "release camera buffer")
-                    {
-                        (d.api.cuMemFree_v2)(next);
-                        return Err(e);
-                    }
-                }
-                d.buffers[i] = next;
-                self.capacity[i] = bytes.max(8);
-            }
-        }
-        Ok(())
-    }
-    fn capture(&mut self, frame: &[f64], rig: Option<&Arc<Rig>>, batch: u32) -> ResultD<Image> {
-        let _guard = self.device.enter()?;
-        let count = frame[0] as usize * frame[1] as usize * batch as usize;
-        let api = self.device.api.clone();
-        self.reserve(0, frame.len() * 8)?;
-        self.reserve(2, count * 21)?;
-        unsafe {
-            if let Some(r) = rig {
-                if !self.rig.as_ref().is_some_and(|old| Arc::ptr_eq(old, r)) {
-                    let geo = gpu::geometry(r);
-                    self.rig = None;
-                    self.reserve(1, geo.len() * 8)?;
-                    api.check(
-                        (api.cuMemcpyHtoD_v2)(
-                            self.device.buffers[1],
-                            geo.as_ptr().cast(),
-                            geo.len() * 8,
-                        ),
-                        "upload visual BVHs",
-                    )?;
-                    self.geometry_words = geo.len();
-                    self.rig = Some(r.clone());
-                    self.uploads += 1;
-                }
-            } else {
-                self.reserve(1, 8)?;
-            }
-            let d = &self.device;
-            api.check(
-                (api.cuMemcpyHtoD_v2)(d.buffers[0], frame.as_ptr().cast(), frame.len() * 8),
-                "upload camera pose",
-            )?;
-            let flen = frame.len() as u64;
-            let glen = if rig.is_some() {
-                self.geometry_words as u64
-            } else {
-                0
-            };
-            let mut output = vec![0u8; 21 * count];
-            // Bound each dispatch even on a display GPU.
-            for start in (0..count as u32).step_by(65536) {
-                let mut args = [
-                    std::ptr::addr_of!(d.buffers[0]).cast_mut().cast(),
-                    std::ptr::addr_of!(flen).cast_mut().cast(),
-                    std::ptr::addr_of!(d.buffers[1]).cast_mut().cast(),
-                    std::ptr::addr_of!(glen).cast_mut().cast(),
-                    std::ptr::addr_of!(d.buffers[2]).cast_mut().cast(),
-                    std::ptr::addr_of!(start).cast_mut().cast(),
-                    std::ptr::addr_of!(batch).cast_mut().cast(),
-                ];
-                api.check(
-                    (api.cuLaunchKernel)(
-                        d.function,
-                        (count as u32 - start).min(65536).div_ceil(128),
-                        1,
-                        1,
-                        128,
-                        1,
-                        1,
-                        0,
-                        null_mut(),
-                        args.as_mut_ptr(),
-                        null_mut(),
-                    ),
-                    "camera kernel",
-                )?;
-            }
-            api.check(
-                (api.cuMemcpyDtoH_v2)(output.as_mut_ptr().cast(), d.buffers[2], output.len()),
-                "read camera planes",
-            )?;
-            Ok(Image {
-                depth: output[..count * 4].to_vec(),
-                normals: output[count * 4..count * 16].to_vec(),
-                ids: output[count * 16..count * 18].to_vec(),
-                rgb: output[count * 18..].to_vec(),
-            })
-        }
-    }
-}
 #[pyclass(frozen)]
-pub struct CudaCamera(std::sync::Mutex<Renderer>);
-impl CudaCamera {
-    pub(crate) fn capture(
-        &self,
-        frame: &[f64],
-        rig: Option<&Arc<Rig>>,
-        batch: u32,
-    ) -> ResultD<Image> {
-        let mut image = self
-            .0
-            .lock()
-            .map_err(|_| "camera lock poisoned")?
-            .capture(frame, rig, batch)?;
-        if frame[19] > 0. && frame[18] >= 10. {
-            image.finish_studio(frame[0] as usize, frame[1] as usize);
-        }
-        Ok(image)
-    }
-}
+pub struct CudaCamera(pub(crate) emb_cuda::CudaCamera);
 #[pymethods]
 impl CudaCamera {
     #[new]
     fn new(py: Python<'_>, ordinal: i32) -> PyResult<Self> {
-        let device = py
-            .allow_threads(|| Device::context(ordinal, 0, c"camera_pixel"))
-            .map_err(PyRuntimeError::new_err)?;
-        Ok(Self(std::sync::Mutex::new(Renderer {
-            device,
-            capacity: [0; 3],
-            rig: None,
-            geometry_words: 0,
-            uploads: 0,
-        })))
+        py.allow_threads(|| emb_cuda::CudaCamera::new(ordinal))
+            .map(Self)
+            .map_err(PyRuntimeError::new_err)
     }
     fn stats(&self) -> PyResult<(String, u64, usize)> {
-        let r = self
-            .0
-            .lock()
-            .map_err(|_| PyRuntimeError::new_err("camera lock poisoned"))?;
-        Ok((r.device.name.clone(), r.uploads, r.capacity.iter().sum()))
+        self.0.stats().map_err(PyRuntimeError::new_err)
     }
 }
-
 // Only unpack the joint prefix for PPO. Contact records stay in the packed state.
 macro_rules! tracking_batch {
     ($batch:ty,$stride:expr,$extra:expr) => {

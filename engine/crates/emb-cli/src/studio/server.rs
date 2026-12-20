@@ -23,6 +23,7 @@ fn request(stream: &TcpStream, host: &str, app: &Mutex<Studio>) -> R<(&'static s
     }
     let mut valid = false;
     let mut control = false;
+    let mut rejected = None;
     let mut size = None;
     loop {
         let mut s = String::new();
@@ -41,8 +42,8 @@ fn request(stream: &TcpStream, host: &str, app: &Mutex<Studio>) -> R<(&'static s
                 }
                 valid = true;
             }
-            "origin" if value != format!("http://{host}") => return Err("origin rejected".into()),
-            "sec-fetch-site" if value == "cross-site" => return Err("cross-site request".into()),
+            "origin" if value != format!("http://{host}") => rejected = Some("origin rejected"),
+            "sec-fetch-site" if value == "cross-site" => rejected = Some("cross-site request"),
             "transfer-encoding" => return Err("unsupported encoding".into()),
             "content-length" => {
                 if size.is_some() {
@@ -56,6 +57,20 @@ fn request(stream: &TcpStream, host: &str, app: &Mutex<Studio>) -> R<(&'static s
     }
     if !valid {
         return Err("missing host".into());
+    }
+    // Drain a bounded POST before replying. On Windows closing with unread
+    // body bytes can reset the connection and discard the rejection response.
+    let mut raw = Vec::new();
+    if method == "POST" {
+        raw.resize(
+            size.filter(|x| *x <= 1024 * 1024)
+                .ok_or("invalid request size")?,
+            0,
+        );
+        r.read_exact(&mut raw)?;
+    }
+    if let Some(reason) = rejected {
+        return Err(reason.into());
     }
     if method == "GET" {
         return Ok(match path {
@@ -78,19 +93,19 @@ fn request(stream: &TcpStream, host: &str, app: &Mutex<Studio>) -> R<(&'static s
     if method != "POST" || !control {
         return Err("missing studio header".into());
     }
-    let mut raw = vec![
-        0;
-        size.filter(|x| *x <= 1024 * 1024)
-            .ok_or("invalid request size")?
-    ];
-    r.read_exact(&mut raw)?;
     let data: Value = serde_json::from_slice(&raw)?;
     let mut studio = app.lock().map_err(|_| "studio offline")?;
     if path == "/frame" {
         if data["rev"] != studio.rev {
             return Err("stale frame".into());
         }
-        let (w, h, img) = studio.view.render(&data, None)?;
+        let gpu = match data.get("gpu") {
+            Some(Value::Bool(false)) => None,
+            Some(Value::Bool(true)) => Some(studio.gpu.as_ref().ok_or("CUDA camera not enabled")?),
+            None => studio.gpu.as_ref(),
+            _ => return Err("invalid gpu flag".into()),
+        };
+        let (w, h, img) = studio.view.render(&data, None, gpu)?;
         let mut bytes = Vec::with_capacity(img.rgb.len() + 8);
         bytes.extend((w as u32).to_le_bytes());
         bytes.extend((h as u32).to_le_bytes());

@@ -7,7 +7,7 @@ use std::{ffi::OsString, fs, path::PathBuf};
 mod server;
 type R<T> = Result<T, Box<dyn std::error::Error>>;
 const HELP: &str =
-    "emb studio SCENE.json [--port 8121] [--open] [--actions FILE --stride N | --imitation DIR]";
+    "emb studio SCENE.json [--port 8121] [--cuda auto|N] [--open] [--actions FILE --stride N | --imitation DIR]";
 enum Driver {
     Manual(usize),
     Replay(Vec<Vec<f64>>, usize),
@@ -64,7 +64,12 @@ impl View {
         let (q, v) = coordinates(w);
         json!({"tick":0,"qpos":q,"qvel":v,"ncon":0})
     }
-    fn render(&self, view: &Value, point: Option<[f64; 2]>) -> R<(usize, usize, Image)> {
+    fn render(
+        &self,
+        view: &Value,
+        point: Option<[f64; 2]>,
+        gpu: Option<&emb_cuda::CudaCamera>,
+    ) -> R<(usize, usize, Image)> {
         let orbit = Orbit::new(serde_json::from_value(view["cam"].clone())?)?;
         let intrinsics = point.map(|uv| orbit.pixel(uv)).transpose()?;
         let mut c = orbit.camera;
@@ -87,31 +92,47 @@ impl View {
         let rig = self.skin.as_ref().filter(|_| view["collision"] != true);
         let n = rig.map_or(self.t.labels.len(), |v| v.labels.len());
         let shade = view["flat"] != true && point.is_none();
-        let img = c.capture(
-            &self.t.world,
-            &self.rgb[..n],
-            shade.then_some(&self.finish[..n]),
-            if point.is_some() {
+        let materials = shade.then_some(&self.finish[..n]);
+        let samples = if shade && quality {
+            16
+        } else if shade && view["draft"] != true {
+            4
+        } else {
+            1
+        };
+        let img = if let Some(device) = gpu {
+            device.capture(
+                &c,
+                &self.t.world,
+                &self.rgb[..n],
+                materials,
+                samples,
+                rig.map(|v| &v.rig),
+                None,
+                true,
+            )?
+        } else {
+            let workers = if point.is_some() {
                 1
             } else {
                 std::thread::available_parallelism()
                     .map_or(4, usize::from)
                     .min(12)
-            },
-            if shade && quality {
-                16
-            } else if shade && view["draft"] != true {
-                4
-            } else {
-                1
-            },
-            rig.map(|v| &v.rig),
-        )?;
+            };
+            c.capture(
+                &self.t.world,
+                &self.rgb[..n],
+                materials,
+                workers,
+                samples,
+                rig.map(|v| v.rig.as_ref()),
+            )?
+        };
         Ok((c.width, c.height, img))
     }
     fn pick(&self, v: &Value) -> R<Value> {
         let uv = serde_json::from_value(v["uv"].clone())?;
-        let (_, _, img) = self.render(v, Some(uv))?;
+        let (_, _, img) = self.render(v, Some(uv), None)?;
         let slot = u16::from_le_bytes(img.ids[..2].try_into()?) as usize;
         if slot == 0 {
             return Ok(json!({"hit":false}));
@@ -186,6 +207,7 @@ impl View {
     }
 }
 struct Studio {
+    gpu: Option<emb_cuda::CudaCamera>,
     view: View,
     driver: Driver,
     undo: Vec<String>,
@@ -202,7 +224,10 @@ impl Studio {
         };
         let mut state = json!({"rev":self.rev,"at":v.at,"length":len,"driver":driver,"row":v.row,"undo":self.undo.len(),"redo":self.redo.len(),"joints":v.t.joints});
         if full {
-            state["scene"] = v.doc.clone()
+            state["scene"] = v.doc.clone();
+            if let Some((name, uploads, bytes)) = self.gpu.as_ref().and_then(|d| d.stats().ok()) {
+                state["cuda"] = json!({"device":name,"uploads":uploads,"allocated_bytes":bytes});
+            }
         }
         state
     }
@@ -261,6 +286,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> R<()> {
     let mut stride = None;
     let mut actions = None;
     let mut model = None;
+    let mut cuda = None;
     let mut open = false;
     while let Some(k) = args.next() {
         if k == "--open" {
@@ -269,6 +295,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> R<()> {
         }
         let v = args.next().ok_or(HELP)?;
         match k.to_str().ok_or(HELP)? {
+            "--cuda" if cuda.is_none() => cuda = Some(v),
             "--port" => port = v.to_str().ok_or(HELP)?.parse()?,
             "--stride" => stride = Some(v.to_str().ok_or(HELP)?.parse::<usize>()?),
             "--actions" => actions = Some(v),
@@ -291,10 +318,25 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> R<()> {
         Driver::Manual(n)
     };
     let view = View::new(fs::read_to_string(file)?, &driver)?;
+    let gpu = match cuda {
+        None => None,
+        Some(s) if s == "auto" => match emb_cuda::CudaCamera::new(0) {
+            Ok(device) => Some(device),
+            Err(e) => {
+                eprintln!("CUDA unavailable, rendering on CPU: {e}");
+                None
+            }
+        },
+        Some(s) => Some(emb_cuda::CudaCamera::new(s.to_str().ok_or(HELP)?.parse()?)?),
+    };
+    if let Some(d) = &gpu {
+        eprintln!("CUDA camera: {}", d.stats()?.0);
+    }
     server::serve(
         port,
         open,
         Studio {
+            gpu,
             view,
             driver,
             undo: vec![],
@@ -315,6 +357,7 @@ mod tests {
         )
         .unwrap();
         Studio {
+            gpu: None,
             driver,
             view,
             undo: vec![],

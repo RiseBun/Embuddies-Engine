@@ -6,7 +6,7 @@ use std::{
     fs,
     io::{self, Write},
 };
-const HELP:&str="emb simulate SCENE.json ACTIONS.json [--stride N] [--frames NEW_DIR [--visual] [--studio]]\nActions are an array of position vectors. Emits one initial state and one JSON line per command.";
+const HELP:&str="emb simulate SCENE.json ACTIONS.json [--stride N] [--frames NEW_DIR [--visual] [--studio] [--cuda N]]\nActions are an array of position vectors. Emits one initial state and one JSON line per command.";
 pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::error::Error>> {
     let scene = args.next().ok_or(HELP)?;
     if scene == "--help" || scene == "-h" {
@@ -16,6 +16,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::
     let input = args.next().ok_or(HELP)?;
     let mut stride = None;
     let mut dir = None;
+    let mut ordinal = None;
     let (mut show, mut studio) = (false, false);
     while let Some(opt) = args.next() {
         if opt == "--visual" && !show {
@@ -27,7 +28,9 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::
             continue;
         }
         let arg = args.next().ok_or(HELP)?;
-        if opt == "--stride" && stride.is_none() {
+        if opt == "--cuda" && ordinal.is_none() {
+            ordinal = Some(arg.to_str().ok_or(HELP)?.parse::<i32>()?);
+        } else if opt == "--stride" && stride.is_none() {
             stride = Some(arg.to_str().ok_or(HELP)?.parse::<usize>()?);
         } else if opt == "--frames" && dir.is_none() {
             dir = Some(PathBuf::from(arg));
@@ -35,7 +38,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::
             return Err(HELP.into());
         }
     }
-    if (show || studio) && dir.is_none() {
+    if (show || studio || ordinal.is_some()) && dir.is_none() {
         return Err(HELP.into());
     }
     let stride = stride.unwrap_or(1);
@@ -48,8 +51,12 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::
     if actions.iter().any(|a| a.len() != t.joints.len()) {
         return Err("action dimension mismatch".into());
     }
+    let gpu = ordinal
+        .map(emb_cuda::CudaCamera::new)
+        .transpose()?
+        .map(std::sync::Arc::new);
     let mut sensors = dir
-        .map(|d| Sensors::new(d, &raw, &t, show, studio))
+        .map(|d| Sensors::new(d, &raw, &t, show, studio, gpu))
         .transpose()?;
     let mut out = io::BufWriter::new(io::stdout().lock());
     let (q, v) = coordinates(&t.world);
@@ -82,6 +89,7 @@ use std::path::PathBuf;
 type ResultT<T> = Result<T, Box<dyn std::error::Error>>;
 type V = [f64; 3];
 pub(crate) struct Sensors {
+    sequence: Option<emb_cuda::sequence::Sequence>,
     pub(crate) workers: usize,
     camera: Camera,
     colors: Vec<V>,
@@ -105,6 +113,7 @@ impl Sensors {
         t: &scene::Scene,
         show: bool,
         studio: bool,
+        gpu: Option<std::sync::Arc<emb_cuda::CudaCamera>>,
     ) -> ResultT<Self> {
         let doc: serde_json::Value = serde_json::from_slice(raw)?;
         let origin: V = match doc.get("camera") {
@@ -148,6 +157,9 @@ impl Sensors {
         ];
         Ok(Self {
             workers: 4,
+            sequence: gpu.map(|g| {
+                emb_cuda::sequence::Sequence::new(g, visuals.as_ref().map(|v| v.rig.clone()))
+            }),
             camera,
             dir,
             colors,
@@ -162,14 +174,32 @@ impl Sensors {
         world: &emb_world::native::World,
         row: &serde_json::Value,
     ) -> ResultT<()> {
-        let img = self.camera.capture(
-            world,
-            &self.colors,
-            self.finishes.as_deref(),
-            self.workers,
-            if self.finishes.is_some() { 4 } else { 1 },
-            self.visuals.as_ref().map(|v| &v.rig),
-        )?;
+        let img = if let Some(batch) = &mut self.sequence {
+            batch.push(
+                &self.camera,
+                world,
+                &self.colors,
+                self.finishes.as_deref(),
+                if self.finishes.is_some() { 4 } else { 1 },
+            )?
+        } else {
+            Some(self.camera.capture(
+                world,
+                &self.colors,
+                self.finishes.as_deref(),
+                self.workers,
+                if self.finishes.is_some() { 4 } else { 1 },
+                self.visuals.as_ref().map(|v| v.rig.as_ref()),
+            )?)
+        };
+        if let Some(img) = img {
+            self.planes(img)?;
+        }
+        writeln!(self.streams[4], "{row}")?;
+        self.frames += 1;
+        Ok(())
+    }
+    fn planes(&mut self, img: emb_dynamics::camera::Image) -> ResultT<()> {
         for (out, data) in self
             .streams
             .iter_mut()
@@ -177,16 +207,23 @@ impl Sensors {
         {
             out.write_all(&data)?
         }
-        writeln!(self.streams[4], "{row}")?;
-        self.frames += 1;
         Ok(())
     }
     pub(crate) fn finish(mut self) -> ResultT<()> {
+        if let Some(batch) = &mut self.sequence {
+            if let Some(img) = batch.flush()? {
+                self.planes(img)?;
+            }
+        }
         for file in &mut self.streams {
             file.flush()?;
         }
         let c = self.camera;
         let mut meta = json!({"schema":"emb.sensor.v1","frames":self.frames,"width":c.width,"height":c.height,"origin":c.origin,"axes":c.axes,"intrinsics":c.intrinsics,"layout":"frame, row, column, channel; top left; little endian","rgb.u8":"RGB","depth.f32":"optical metres, background 0","part.u16":"1-based index in states.jsonl parts, background 0","normal.f32":"world XYZ","states.jsonl":"initial frame then one per action"});
+        if let Some(batch) = self.sequence {
+            meta["camera_device"] = json!(batch.device()?);
+            meta["camera_batches"] = json!(batch.dispatches());
+        }
         if let Some(v) = self.visuals {
             meta["camera_labels"] = json!(v.labels);
             meta["part.u16"] = json!("1-based index in camera_labels, background 0");

@@ -1,6 +1,7 @@
 'use strict';
 const el=id=>document.getElementById(id), screenEl=el('screen'), ctx=screenEl.getContext('2d');
 const startCam=[63,-22,.88,1.55];
+let useGPU=false;
 let S,selected,parts=[],cam=startCam.slice(),shown,playing=false,busy=false,drawing=false,queued=false,drag,resizeTimer;
 const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
 function status(t,error=false){el('status').textContent=t;el('status').classList.toggle('error',error)}
@@ -67,7 +68,7 @@ function refresh(full){
 function options(){
  const mode=el('view').value,r=el('surface').getBoundingClientRect();
  cam[3]=clamp(r.width/Math.max(r.height,1),.6,2.6);
- return {cam:cam.slice(),quality:mode==='quality',flat:mode==='flat',collision:mode==='collision'}
+ return {cam:cam.slice(),gpu:useGPU,quality:mode==='quality',flat:mode==='flat',collision:mode==='collision'}
 }
 async function frame(draft=false){
  if(!S)return;
@@ -82,7 +83,7 @@ async function frame(draft=false){
   const im=ctx.createImageData(w,h);
   for(let p=0,j=0;p<rgb.length;){im.data[j++]=rgb[p++];im.data[j++]=rgb[p++];im.data[j++]=rgb[p++];im.data[j++]=255}
   screenEl.width=w;screenEl.height=h;ctx.putImageData(im,0,0);
-  shown={rev,...params};el('mode').textContent='PERSPECTIVE   '+w+' × '+h;
+  shown={rev,...params};el('gpu').textContent=params.gpu?'RUST · CUDA':'RUST · CPU';el('mode').textContent='PERSPECTIVE   '+w+' × '+h;
  }catch(e){if(rev===S.rev)status(e.message,true)}
  finally{drawing=false;if(queued){queued=false;frame(!!drag||playing)}}
 }
@@ -186,4 +187,7 @@ screenEl.onwheel=e=>{e.preventDefault();cam[2]=clamp(cam[2]*Math.exp(e.deltaY*.0
 el('view').onchange=()=>frame();
 el('home').onclick=()=>{cam=startCam.slice();frame()};
 window.onresize=settle;
-safe(async()=>{S=await request('state');refresh(true);status('本机 · 已连接');await frame()})();
+el('gpu').onclick=()=>{useGPU=!useGPU;frame()};
+safe(async()=>{S=await request('state');
+ if(S.cuda){useGPU=true;el('gpu').disabled=false;el('gpu').title=S.cuda.device+' · 点击切换 CPU / CUDA'}
+ refresh(true);status('本机 · 已连接');await frame()})();

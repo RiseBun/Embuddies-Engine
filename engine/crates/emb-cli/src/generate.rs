@@ -19,7 +19,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 type R<T> = Result<T, Box<dyn std::error::Error>>;
-const HELP:&str="emb episodes FAMILY.json DIR --episodes N [--seed N] [--workers N] [--shooting | --policy RUN | --imitation MODEL | --actions FILE --stride N [--servo FILE]] [--frames [--visual] [--studio]] [--resume]";
+const HELP:&str="emb episodes FAMILY.json DIR --episodes N [--seed N] [--workers N] [--shooting | --policy RUN | --imitation MODEL | --actions FILE --stride N [--servo FILE]] [--frames [--visual] [--studio] [--cuda N]] [--resume]";
 enum Mode {
     Imitation(imitate::Model),
     Goal,
@@ -85,6 +85,7 @@ fn bind(config: &Value, scene: &scene::Scene) -> R<Vec<Pad>> {
     Ok(pads)
 }
 struct Run {
+    gpu: Option<std::sync::Arc<emb_cuda::CudaCamera>>,
     servo: Value,
     raw: String,
     mode: Mode,
@@ -215,7 +216,14 @@ impl Run {
         let mut previous = vec![[0.; 3]; t.labels.len()];
         let tmp = self.stage(index);
         let mut sensors = if self.frames {
-            let mut s = Sensors::new(tmp.clone(), raw.as_bytes(), &t, self.visual, self.studio)?;
+            let mut s = Sensors::new(
+                tmp.clone(),
+                raw.as_bytes(),
+                &t,
+                self.visual,
+                self.studio,
+                self.gpu.clone(),
+            )?;
             s.workers = 1;
             Some(s)
         } else {
@@ -383,6 +391,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> R<()> {
     let mut n = 0usize;
     let mut workers = 4usize;
     let mut frames = false;
+    let mut ordinal = None;
     let mut visual = false;
     let mut studio = false;
     let mut resume = false;
@@ -402,6 +411,9 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> R<()> {
             "--seed" => seed = value()?.to_str().ok_or(HELP)?.parse()?,
             "--episodes" => n = value()?.to_str().ok_or(HELP)?.parse()?,
             "--workers" => workers = value()?.to_str().ok_or(HELP)?.parse()?,
+            "--cuda" if ordinal.is_none() => {
+                ordinal = Some(value()?.to_str().ok_or(HELP)?.parse::<i32>()?)
+            }
             "--frames" => frames = true,
             "--visual" => visual = true,
             "--studio" => studio = true,
@@ -422,7 +434,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> R<()> {
     }
     if !(1..=64).contains(&workers)
         || !(1..=1_000_000).contains(&n)
-        || (!frames && (visual || studio))
+        || (!frames && (visual || studio || ordinal.is_some()))
         || (imitation.is_some() as u8
             + actions.is_some() as u8
             + shooting as u8
@@ -459,8 +471,15 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> R<()> {
     } else {
         (Mode::Goal, json!({"type":"goal"}))
     };
-    let config = json!({"schema":"emb.generate.v1","family_sha256":hash(raw.as_bytes()),"binary_sha256":file_hash(&std::env::current_exe()?)?,
+    let gpu = ordinal
+        .map(emb_cuda::CudaCamera::new)
+        .transpose()?
+        .map(std::sync::Arc::new);
+    let mut config = json!({"schema":"emb.generate.v1","family_sha256":hash(raw.as_bytes()),"binary_sha256":file_hash(&std::env::current_exe()?)?,
     "seed":seed,"episodes":n,"controller":controller,"frames":frames,"visual":visual,"studio":studio});
+    if let Some(d) = &gpu {
+        config["camera_gpu"] = json!({"ordinal":ordinal,"device":d.stats()?.0});
+    }
     let key = hash(config.to_string().as_bytes());
     let manifest = root.join("run.json");
     let manifest_bytes = serde_json::to_vec_pretty(&json!({"key":key,"config":config}))?;
@@ -473,6 +492,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> R<()> {
         save(&manifest, &manifest_bytes)?;
     }
     let run = Run {
+        gpu,
         servo,
         raw,
         mode,

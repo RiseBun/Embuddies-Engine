@@ -4,7 +4,7 @@ version.workspace=true
 edition.workspace=true
 license.workspace=true
 [dependencies]
-libloading="0.8"
+emb-cuda={path="../emb-cuda"}
 emb-dynamics={path="../emb-dynamics"}
 emb-world={path="../emb-world",default-features=false}
 emb-runtime={path="../emb-runtime",default-features=false}
