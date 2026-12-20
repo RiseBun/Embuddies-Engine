@@ -245,6 +245,7 @@ impl CudaContacts {
         alternate: Vec<Vec<f64>>,
         loads: Option<Vec<Vec<Wrench>>>,
         options: crate::articulations::ReflexOptions,
+        weights: Option<Vec<f64>>,
     ) -> PyResult<(Vec<i32>, usize, usize)> {
         let (horizon, steps, begin, stop, floor, threshold, confirm) = options;
         let count = self.state.len() / self.stride;
@@ -272,6 +273,12 @@ impl CudaContacts {
         let offset = commands.len();
         commands.resize(offset + count, -1.);
         commands.resize(offset + 2 * count, 0.);
+        let learned = weights.is_some() as u32;
+        if let Some(w) = weights {
+            commands.extend_from_slice(
+                emb_dynamics::contact::policy::validate(&w).map_err(PyValueError::new_err)?,
+            );
+        }
         if commands.len() > self.state.len() || extra > u32::MAX as usize {
             return Err(PyValueError::new_err("invalid reflex command width"));
         }
@@ -317,6 +324,7 @@ impl CudaContacts {
                                     std::ptr::addr_of!(floor).cast_mut().cast(),
                                     std::ptr::addr_of!(threshold).cast_mut().cast(),
                                     std::ptr::addr_of!(confirm).cast_mut().cast(),
+                                    std::ptr::addr_of!(learned).cast_mut().cast(),
                                 ];
                                 api.check(
                                     (api.cuLaunchKernel)(

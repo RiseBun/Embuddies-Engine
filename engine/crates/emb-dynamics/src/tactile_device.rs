@@ -112,6 +112,7 @@ pub unsafe extern "ptx-kernel" fn tactile_reflex(
     floor: f64,
     threshold: f64,
     confirm: u32,
+    learned: u32,
 ) {
     let tid: u32;
     let block: u32;
@@ -136,7 +137,14 @@ pub unsafe extern "ptx-kernel" fn tactile_reflex(
         (*frames).sample(x, n, dt, true),
         (*frames.add(1)).sample(x, n, dt, false),
     ];
-    let Some(next) = reflex_streak(pair, floor, threshold, *streak as u32) else {
+    let decision = if learned == 1 {
+        // The host appends one shared, validated network after both counters.
+        let weights = &*alternate.add(count * (n + 2)).cast::<policy::Weights>();
+        policy::streak(weights, pair, *streak as u32)
+    } else {
+        reflex_streak(pair, floor, threshold, *streak as u32)
+    };
+    let Some(next) = decision else {
         *trigger = -2.;
         *commands.add(2 * n * count + i) = 1.;
         return;

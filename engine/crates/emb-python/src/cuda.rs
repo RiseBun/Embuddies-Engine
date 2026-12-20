@@ -683,7 +683,7 @@ impl CudaContacts {
         self.state.clone_from(&s.state);
         Ok(())
     }
-    #[pyo3(signature=(specs,base,alternate,loads,options))]
+    #[pyo3(signature=(specs,base,alternate,loads,options,weights=None))]
     fn reflex(
         &mut self,
         py: Python<'_>,
@@ -692,8 +692,9 @@ impl CudaContacts {
         alternate: Vec<Vec<f64>>,
         loads: Option<Vec<Vec<[f64; 6]>>>,
         options: crate::articulations::ReflexOptions,
+        weights: Option<Vec<f64>>,
     ) -> PyResult<(Vec<i32>, usize, usize)> {
-        self.reflex_run(py, specs, base, alternate, loads, options)
+        self.reflex_run(py, specs, base, alternate, loads, options, weights)
     }
     fn tactile_rollout(
         &mut self,

@@ -140,7 +140,68 @@ def reflex(test,cuda):
     test.assertEqual(live,w.step(base,15))
 
 
+def policy_check(test, cuda):
+    import json
+    from embuddies.contact import TactilePolicy
+    samples = [[[8.,i/10,0.,0.,0.,0.],[8.,-i/10,0.,0.,0.,0.]] for i in range(-60,61)]
+    labels = [abs(row[0][1])>=3. for row in samples]
+    model = TactilePolicy.fit(samples,labels,seed=27)
+    doc = json.loads(json.dumps(model.to_dict(), allow_nan=False))
+    copy = TactilePolicy.from_dict(doc)
+    test.assertEqual(model.logits(samples),copy.logits(samples))
+    shifted = [[7.9,0.,.1,0.,0.,0.],[8.1,0.,-.1,0.,0.,0.]]
+    test.assertEqual(copy.logits([samples[60]]),copy.logits([shifted]))
+    test.assertLess(copy.logits([samples[60]])[0],0)
+    test.assertGreater(copy.logits([samples[0]])[0],0)
+    for bad in ({},dict(doc,weights=doc["weights"][:-1]),dict(doc,weights=[float("nan")]*141)):
+        with test.assertRaises(ValueError):
+            TactilePolicy.from_dict(bad)
+    with test.assertRaises(ValueError):
+        TactilePolicy.fit(samples,[False]*len(samples))
+    w = ContactWorld(fixture(.8),3,cuda=cuda)
+    base = [[0,.019,.019]]*3
+    close = [[0,.025,.025]]*3
+    w.step(base,200,observe=False)
+    snap = w.snapshot()
+    forces = [{"payload":[0,f,0,0,0,0]} for f in (9,0,-9)]
+    expected = [-1]*3
+    for i in range(8):
+        for j,value in enumerate(copy.logits(w.sense(PADS))):
+            if value>=0 and expected[j]<0:
+                expected[j]=i
+        w.step([base[j] if k<0 else close[j] for j,k in enumerate(expected)],
+               5,wrenches=forces if i<4 else None,observe=False)
+    end = w.observe()
+    test.assertEqual(expected,[1,-1,1])
+    w.restore(snap)
+    result = w.tactile_reflex(PADS,base,close,8,5,policy=copy,wrenches=forces,window=(0,4))
+    test.assertEqual(result["trigger_indices"],expected)
+    test.assertEqual(w.observe(),end)
+    # Check that model decisions replace rather than supplement the rule.
+    w.restore(snap)
+    always = TactilePolicy([0.]*6+[1.]*6+[0.]*128+[1.])
+    result = w.tactile_reflex(PADS,base,close,3,policy=always,confirm=2)
+    test.assertEqual(result["trigger_indices"],[1]*3)
+    w.restore(snap)
+    with test.assertRaises(ValueError):
+        w.tactile_reflex(PADS,base,close,3,policy=copy,threshold=.7)
+    with test.assertRaises((ValueError,RuntimeError)):
+        w.tactile_reflex(PADS,base,close,3,policy=copy,
+                         wrenches=[{},{"payload":[0,0,0,0,0,1e10]},{}],window=(1,2))
+    live = w.step(base,3)
+    w.restore(snap)
+    test.assertEqual(live,w.step(base,3))
+
+
 class Tactile(unittest.TestCase):
+    def test_policy(self):
+        policy_check(self,False)
+
+    @unittest.skipUnless(_native.HAS_CUDA_KERNEL, "CUDA kernels not built")
+    def test_cuda_policy(self):
+        policy_check(self,True)
+
+
     def test_reflex(self):
         reflex(self,False)
 

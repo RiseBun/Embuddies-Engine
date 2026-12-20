@@ -137,6 +137,40 @@ def pad_shear_ratios(samples, floor=.1):
     return ratios(samples, floor)
 
 
+class TactilePolicy:
+    """Rust 6-16-1 imitation classifier for paired three-axis forces."""
+    FORMAT = "embuddies.pad-force.relu.v1"
+
+    def __init__(self, weights):
+        from ._native import tactile_logits
+        self._weights = tuple(float(v) for v in weights)
+        tactile_logits(self._weights, [])
+
+    @classmethod
+    def fit(cls, samples, labels, *, epochs=300, seed=1):
+        """Train from paired six-axis readings and boolean expert decisions."""
+        from ._native import fit_tactile
+        labels = list(labels)
+        if not all(isinstance(v, (bool, np.bool_)) for v in labels):
+            raise ValueError("expected boolean demonstration labels")
+        return cls(fit_tactile(samples, list(map(bool, labels)), epochs, seed))
+
+    def logits(self, samples):
+        from ._native import tactile_logits
+        return tactile_logits(self._weights, samples)
+
+    def to_dict(self):
+        return {"format": self.FORMAT, "weights": list(self._weights)}
+
+    @classmethod
+    def from_dict(cls, data):
+        if not isinstance(data, dict) or data.get("format") != cls.FORMAT:
+            raise ValueError("unknown tactile policy format")
+        if not isinstance(data.get("weights"), list):
+            raise ValueError("expected a tactile parameter list")
+        return cls(data["weights"])
+
+
 class ContactWorld:
     """Transactional parallel worlds. Impulses are on B, in world coordinates."""
     def __init__(self, scene, count=1, workers=1, *, cuda=False, ordinal=0):
@@ -240,14 +274,21 @@ class ContactWorld:
 
     def tactile_reflex(self, sensors, controls, alternate, horizon, steps=1, *,
                        floor=.1, threshold=.5, confirm=1,
-                       wrenches=None, window=None):
+                       wrenches=None, window=None, policy=None):
         """Latch alternate joint targets on sustained shear at two loaded pads.
 
         Each pad uses local +X for compression. The controller samples before
         each command and acts independently in every world. An optional
         constant disturbance is active on a half-open interval of commands.
         Trigger indices are zero-based, with -1 for worlds that never switch.
+        Passing a TactilePolicy replaces the floor and shear test with a
+        nonnegative model logit. The confirmation rule still applies.
         """
+        if policy is not None:
+            if not isinstance(policy, TactilePolicy):
+                raise TypeError("expected TactilePolicy")
+            if floor != .1 or threshold != .5:
+                raise ValueError("learned decisions cannot use a custom shear threshold or floor")
         if window is None:
             window = (0, horizon if wrenches is not None else 0)
         begin, stop = window
@@ -255,7 +296,8 @@ class ContactWorld:
             raise ValueError("expected nonnegative integer control indices")
         options = (horizon,steps,begin,stop,floor,threshold,confirm)
         hits, events, state = self._batch.reflex(self._sensor_specs(sensors),controls,
-                                                alternate,self._loads(wrenches),options)
+                                                alternate,self._loads(wrenches),options,
+                                                None if policy is None else policy._weights)
         return dict(trigger_indices=hits, trigger_download_bytes=events,
                     state_download_bytes=state)
 

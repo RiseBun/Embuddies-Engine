@@ -23,6 +23,7 @@ fn main() {
         "convex_device.rs",
         "contact_device.rs",
         "tactile_device.rs",
+        "contact/policy.rs",
     ] {
         println!("cargo:rerun-if-changed={}", dir.join(file).display());
     }

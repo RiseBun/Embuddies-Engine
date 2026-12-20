@@ -1,7 +1,35 @@
 use emb_dynamics::{batch_drive, Link, Model, State};
 use pyo3::{exceptions::PyValueError, prelude::*};
 type V = [f64; 3];
+use emb_dynamics::contact::policy;
 use emb_dynamics::contact::tactile::{shear_ratio, Sensor};
+#[pyfunction]
+pub fn fit_tactile(
+    py: Python<'_>,
+    samples: Vec<[[f64; 6]; 2]>,
+    labels: Vec<bool>,
+    epochs: usize,
+    seed: u64,
+) -> PyResult<Vec<f64>> {
+    py.allow_threads(|| policy::fit(&samples, &labels, epochs, seed))
+        .map(|w| w.to_vec())
+        .map_err(PyValueError::new_err)
+}
+#[pyfunction]
+pub fn tactile_logits(
+    py: Python<'_>,
+    weights: Vec<f64>,
+    samples: Vec<[[f64; 6]; 2]>,
+) -> PyResult<Vec<f64>> {
+    let w = policy::validate(&weights).map_err(PyValueError::new_err)?;
+    py.allow_threads(|| {
+        samples
+            .into_iter()
+            .map(|x| policy::score(w, x))
+            .collect::<Option<Vec<_>>>()
+    })
+    .ok_or_else(|| PyValueError::new_err("nonfinite tactile inference"))
+}
 pub(crate) type ReflexOptions = (u32, u32, u32, u32, f64, f64, u32);
 pub(crate) fn validate_reflex(
     specs: &SensorSpecs,
@@ -376,7 +404,7 @@ pub struct ContactBatch {
 }
 #[pymethods]
 impl ContactBatch {
-    #[pyo3(signature=(specs,base,alternate,loads,options))]
+    #[pyo3(signature=(specs,base,alternate,loads,options,weights=None))]
     fn reflex(
         &mut self,
         py: Python<'_>,
@@ -385,6 +413,7 @@ impl ContactBatch {
         alternate: Vec<Vec<f64>>,
         loads: Option<Vec<Vec<[f64; 6]>>>,
         options: ReflexOptions,
+        weights: Option<Vec<f64>>,
     ) -> PyResult<(Vec<i32>, usize, usize)> {
         let count = self.worlds.len();
         validate_reflex(
@@ -401,17 +430,26 @@ impl ContactBatch {
         let mut next = self.clone();
         let mut triggers = vec![-1; count];
         let mut streak = vec![0; count];
+        let network = weights
+            .as_deref()
+            .map(policy::validate)
+            .transpose()
+            .map_err(PyValueError::new_err)?;
         let mut actions = base;
         py.allow_threads(|| -> Result<(), String> {
             for k in 0..horizon {
                 for (i, w) in next.worlds.iter().enumerate() {
                     let row = w.sense(&sensors)?;
-                    streak[i] = emb_dynamics::contact::reflex_streak(
-                        [row[0], row[1]],
-                        floor,
-                        threshold,
-                        streak[i],
-                    )
+                    streak[i] = if let Some(w) = network {
+                        policy::streak(w, [row[0], row[1]], streak[i])
+                    } else {
+                        emb_dynamics::contact::reflex_streak(
+                            [row[0], row[1]],
+                            floor,
+                            threshold,
+                            streak[i],
+                        )
+                    }
                     .ok_or("invalid tactile sample")?;
                     if triggers[i] < 0 && streak[i] >= confirm {
                         triggers[i] = k as i32;

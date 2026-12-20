@@ -1,5 +1,6 @@
 //! Two-way rigid/robot impulses. Contact reactions use the articulated
 //! Cholesky factors from the current velocity update, including damping.
+pub mod policy;
 #[cfg(not(target_arch = "nvptx64"))]
 pub mod tactile;
 use super::{

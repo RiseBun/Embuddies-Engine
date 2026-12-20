@@ -698,3 +698,60 @@ return full sensor histories. The device decision path has no trace
 download. Timing excludes restoring the initial snapshot, and includes
 controller setup, Python work and simulation. Transfer counts cover
 payload from GPU to host only.
+
+### Imitating two-pad decisions
+
+TactilePolicy fits a binary 6-16-1 ReLU network in Rust using full-batch
+Adam and class-balanced binary cross entropy. The inputs are the three
+signed force components of each pad, in sensor order. Torques, target
+pose, time and applied disturbances are not features. Six training-set
+means and inverse scales accompany the parameters. Constant channels
+have zero input weights. CPU and CUDA use the same Rust forward pass.
+A nonnegative logit selects the alternate joint targets, subject to the
+same confirmation and latching rules as the analytic reflex. A learned
+policy replaces the analytic contact gate, including its minimum pressure
+check. Validate it on the desired contact regime before use. This is
+behavior cloning of the trigger, not a continuous controller or PPO.
+
+```python
+import json
+from pathlib import Path
+from embuddies.contact import TactilePolicy
+
+# demos has shape [samples, 2, 6]. labels contains one boolean per pair.
+model = TactilePolicy.fit(demos, labels, epochs=300, seed=4511)
+path = Path("policy.json")
+path.write_text(json.dumps(model.to_dict(), allow_nan=False))
+policy = TactilePolicy.from_dict(json.loads(path.read_text()))
+result = world.tactile_reflex(pads, base, strong, 20, 5, policy=policy)
+```
+
+Run the following from outside the source tree with the native CUDA wheel.
+Omit --cuda for CPU-only testing. No reference engine is required.
+
+```sh
+python "$ROOT/scripts/audit_tactile_policy.py" base --cuda
+python "$ROOT/scripts/audit_tactile_policy.py" augmented --cuda --augment
+python "$ROOT/scripts/audit_tactile_policy.py" challenge --cuda --challenge --checkpoint augmented/tactile-policy.json
+python "$ROOT/scripts/audit_tactile_policy.py" challenge_base --cuda --challenge --checkpoint base/tactile-policy.json
+```
+
+Training uses three friction settings and 33 signed lateral loads, each
+sampled until the teacher first switches or 12 decisions elapse. The
+optional augmentation adds 16 transformed copies with independent
+positive scales and rotations about each pad normal. Labels are verified
+against the teacher. These copies are not independent physical trials.
+The development sweep reuses the zero-load control and differs otherwise
+in lateral forces, density and friction. It was used to diagnose poor
+generalization. The challenge changes density, friction, force magnitudes
+and adds a vertical component. Evaluate frozen checkpoints there without
+refitting. Both sweeps use the same parallel-jaw rig and rigid box.
+
+A separate replay verifies decision indices from the pad samples and the
+full final state against the resident execution. Scoring uses privileged
+payload position, plus signed compressive reactions above 0.01 N on both
+pads over the last ten samples. Scores require the center to stay above
+210 mm with at most 10 mm lateral drift at 5 ms samples. Report mean pad
+load over all samples, including losses of contact. A strong fixed target
+is an essential baseline because the rigid model does not penalize object
+damage. This benchmark does not establish real-robot transfer.
