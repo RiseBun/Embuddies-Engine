@@ -136,6 +136,7 @@ fn convex_hull(py: Python<'_>, points: Vec<[f64; 3]>) -> PyResult<Mesh> {
         .map_err(PyValueError::new_err)
 }
 #[pyfunction]
+#[pyo3(signature = (params, pixel=None))]
 fn orbit_camera(
     params: [f64; 4],
     pixel: Option<[f64; 2]>,
@@ -210,6 +211,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(curriculum::score_reach, m)?)?;
     m.add_function(wrap_pyfunction!(decode_mesh, m)?)?;
     m.add_class::<ppo::RustPpo>()?;
+    m.add_function(wrap_pyfunction!(ppo::tracking_rollout,m)?)?;
     m.add_class::<ppo::RustPolicy>()?;
     m.add_function(wrap_pyfunction!(frame_quat, m)?)?;
     m.add_function(wrap_pyfunction!(orbit_camera, m)?)?;

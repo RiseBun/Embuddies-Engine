@@ -48,3 +48,55 @@ impl RustPolicy {
             .map_err(PyValueError::new_err)
     }
 }
+
+use emb_agent::tracking::{Batch, Task};
+type Report = (f64, Vec<u8>, Vec<f64>);
+#[pyfunction]
+#[pyo3(signature = (batch, controller, center, scale, goals, steps, horizon, std, drive=None))]
+#[allow(clippy::too_many_arguments)]
+pub fn tracking_rollout(
+    py: Python<'_>,
+    batch: &Bound<'_, PyAny>,
+    controller: &Bound<'_, PyAny>,
+    center: Vec<f64>,
+    scale: Vec<f64>,
+    goals: Vec<f32>,
+    steps: usize,
+    horizon: usize,
+    std: f64,
+    drive: Option<(Vec<f64>, Vec<f64>)>,
+) -> PyResult<Report> {
+    let task = Task {
+        center,
+        scale,
+        goals,
+        steps,
+        horizon,
+        drive,
+    };
+    let run = |b: &mut dyn Batch| -> PyResult<Report> {
+        let result = if controller.is_instance_of::<RustPpo>() {
+            let mut trainer = controller.extract::<PyRefMut<'_, RustPpo>>()?;
+            let p = &mut trainer.0;
+            py.allow_threads(|| p.rollout(&task, b, std))
+        } else {
+            let policy = controller.extract::<PyRef<'_, RustPolicy>>()?;
+            let p = &policy.0;
+            py.allow_threads(|| task.evaluate(b, p))
+        }
+        .map_err(PyValueError::new_err)?;
+        Ok((result.mean_reward, result.tail, result.positions))
+    };
+    macro_rules! dispatch {
+        ($ty:ty) => {
+            if batch.is_instance_of::<$ty>() {
+                return run(&mut *batch.extract::<PyRefMut<'_, $ty>>()?);
+            }
+        };
+    }
+    dispatch!(crate::articulations::Articulations);
+    dispatch!(crate::articulations::ContactBatch);
+    dispatch!(crate::cuda::CudaBatch);
+    dispatch!(crate::cuda::CudaContacts);
+    Err(PyValueError::new_err("unsupported tracking batch"))
+}

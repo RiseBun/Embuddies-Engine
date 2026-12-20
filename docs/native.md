@@ -164,3 +164,23 @@ order. Outputs are normalized tanh actions. Keep report.json with the actor.
 Run `python scripts/verify_rust_ppo.py results --cuda` on a native wheel.
 The separate `scripts/compare_ppo.py` needs PyTorch only for independent
 gradient and optimizer comparisons.
+
+### Rust tracking loop
+
+The Rust PPO path runs a whole horizon with the GIL released. The same
+emb-agent tracking task drives CPU and CUDA batches with or without contacts.
+Python still sets up scenes, resets worlds, samples targets, handles curriculum
+boundaries and persists results. The actor and Adam remain on CPU. CUDA
+simulation still transfers commands and packed state each control step.
+The loop consumes only joint coordinates and velocities. Its five-step hold
+metric tests joint tracking, not object acquisition or collision avoidance.
+
+On a failed step, reset the simulator before retrying. An empty trainer rolls
+back sampled actions and its RNG. An already partial rollout is rejected.
+After a CPU contact reset, reacquire the batch because reset replaces it.
+
+Run `python tests/test_tracking.py --cuda` with the installed wheel to compare
+the former Python step loop and native rollouts within each backend. It checks
+returns, terminal hits, positions, PPO update statistics, actor bytes and
+evaluation positions. Timings cover sampling only (eight worlds, 32 control
+steps, median of nine paired runs). Omit the flag on CPU-only hosts.

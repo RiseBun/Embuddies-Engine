@@ -878,3 +878,45 @@ impl CudaCamera {
         Ok((r.device.name.clone(), r.uploads, r.capacity.iter().sum()))
     }
 }
+
+// Only unpack the joint prefix for PPO. Contact records stay in the packed state.
+macro_rules! tracking_batch {
+    ($batch:ty,$stride:expr,$extra:expr) => {
+        impl emb_agent::tracking::Batch for $batch {
+            fn shape(&self) -> (usize, usize) {
+                (self.state.len() / $stride(self), self.n)
+            }
+            fn joints(&self, i: usize) -> (&[f64], &[f64]) {
+                let s = &self.state[i * $stride(self)..];
+                s[..2 * self.n].split_at(self.n)
+            }
+            fn advance(&mut self, actions: &[Vec<f64>], steps: usize) -> Result<(), String> {
+                let (count, n) = self.shape();
+                if !(1..=512).contains(&steps)
+                    || self.tick.checked_add(steps as u64).is_none()
+                    || actions.len() != count
+                    || actions
+                        .iter()
+                        .any(|a| a.len() != n || a.iter().any(|x| !x.is_finite()))
+                {
+                    return Err("invalid CUDA tracking command".into());
+                }
+                let mut commands = vec![0.; count * (2 * n + $extra)];
+                for (i, a) in actions.iter().enumerate() {
+                    commands[i * 2 * n..i * 2 * n + n].copy_from_slice(a);
+                }
+                self.state = self.gpu.get_mut().map_err(|_| "GPU lock")?.step(
+                    &commands,
+                    count as u32,
+                    n as u32,
+                    steps as u32,
+                    self.dt,
+                )?;
+                self.tick += steps as u64;
+                Ok(())
+            }
+        }
+    };
+}
+tracking_batch!(CudaContacts, |b: &CudaContacts| b.stride, 1);
+tracking_batch!(CudaBatch, |b: &CudaBatch| 2 * b.n, 0);

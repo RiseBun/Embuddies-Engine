@@ -246,6 +246,27 @@ impl Ppo {
             len: worlds * horizon,
         })
     }
+    pub(crate) fn ready(&self, n: usize, d: usize, h: usize) -> bool {
+        self.worlds == n && self.policy().dof() == d && self.len == n * h && self.buf.old.is_empty()
+    }
+    /// On failure the caller resets the simulator. Preserve the trainer RNG for a retry.
+    pub fn rollout(
+        &mut self,
+        task: &crate::tracking::Task,
+        b: &mut dyn crate::tracking::Batch,
+        std: f64,
+    ) -> std::result::Result<crate::tracking::Summary, String> {
+        if !self.buf.old.is_empty() {
+            return Err("partial rollout".into());
+        }
+        let rng = self.learner.rng.clone();
+        let result = task.execute(b, crate::tracking::Controller::Train(self, std));
+        if result.is_err() {
+            self.buf = Buffer::default();
+            self.learner.rng = rng;
+        }
+        result
+    }
     pub fn policy(&self) -> &Policy {
         &self.learner.actor
     }

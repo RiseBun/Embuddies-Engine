@@ -2,6 +2,7 @@ pub mod curriculum;
 pub mod manipulation;
 pub mod metrics;
 pub mod ppo;
+pub mod tracking;
 use emb_core::Tick;
 #[derive(Clone, Debug)]
 pub struct Observation {

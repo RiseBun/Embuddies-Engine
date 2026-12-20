@@ -4,6 +4,7 @@ version.workspace=true
 edition.workspace=true
 license.workspace=true
 [dependencies]
+emb-dynamics={path="../emb-dynamics"}
 emb-core={path="../emb-core"}
 
 emb-physics={path="../emb-physics",optional=true}

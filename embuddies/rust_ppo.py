@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ._native import ReachCurriculum, RustPolicy, RustPpo
+from ._native import ReachCurriculum, RustPolicy, RustPpo, tracking_rollout
 from .contact import ContactReach
 from .dynamics import IndependentReach, CudaReach
 from .robot import chain
@@ -61,21 +61,19 @@ def run(out,dof=3,updates=240,seed=7,mode="rust_ppo",device="auto",train=None,
         rng=np.random.default_rng(seed)
         targets=np.random.default_rng(seed+10000).uniform(-.7,.7,(n,d))
         history=[]
-        def control(values,drive):
-            u=np.asarray(values).reshape(n,d)
-            if drive is None:
-                return u
-            gain,bias=drive
-            return np.clip(u*gain+bias,-1.,1.)
+        def collect(sim,controller,goals,drive,std=0.):
+            sim.reset(goals)
+            batch=sim.batch._batch if contacts else sim.batch
+            if drive is not None:
+                drive=tuple(np.asarray(x).ravel().tolist() for x in drive)
+            return tracking_rollout(batch,controller,sim.center.tolist(),sim.scale.tolist(),
+                                    sim.goal.ravel().tolist(),sim.decimation,horizon,std,drive)
+
         def evaluate(policy,drive=None):
-            x=test.reset(targets)
-            held=np.ones(n,dtype=bool)
-            for t in range(horizon):
-                action=policy.predict(x.ravel().tolist())
-                x,_,hit=test.step(control(action,drive))
-                if t>=horizon-5:
-                    held &= hit
-            return dict(held5=int(held.sum()),mae=float(abs(x[:,:d]-targets).mean()))
+            _,tail,positions=collect(test,policy,targets,drive)
+            held=np.frombuffer(bytes(tail),dtype="u1").reshape(5,n).all(axis=0)
+            final=np.asarray(positions).reshape(n,d)
+            return dict(held5=int(held.sum()),mae=float(abs(final-targets).mean()))
         init=RustPolicy(trainer.checkpoint())
         before=evaluate(init)
         if course:
@@ -90,18 +88,9 @@ def run(out,dof=3,updates=240,seed=7,mode="rust_ppo",device="auto",train=None,
                 drive=gain,bias
             else:
                 goals=rng.uniform(-.7,.7,(n,d))
-            x=env.reset(goals)
-            tail=[]
-            reward=0.
-            for t in range(horizon):
-                sampled=trainer.act(x.ravel().tolist(),.32*(1-.85*k/updates))
-                x,r,hit=env.step(control(sampled,drive))
-                trainer.reward(r.tolist())
-                reward+=float(r.mean())/horizon
-                if course and t>=horizon-5:
-                    tail.append(hit)
+            reward,tail,_=collect(env,trainer,goals,drive,.32*(1-.85*k/updates))
             if course:
-                wins=course.finish(np.stack(tail).astype("u1").tobytes())
+                wins=course.finish(bytes(tail))
                 history.append(dict(round=k+1,levels=levels,held5=wins,timeouts=n-sum(wins),next_levels=course.levels))
             stats=dict(zip(("policy_loss","value_loss","approx_kl","clip_fraction"),
                            trainer.update(.003*(1-.9*k/updates))))
@@ -109,7 +98,7 @@ def run(out,dof=3,updates=240,seed=7,mode="rust_ppo",device="auto",train=None,
         raw=trainer.checkpoint()
         write(out/"policy.emb",raw)
         saved=RustPolicy((out/"policy.emb").read_bytes())
-        result=dict(algorithm=mode,optimizer="rust-adam",seed=seed,device="cpu",worlds=n,
+        result=dict(algorithm=mode,optimizer="rust-adam",rollout="rust",seed=seed,device="cpu",worlds=n,
                     dof=d,updates=updates,steps=n*horizon*updates,eval_worlds=n,
                     before=before,after=evaluate(saved),loss=stats,contacts=contacts,
                     eval_sha256=inputs[evaluation],policy_sha256=sha256(raw).hexdigest(),

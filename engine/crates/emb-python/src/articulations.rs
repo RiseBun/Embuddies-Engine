@@ -435,34 +435,8 @@ impl ContactBatch {
         actions: Vec<Vec<f64>>,
         steps: usize,
     ) -> PyResult<Vec<Observation>> {
-        if actions.len() != self.worlds.len() {
-            return Err(PyValueError::new_err("batch shape"));
-        }
-        let mut next = self.worlds.clone();
-        let chunk = next.len().div_ceil(self.workers);
-        py.allow_threads(|| {
-            std::thread::scope(|scope| -> Result<(), &'static str> {
-                let mut handles = vec![];
-                for (batch, controls) in next.chunks_mut(chunk).zip(actions.chunks(chunk)) {
-                    let mut advance = move || {
-                        batch
-                            .iter_mut()
-                            .zip(controls)
-                            .try_for_each(|(w, u)| w.advance(u, steps))
-                    };
-                    if chunk == actions.len() {
-                        return advance();
-                    }
-                    handles.push(scope.spawn(advance));
-                }
-                for h in handles {
-                    h.join().map_err(|_| "worker panicked")??;
-                }
-                Ok(())
-            })
-        })
-        .map_err(PyValueError::new_err)?;
-        self.worlds = next;
+        py.allow_threads(|| self.advance(&actions, steps))
+            .map_err(PyValueError::new_err)?;
         Ok(self.observe())
     }
 }
@@ -846,4 +820,65 @@ pub fn pick_batch(
             Err(e) => ([0.; 3], [0.; 3], 0, e, vec![]),
         })
         .collect())
+}
+
+use emb_agent::tracking::Batch;
+impl Batch for ContactBatch {
+    fn shape(&self) -> (usize, usize) {
+        (self.worlds.len(), self.worlds[0].state.q.len())
+    }
+    fn joints(&self, i: usize) -> (&[f64], &[f64]) {
+        let s = &self.worlds[i].state;
+        (&s.q, &s.v)
+    }
+    fn advance(&mut self, actions: &[Vec<f64>], steps: usize) -> Result<(), String> {
+        if actions.len() != self.worlds.len() {
+            return Err("batch shape".into());
+        }
+        let mut next = self.worlds.clone();
+        let chunk = next.len().div_ceil(self.workers);
+
+        std::thread::scope(|scope| -> Result<(), &'static str> {
+            let mut handles = vec![];
+            for (batch, controls) in next.chunks_mut(chunk).zip(actions.chunks(chunk)) {
+                let mut advance = move || {
+                    batch
+                        .iter_mut()
+                        .zip(controls)
+                        .try_for_each(|(w, u)| w.advance(u, steps))
+                };
+                if chunk == actions.len() {
+                    return advance();
+                }
+                handles.push(scope.spawn(advance));
+            }
+            for h in handles {
+                h.join().map_err(|_| "worker panicked")??;
+            }
+            Ok(())
+        })?;
+        self.worlds = next;
+
+        Ok(())
+    }
+}
+impl Batch for Articulations {
+    fn shape(&self) -> (usize, usize) {
+        (self.states.len(), self.states[0].q.len())
+    }
+    fn joints(&self, i: usize) -> (&[f64], &[f64]) {
+        let s = &self.states[i];
+        (&s.q, &s.v)
+    }
+    fn advance(&mut self, actions: &[Vec<f64>], steps: usize) -> Result<(), String> {
+        batch_drive(
+            &self.models,
+            &mut self.states,
+            actions,
+            None,
+            steps,
+            self.workers,
+        )
+        .map_err(String::from)
+    }
 }
