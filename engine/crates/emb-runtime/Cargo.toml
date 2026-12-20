@@ -6,11 +6,11 @@ license.workspace=true
 [dependencies]
 emb-world={path="../emb-world",default-features=false}
 emb-branch={path="../emb-branch",default-features=false}
-emb-agent={path="../emb-agent",default-features=false,optional=true}
+emb-agent={path="../emb-agent",default-features=false}
 
 [features]
 default=["reference"]
-reference=["dep:emb-agent","emb-agent/reference","emb-world/reference"]
+reference=["emb-agent/reference","emb-world/reference"]
 
 [[test]]
 name="replay"

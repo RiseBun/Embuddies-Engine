@@ -99,10 +99,13 @@ dependencies = [
 name = "emb-cli"
 version = "0.3.0"
 dependencies = [
+ "emb-agent",
  "emb-dynamics",
  "emb-geometry",
+ "emb-runtime",
  "emb-world",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

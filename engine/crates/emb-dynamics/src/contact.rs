@@ -507,6 +507,9 @@ impl World {
         }
         Ok(())
     }
+    pub fn drive_limits(&self) -> Vec<[f64; 2]> {
+        self.model.links.iter().map(|link| link.limits).collect()
+    }
     pub fn valid_target(&self, u: &[f64]) -> bool {
         self.model.links.len() == u.len()
             && self

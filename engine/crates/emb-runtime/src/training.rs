@@ -1,0 +1,296 @@
+//! CPU tracking in persistent worker-owned contact worlds. The caller owns
+//! the learner and never shares a mutable physics state with a worker.
+use emb_agent::{
+    curriculum::{Curriculum, Reset},
+    ppo::{Policy, Ppo},
+    tracking::{Batch, Summary, Task},
+};
+use emb_world::{native::World, scene::Scene};
+use std::{
+    sync::mpsc::{self, Receiver, Sender},
+    thread::{self, JoinHandle},
+};
+type R<T> = Result<T, String>;
+pub const HORIZON: usize = 32;
+pub const STRIDE: usize = 10;
+type States = Vec<(Vec<f64>, Vec<f64>)>;
+enum Command {
+    Reset,
+    Advance(Vec<Vec<f64>>, usize),
+}
+struct Worker {
+    tx: Sender<Command>,
+    rx: Receiver<R<States>>,
+    join: JoinHandle<()>,
+    size: usize,
+}
+struct Pool {
+    workers: Vec<Worker>,
+    state: States,
+}
+impl Drop for Pool {
+    fn drop(&mut self) {
+        for w in self.workers.drain(..) {
+            drop(w.tx);
+            let _ = w.join.join();
+        }
+    }
+}
+impl Pool {
+    fn new(scenes: &[Scene], count: usize, workers: usize) -> R<Self> {
+        let mut pool = Self {
+            workers: vec![],
+            state: vec![],
+        };
+        let chunk = count.div_ceil(workers);
+        for start in (0..count).step_by(chunk) {
+            let originals: Vec<World> = (start..count.min(start + chunk))
+                .map(|i| scenes[i % scenes.len()].world.clone())
+                .collect();
+            let size = originals.len();
+            let (tx, inputs) = mpsc::channel();
+            let (outputs, rx) = mpsc::channel();
+            let join = thread::Builder::new()
+                .name(format!("emb-env-{start}"))
+                .spawn(move || {
+                    let mut worlds = Vec::new();
+                    for cmd in inputs {
+                        let result = (|| -> R<States> {
+                            match cmd {
+                                Command::Reset => worlds.clone_from(&originals),
+                                Command::Advance(actions, steps) => {
+                                    if actions.len() != worlds.len() {
+                                        return Err("invalid lane count".into());
+                                    }
+                                    for (world, a) in worlds.iter_mut().zip(actions) {
+                                        world.advance(&a, steps)?;
+                                    }
+                                }
+                            }
+                            Ok(worlds
+                                .iter()
+                                .map(|w| (w.state.q.clone(), w.state.v.clone()))
+                                .collect())
+                        })();
+                        if outputs.send(result).is_err() {
+                            break;
+                        }
+                    }
+                })
+                .map_err(|e| e.to_string())?;
+            pool.workers.push(Worker { tx, rx, join, size });
+        }
+        Ok(pool)
+    }
+    fn gather(&mut self) -> R<()> {
+        self.state.clear();
+        for w in &self.workers {
+            self.state
+                .extend(w.rx.recv().map_err(|_| "worker exited")??)
+        }
+        Ok(())
+    }
+    fn reset(&mut self) -> R<()> {
+        for w in &self.workers {
+            w.tx.send(Command::Reset).map_err(|_| "worker exited")?;
+        }
+        self.gather()
+    }
+}
+impl Batch for Pool {
+    fn shape(&self) -> (usize, usize) {
+        (self.state.len(), self.state[0].0.len())
+    }
+    fn joints(&self, i: usize) -> (&[f64], &[f64]) {
+        (&self.state[i].0, &self.state[i].1)
+    }
+    fn advance(&mut self, u: &[Vec<f64>], steps: usize) -> R<()> {
+        if u.len() != self.state.len() {
+            return Err("invalid action batch".into());
+        }
+        let mut offset = 0;
+        for w in &self.workers {
+            w.tx.send(Command::Advance(u[offset..offset + w.size].to_vec(), steps))
+                .map_err(|_| "worker exited")?;
+            offset += w.size;
+        }
+        self.gather()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layout {
+    pub joints: Vec<String>,
+    pub limits: Vec<[f64; 2]>,
+    pub dt: f64,
+}
+impl Layout {
+    pub fn read(s: &Scene) -> R<Self> {
+        let limits = s.world.drive_limits();
+        if limits.is_empty() || limits.len() != s.joints.len() {
+            return Err("expected driven joints".into());
+        }
+        if s.world.initial_penetration() > 0.002 {
+            return Err("initial penetration exceeds 2 mm".into());
+        }
+        Ok(Self {
+            joints: s.joints.clone(),
+            limits,
+            dt: s.dt,
+        })
+    }
+    fn task(&self, r: Reset, perturb: bool) -> Task {
+        let flat = |a: Vec<Vec<f32>>| a.into_iter().flatten().map(f64::from).collect();
+        Task {
+            center: self.limits.iter().map(|[l, h]| (l + h) * 0.5).collect(),
+            scale: self.limits.iter().map(|[l, h]| (h - l) * 0.5).collect(),
+            goals: r.goals.into_iter().flatten().collect(),
+            drive: perturb.then(|| (flat(r.gains), flat(r.biases))),
+            steps: STRIDE,
+            horizon: HORIZON,
+        }
+    }
+}
+pub struct Round {
+    pub number: usize,
+    pub reward: f64,
+    pub loss: [f64; 4],
+    pub levels: Vec<u8>,
+    pub wins: Vec<usize>,
+    pub next: Vec<u8>,
+}
+pub struct Metrics {
+    pub held: usize,
+    pub mae: f64,
+    pub reward: f64,
+}
+pub struct Training {
+    pub before: [Metrics; 2],
+    pub after: [Metrics; 2],
+    pub policy: Vec<u8>,
+    pub layout: Layout,
+    pub workers: usize,
+}
+fn evaluate(pool: &mut Pool, policy: &Policy, task: &Task) -> R<Metrics> {
+    pool.reset()?;
+    let Summary {
+        mean_reward,
+        tail,
+        positions,
+    } = task.evaluate(pool, policy)?;
+    let n = pool.state.len();
+    let held = (0..n)
+        .filter(|&i| tail.chunks_exact(n).all(|row| row[i] != 0))
+        .count();
+    let mae = positions
+        .iter()
+        .zip(&task.goals)
+        .map(|(x, &g)| (x - f64::from(g)).abs())
+        .sum::<f64>()
+        / positions.len() as f64;
+    Ok(Metrics {
+        held,
+        mae,
+        reward: mean_reward,
+    })
+}
+
+pub fn train(
+    scenes: &[Scene],
+    evaluation: &Scene,
+    n: usize,
+    workers: usize,
+    updates: usize,
+    seed: u64,
+    mut log: impl FnMut(Round) -> R<()>,
+) -> R<Training> {
+    if !(1..=256).contains(&n)
+        || !(1..=64).contains(&workers)
+        || !(1..=100000).contains(&updates)
+        || scenes.is_empty()
+        || scenes.len() > n
+    {
+        return Err("invalid worlds, workers, updates or training scene count".into());
+    }
+    let layout = Layout::read(evaluation)?;
+    for s in scenes {
+        if Layout::read(s)? != layout {
+            return Err("incompatible joints, limits or timestep".into());
+        }
+    }
+    let d = layout.joints.len();
+    let mut learner = Ppo::new(d, n, HORIZON, seed)?;
+    let mut course = Curriculum::new(n, d, scenes.len(), seed)?;
+    let probe = Curriculum::new(n, d, 1, seed.wrapping_add(10000))?;
+    let normal = layout.task(probe.stress(), false);
+    let stress = layout.task(probe.stress(), true);
+    let assess = |p: &Policy| -> R<[Metrics; 2]> {
+        let mut pool = Pool::new(std::slice::from_ref(evaluation), n, workers)?;
+        Ok([
+            evaluate(&mut pool, p, &normal)?,
+            evaluate(&mut pool, p, &stress)?,
+        ])
+    };
+    let before = assess(learner.policy())?;
+    let mut pool = Pool::new(scenes, n, workers)?;
+    let actual = pool.workers.len();
+    for i in 0..updates {
+        pool.reset()?;
+        let levels = course.levels();
+        let task = layout.task(course.begin()?, true);
+        let t = i as f64;
+        let total = updates as f64;
+        let summary = learner.rollout(&task, &mut pool, 0.32 * (1. - 0.85 * t / total))?;
+        let loss = learner.update(0.003 * (1. - 0.9 * t / total))?;
+        let wins = course.finish(&summary.tail)?;
+        log(Round {
+            number: i + 1,
+            reward: summary.mean_reward,
+            loss,
+            levels,
+            wins,
+            next: course.levels(),
+        })?;
+    }
+    drop(pool);
+    let policy = learner.policy().encode();
+    let after = assess(&Policy::decode(&policy)?)?;
+    Ok(Training {
+        before,
+        after,
+        layout,
+        policy,
+        workers: actual,
+    })
+}
+
+/// Convert a normalized actor into joint position targets at the same control rate as training.
+pub fn rollout(scene: &mut Scene, goal: &[f64], policy: &Policy, steps: usize) -> R<Vec<Vec<f64>>> {
+    let layout = Layout::read(scene)?;
+    if !(1..=10000).contains(&steps)
+        || !scene.world.valid_target(goal)
+        || policy.dof() != goal.len()
+    {
+        return Err("invalid policy, goal or step count".into());
+    }
+    let center: Vec<_> = layout.limits.iter().map(|[a, b]| 0.5 * (a + b)).collect();
+    let scale: Vec<_> = layout.limits.iter().map(|[a, b]| 0.5 * (b - a)).collect();
+    let mut actions = Vec::with_capacity(steps);
+    let d = goal.len();
+    let mut x = vec![0.; 3 * d];
+    for _ in 0..steps {
+        let s = &scene.world.state;
+        for j in 0..d {
+            x[j] = ((s.q[j] - center[j]) / scale[j]) as f32 as f64;
+            x[j + d] = (s.v[j] / scale[j] * 0.1) as f32 as f64;
+            x[j + 2 * d] = ((goal[j] - center[j]) / scale[j]) as f32 as f64;
+        }
+        let mut u = policy.predict(&x)?;
+        for j in 0..d {
+            u[j] = center[j] + u[j] * scale[j];
+        }
+        scene.world.advance(&u, STRIDE)?;
+        actions.push(u);
+    }
+    Ok(actions)
+}

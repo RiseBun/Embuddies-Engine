@@ -36,6 +36,23 @@ does not establish lateral, joint-force, or real-hardware accuracy.
 新功能见 [机器人训练与实拍数据工作流](ROBOTICS.md) 和 [L40S 验证报告](VALIDATION.md)。
 用于具身研究的环境编译、编辑、仿真和轨迹采集工具。输入是带稳定 ID 的零件和关节描述，输出是可编辑场景、可执行 MJCF、批量评测和控制步对齐的 HDF5 数据。
 
+## 独立 Rust 并行训练与回放
+
+使用 native 构建的 emb，按顺序运行。输出路径须为新路径。
+
+```sh
+emb edit examples/linear.json examples/workcell-edit.json edited.json
+emb ppo examples/linear.json edited.json training --worlds 32 --workers 4 --updates 240 --seed 7
+emb rollout edited.json training actions.json --steps 32
+emb simulate edited.json actions.json --stride 10 --frames replay
+```
+
+独立 CLI 用 emb-dynamics 接触世界、Rust PPO 和 Adam 在 CPU 训练关节跟踪，无需 Python、MuJoCo 或 CUDA。用 --also other.json 增加训练场景，各组共享策略，独立调节课程难度。模型的关节顺序、限位与步长需一致。每轮每世界 32 个控制周期，每周期 10 个物理步。rollout 按场景 task.goal 在线计算动作，读取策略时核对 SHA-256 与控制契约。simulate 重放导出的动作，不再运行策略。
+
+rounds.jsonl 是逐轮进度，不能用于断点训练。训练完成后保留 policy.emb 和 report.json。before / after 比较同一批目标，stress 字段另测执行器扰动。held5 统计最后连续 5 个周期所有关节归一化误差均小于 0.1 的世界数，不考核末速度或抓取成功。独立评测的目标采样与 Python 评测不同。安装 native wheel 后可运行 python scripts/audit_ppo_cli.py /path/to/emb 核对相同训练配置的策略字节和 Studio 回放，不能据此推断与 MuJoCo 的物理等价性。
+
+Studio 进程可设置 EMB_NATIVE_CLI 为 emb 可执行文件绝对路径，在原生接触、课程训练和 rust_ppo 同时选中时使用该入口。其余训练路径保持不变。
+
 ## Rust 场景批量编辑
 
 ```bash

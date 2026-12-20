@@ -262,6 +262,15 @@ class Desk:
             if (folder / "progress.json").exists()
             else {}
         )
+        rounds = folder / "rounds.jsonl"
+        if not info and rounds.exists():
+            # Ignore a partially written final line while the Rust runner is active.
+            with rounds.open("rb") as stream:
+                stream.seek(max(0, rounds.stat().st_size - 65536))
+                lines = stream.read().split(b"\n")
+            if len(lines) > 1 and lines[-2]:
+                row = json.loads(lines[-2])
+                info = {k: row[k] for k in ("done", "total", "reward")}
         return dict(
             version=rev,
             status="running" if code is None else "done" if code == 0 else "error",
@@ -304,6 +313,18 @@ class Desk:
         if self.native:
             data = self.folder / "physics.json"
         out = self.folder / ("job-" + secrets.token_hex(5))
+        binary = os.environ.get("EMB_NATIVE_CLI")
+        if binary and self.native and mode == "rust_ppo" and backend == "contacts" and curriculum:
+            executable = Path(binary)
+            if not executable.is_absolute() or not executable.is_file():
+                raise ValueError("EMB_NATIVE_CLI must name an absolute executable")
+            args = [str(executable), "ppo", str(data), str(data), str(out),
+                    "--worlds", str(worlds), "--updates", str(updates)]
+            with out.with_suffix(".log").open("xb") as log:
+                proc = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT,
+                                        stdin=subprocess.DEVNULL, start_new_session=os.name != "nt")
+            self.worker = proc, out, self.key
+            return
         out.mkdir()
         args = [
             sys.executable,

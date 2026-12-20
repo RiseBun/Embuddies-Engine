@@ -1,8 +1,16 @@
 mod capture;
 mod edit;
 mod mesh;
+mod ppo;
 mod simulate;
 fn main() {
+    if let Some(op) = std::env::args_os().nth(1).filter(|s| s == "ppo" || s == "rollout") {
+        if let Err(message) = ppo::run(std::env::args_os().skip(2), op == "rollout") {
+            eprintln!("emb {}: {message}", op.to_string_lossy());
+            std::process::exit(2);
+        }
+        return;
+    }
     if std::env::args_os().nth(1).is_some_and(|s| s == "edit") {
         if let Err(message) = edit::run(std::env::args_os().skip(2)) {
             eprintln!("emb edit: {message}");

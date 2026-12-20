@@ -115,3 +115,80 @@ fn edit_is_atomic_and_standalone() {
     fs::remove_file(invalid).unwrap();
     fs::remove_dir(dir).unwrap();
 }
+
+#[test]
+fn ppo_training_and_policy_are_standalone_and_reproducible() {
+    let dir = std::env::temp_dir().join(format!(
+        "emb-ppo-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&dir).unwrap();
+    let scene = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/linear.json");
+    let cmd = || {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_emb"));
+        c.env("EMB_PYTHON", dir.join("missing"));
+        c
+    };
+    let train = |workers: &str| {
+        cmd()
+            .arg("ppo")
+            .arg(&scene)
+            .arg(&scene)
+            .arg(dir.join(workers))
+            .args(["--worlds", "5", "--workers", workers, "--updates", "2"])
+            .output()
+            .unwrap()
+    };
+    for workers in ["1", "3"] {
+        let result = train(workers);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(report["steps"], 320);
+    }
+    for item in ["rounds.jsonl", "policy.emb"] {
+        assert_eq!(
+            fs::read(dir.join("1").join(item)).unwrap(),
+            fs::read(dir.join("3").join(item)).unwrap()
+        );
+    }
+    assert!(!train("1").status.success());
+    let actions = dir.join("commands.json");
+    let replay = |s: &Path| {
+        cmd()
+            .arg("rollout")
+            .arg(s)
+            .arg(dir.join("1"))
+            .arg(&actions)
+            .output()
+            .unwrap()
+    };
+    assert!(replay(&scene).status.success());
+    let commands: Vec<Vec<f64>> = serde_json::from_slice(&fs::read(&actions).unwrap()).unwrap();
+    assert_eq!(commands.len(), 32);
+    assert!(!replay(&scene).status.success());
+    fs::remove_file(&actions).unwrap();
+    let other = dir.join("other.json");
+    let mut doc: serde_json::Value = serde_json::from_slice(&fs::read(&scene).unwrap()).unwrap();
+    doc["dt"] = serde_json::json!(0.004);
+    fs::write(&other, doc.to_string()).unwrap();
+    assert!(!replay(&other).status.success());
+    fs::write(dir.join("1/policy.emb"), "broken").unwrap();
+    assert!(!replay(&scene).status.success());
+    assert!(!actions.exists());
+    for run in ["1", "3"] {
+        for f in ["rounds.jsonl", "report.json", "policy.emb"] {
+            fs::remove_file(dir.join(run).join(f)).unwrap();
+        }
+        fs::remove_dir(dir.join(run)).unwrap();
+    }
+    fs::remove_file(other).unwrap();
+    fs::remove_dir(dir).unwrap();
+}
