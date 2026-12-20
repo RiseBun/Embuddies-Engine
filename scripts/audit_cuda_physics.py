@@ -54,6 +54,18 @@ def verify(binary, root):
     result, err, hits = compare(varied, EX / "transfer-actions.json", 8, 20)
     assert len({tuple(s["qpos"]) for s in result[-1]["states"]}) > 1
     assert hits and max(err.values()) < 1e-7
+    # Repeated casts against a rapidly rotating free body, observed in PPO.
+    traces = EX.parent / "engine/crates/emb-world/tests/rotating-contact.json"
+    for seq in json.loads(traces.read_text()):
+        path.write_text(json.dumps([u for u in seq for _ in range(10)]))
+        _, err, hits = compare(transfer, path, 1, 1)
+        assert hits and max(err.values()) < 1e-7
+    # Ensure partial blocks never skip the last world or reuse lane zero.
+    for n in (33, 65, 513):
+        path.write_text(json.dumps([[[.32 * i / (n - 1)] for i in range(n)]]))
+        data, err, _ = compare(linear, path, n, 10)
+        assert len({s["qpos"][0] for s in data[-1]["states"]}) == n
+        assert max(err.values()) < 1e-8
     for invalid in ([[[0.]]], [[99.]], []):
         path.write_text(json.dumps(invalid))
         fail = subprocess.run([binary, "batch", linear, path, "--worlds", "2", *cuda], capture_output=True)
@@ -90,6 +102,7 @@ def verify(binary, root):
     for label, flags in (("cpu", ["--workers", "4"]), ("cuda", cuda)):
         r = json.loads(cli("ppo", linear, linear, label, "--worlds", "32", "--updates", "3", "--seed", "7", *flags))
         assert math.isfinite(r["after"]["mae"])
+        assert r["timing_s"]["rounds"] > 0 and all(math.isfinite(t) and t >= 0 for t in r["timing_s"].values())
         if label == "cuda":
             assert r["runner"] == "emb.ppo.cuda.v1" and r["training_transfer_bytes"]
         cli("episodes", linear, label + "-test", "--episodes", "4", "--seed", "5792", "--policy", label)

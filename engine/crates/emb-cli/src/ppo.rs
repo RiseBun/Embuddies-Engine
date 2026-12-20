@@ -123,6 +123,9 @@ pub fn run(mut args: impl Iterator<Item = OsString>, replay: bool) -> R<()> {
  "before":metric(&result.before[0]),"after":metric(&result.after[0]),
  "stress_before":metric(&result.before[1]),"stress_after":metric(&result.after[1]),
  "curriculum":{"groups":paths.len(),"levels":last["next_levels"],"stress_before":metric(&result.before[1]),"stress_after":metric(&result.after[1])},"last":last});
+    let t = result.timing;
+    report["timing_s"] = json!({"module":t.module,"baseline":t.baseline,"setup":t.setup,
+        "rounds":t.rounds,"checkpoint":t.checkpoint,"evaluation":t.evaluation});
     if let Some(name) = result.gpu {
         report["runner"] = json!("emb.ppo.cuda.v1");
         report["device"] = json!(name);

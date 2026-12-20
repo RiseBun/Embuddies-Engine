@@ -55,6 +55,23 @@ Windows PowerShell 编译前设置 `$env:EMB_CUDA_BUILD='1'`。使用已有 CUDA
 - `ppo` 使用 Rust 实现的关节目标跟踪课程。GPU 路径在设备端执行接触步进、策略采样、优势估计和 Adam 更新。主机编排课程、评测与导出，策略文件可在 CPU 回放。CPU 训练改用 `--workers 4`，不能与 GPU 选项同时指定。
 - Windows RTX 4070 Laptop 单次实测，linear 单关节、种子 7、32 个世界、240 轮，含启动与评测的总耗时 CPU 四线程 12.97 秒，GPU 70.39 秒。两端 held5 均从 5/32 升至 32/32，训练后平均绝对误差分别为 0.005946 和 0.005966。两份策略在 CPU 上另用种子 5792 测试固定目标，均 128/128 达到终止条件。该小任务不能代表抓取成功率或大批量吞吐。
 
+### 高速接触回归与训练计时
+
+三关节搬运场景在随机控制下可能产生高速自旋。线性扫掠的候选接触有时会落在旋转后的物体外部。内核只在预测物体对真正交换法向冲量后扣除撞击次数。对重复候选，支持自由刚体和纯平移链的短距离姿态试探。按较薄碰撞体特征尺寸的 1/64 限制试探距离，端点重叠时二分逼近接触边界。其他物体和关节限位仍可截短该步。每个物理步仍有 16 次撞击和独立的运动细分上限。转动关节链仍使用已有角运动分段。极短的擦碰可能落在采样间隙中，未提供任意运动的连续碰撞保证。
+
+```sh
+cargo test --locked -p emb-world --no-default-features --test rotating_contact
+python scripts/audit_cuda_physics.py target/release/emb
+emb ppo examples/transfer.json examples/transfer.json new-cpu --seed 7 --worlds 32 --updates 240 --workers 4
+emb ppo examples/transfer.json examples/transfer.json new-gpu --seed 7 --worlds 32 --updates 240 --cuda-physics 0
+```
+
+- `engine/crates/emb-world/tests/rotating-contact.json` 保存三段在 acac3ad 上失败的动作。每个目标保持 10 步，共 400 个物理步。Rust 测试比较整段和逐步推进，检查四元数归一化及冲量有限性。CUDA 审计逐步比较两端的位置、速度、接触对和冲量。
+- `report.json` 中的 `timing_s` 为各阶段主机计时（秒）。module 为 CUDA 模块加载，baseline 和 evaluation 为训练前后评测，setup 为训练环境和优化器准备，rounds 包括采样、更新、课程调度和逐轮记录，checkpoint 包括策略编码及释放训练池。进程初始化、解析输入和最终文件持久化不计在内。评测与训练共享同一已编译模块，各自独立分配世界状态和工作区。
+- 该训练使用随机关节目标，held5 表示最后五次观察均达到跟踪要求的世界数。请另用任务级判据评估抓取、保持和放置。比较速度时应固定硬件、场景、种子、世界数和轮数，单独记录首次运行和缓存已热的结果，避免其他 GPU 作业同时运行。
+
+- CUDA 接触求解按世界数调整每块线程数，关节专用内核保持原有布局。在 Windows RTX 4070 Laptop 上用上面的 transfer 配置改为 8 轮，固定 64 线程与自适应两版交替按 A/B/B/A 运行。相同接触修复、热缓存下，进程总耗时分别为 14.78、8.02、8.08、14.30 秒，四次策略 SHA-256 相同。此处只比较两种 GPU 调度，未验证其他显卡上的收益。
+
 ## 原生 Studio
 
 ```sh

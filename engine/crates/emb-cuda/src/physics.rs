@@ -136,6 +136,15 @@ impl RawDevice {
         args[5] = std::ptr::addr_of!(n).cast_mut().cast();
         // Limit each contact dispatch on Windows display GPUs. The initial
         // buffer remains immutable until all substeps have been validated.
+        // A contact lane executes an entire iterative solve, often with a
+        // different number of impacts. Spread small batches across SMs. For
+        // larger batches widen the blocks gradually to recover occupancy.
+        // The joint-only kernel keeps its fixed 64-thread indexing.
+        let lanes = if self.stride == 0 {
+            64
+        } else {
+            count.div_ceil(32).clamp(1, 64).next_power_of_two()
+        };
         let mut remaining = steps;
         while remaining > 0 {
             let chunk = if self.stride == 0 {
@@ -148,10 +157,10 @@ impl RawDevice {
             api.check(
                 (api.cuLaunchKernel)(
                     self.function,
-                    count.div_ceil(64),
+                    count.div_ceil(lanes),
                     1,
                     1,
-                    64,
+                    lanes,
                     1,
                     1,
                     0,
@@ -313,6 +322,18 @@ impl RawDevice {
             ),
             "gather joint state",
         )
+    }
+}
+
+/// Reuse compiled contact kernels across non-overlapping batches. No device
+/// state, training buffers or model geometry is retained by this factory.
+pub struct ContactModule(Arc<Context>);
+impl ContactModule {
+    pub fn load(ordinal: i32) -> ResultD<Self> {
+        Ok(Self(Arc::new(Context::new(ordinal, c"advance_contact")?)))
+    }
+    pub fn batch(&self, templates: &[&World], count: usize) -> ResultD<ContactBatch> {
+        ContactBatch::build(templates, count, || Ok(self.0.clone()))
     }
 }
 

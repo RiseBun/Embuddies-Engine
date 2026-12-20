@@ -5,7 +5,7 @@ use emb_agent::{
     ppo::{Policy, Ppo},
     tracking::{Batch, Summary, Task},
 };
-use emb_cuda::{learner::ResidentPpo, physics::ContactBatch};
+use emb_cuda::{learner::ResidentPpo, physics::ContactModule};
 use emb_world::{native::World, scene::Scene};
 use std::{
     sync::mpsc::{self, Receiver, Sender},
@@ -174,6 +174,17 @@ pub struct Training {
     pub gpu: Option<String>,
     pub training_upload: usize,
     pub training_download: usize,
+    /// Seconds measured on the host, including driver synchronization.
+    pub timing: TrainingTiming,
+}
+#[derive(Default)]
+pub struct TrainingTiming {
+    pub module: f64,
+    pub baseline: f64,
+    pub setup: f64,
+    pub rounds: f64,
+    pub checkpoint: f64,
+    pub evaluation: f64,
 }
 fn evaluate(pool: &mut dyn Batch, policy: &Policy, task: &Task) -> R<Metrics> {
     let Summary {
@@ -241,9 +252,15 @@ pub fn train_with(
     let probe = Curriculum::new(n, d, 1, seed.wrapping_add(10000))?;
     let normal = layout.task(probe.stress(), false);
     let stress = layout.task(probe.stress(), true);
+    let start = std::time::Instant::now();
+    let module = cuda.map(ContactModule::load).transpose()?;
+    let mut timing = TrainingTiming {
+        module: start.elapsed().as_secs_f64(),
+        ..Default::default()
+    };
     let assess = |p: &Policy| -> R<[Metrics; 2]> {
-        if let Some(ordinal) = cuda {
-            let mut pool = ContactBatch::new(ordinal, &[&evaluation.world], n)?;
+        if let Some(m) = &module {
+            let mut pool = m.batch(&[&evaluation.world], n)?;
             let baseline = evaluate(&mut pool, p, &normal)?;
             pool.reset()?;
             Ok([baseline, evaluate(&mut pool, p, &stress)?])
@@ -255,7 +272,10 @@ pub fn train_with(
             Ok([baseline, evaluate(&mut pool, p, &stress)?])
         }
     };
+    let start = std::time::Instant::now();
     let before = assess(learner.policy())?;
+    timing.baseline = start.elapsed().as_secs_f64();
+    let start = std::time::Instant::now();
     let mut gpu = None;
     let mut actual = 0;
     let mut training_upload = 0;
@@ -264,10 +284,10 @@ pub fn train_with(
         Cpu(Pool, Ppo),
         Cuda(ResidentPpo),
     }
-    let mut engine = if let Some(ordinal) = cuda {
+    let mut engine = if let Some(m) = &module {
         drop(learner);
         let worlds = scenes.iter().map(|s| &s.world).collect::<Vec<_>>();
-        let run = ResidentPpo::new(ContactBatch::new(ordinal, &worlds, n)?, HORIZON, seed)?;
+        let run = ResidentPpo::new(m.batch(&worlds, n)?, HORIZON, seed)?;
         gpu = Some(run.name().to_owned());
         Engine::Cuda(run)
     } else {
@@ -275,6 +295,8 @@ pub fn train_with(
         actual = pool.workers.len();
         Engine::Cpu(pool, learner)
     };
+    timing.setup = start.elapsed().as_secs_f64();
+    let start = std::time::Instant::now();
     for i in 0..updates {
         let levels = course.levels();
         let task = layout.task(course.begin()?, true);
@@ -305,12 +327,17 @@ pub fn train_with(
             next: course.levels(),
         })?;
     }
+    timing.rounds = start.elapsed().as_secs_f64();
+    let start = std::time::Instant::now();
     let policy = match &engine {
         Engine::Cpu(_, learner) => learner.policy().encode(),
         Engine::Cuda(trainer) => trainer.checkpoint()?,
     };
     drop(engine);
+    timing.checkpoint = start.elapsed().as_secs_f64();
+    let start = std::time::Instant::now();
     let after = assess(&Policy::decode(&policy)?)?;
+    timing.evaluation = start.elapsed().as_secs_f64();
     Ok(Training {
         before,
         after,
@@ -320,6 +347,7 @@ pub fn train_with(
         gpu,
         training_upload,
         training_download,
+        timing,
     })
 }
 

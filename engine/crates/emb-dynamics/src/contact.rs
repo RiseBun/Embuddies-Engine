@@ -935,6 +935,7 @@ fn resolve(
     }
     let mut remaining = h;
     let mut impacts = 0;
+    let mut predicted = None;
     for event in 0..=272 {
         let impact = event != 0;
         if impact && !q.is_empty() {
@@ -1226,6 +1227,22 @@ fn resolve(
         if !impact {
             contacts.clear();
         }
+        // A linear cast may need multiple refinements when a body rotates.
+        // Only charge the impact budget once the solve actually transfers
+        // normal impulse. Every prediction still counts toward the bounded
+        // subdivision loop, including misses and grazing contacts.
+        if let Some((a, b)) = predicted {
+            if constraints.iter().any(|c| {
+                c.lambda[0] > 1e-12
+                    && ((c.hit.a, c.hit.b) == (a, b) || (c.hit.b, c.hit.a) == (a, b))
+            }) {
+                predicted = None;
+                impacts += 1;
+                if impacts > 16 {
+                    return Err("too many impacts within one tick");
+                }
+            }
+        }
         for c in constraints.iter_mut() {
             if impact && c.lambda[0] <= 1e-12 {
                 continue;
@@ -1256,17 +1273,12 @@ fn resolve(
             (drift, false)
         };
         let time = if fast {
-            first_impact(m, f, v, shapes, bodies, mounts, window)
+            first_impact(m, f, v, shapes, bodies, mounts, window, predicted)
         } else {
             None
         };
-        if time.is_some() {
-            impacts += 1;
-            if impacts > 16 {
-                return Err("too many impacts within one tick");
-            }
-        }
-        let advance = time.unwrap_or(window);
+        predicted = time.map(|(_, a, b)| (a, b));
+        let advance = time.map_or(window, |(t, _, _)| t);
         if advance <= 0. || !advance.is_finite() {
             return Err("invalid collision interval");
         }
@@ -1412,6 +1424,23 @@ fn extent(a: &Shape) -> f64 {
     }
 }
 
+// Probe the same drift used by integrate, without consuming momentum or
+// modifying solver caches. Prismatic chains translate exactly here. Rotating
+// articulated chains retain the ordinary cast and angular drift limit.
+fn drift_probe(root: &Body, mount: &Mount, shape: &Shape, velocity: V, t: f64) -> Option<Shape> {
+    let mut probe = shape.clone();
+    if root.mass > 0. {
+        let mut next = root.clone();
+        next.integrate(t).ok()?;
+        let r = basis(next.quat);
+        probe.p = add(next.p, rotate(r, mount.offset));
+        probe.r = basis(mount.quat).map(|e| rotate(r, e));
+    } else {
+        probe.p = add(probe.p, mul(velocity, t));
+    }
+    Some(probe)
+}
+
 fn first_impact(
     m: &Equations,
     f: &[Frame],
@@ -1420,7 +1449,8 @@ fn first_impact(
     bodies: &[Body],
     mounts: &[Mount],
     h: f64,
-) -> Option<f64> {
+    retry: Option<(usize, usize)>,
+) -> Option<(f64, usize, usize)> {
     let mut first = None;
     let mut end = h;
     for (i, a) in shapes.iter().enumerate() {
@@ -1462,10 +1492,48 @@ fn first_impact(
             if let Some(t) = entry {
                 // Move a sub-nanometre inside to let the regular narrow phase
                 // build the full contact patch, even at a face/face impact.
-                let dt = h * (t + 1e-10 / root64(length2));
+                let mut dt = h * (t + 1e-10 / root64(length2));
+                if retry == Some((i, j)) || retry == Some((j, i)) {
+                    // A grazing, rotating face can move away nearly as fast
+                    // as translation closes the gap. Bracket on actual poses
+                    // within 1/64 of the thinner feature, then bisect. An
+                    // empty bracket advances only this bounded probe. Other
+                    // pairs and joint stops can still shorten the step.
+                    let (_, wx) = motion(m, f, v, x, a);
+                    let (vy, wy) = motion(m, f, v, y, b);
+                    let speed = root64(dot(relative, relative)) + 2. * (wx + wy);
+                    let span = (r.min(extent(b)) / (64. * speed)).min(h);
+                    if dt < span
+                        && (wx + wy) > 0.
+                        && (x.link.is_none() || wx == 0.)
+                        && (y.link.is_none() || wy == 0.)
+                    {
+                        let overlap = |at| -> Option<bool> {
+                            let pa = drift_probe(x, &mounts[i], a, velocity, at)?;
+                            let pb = drift_probe(y, &mounts[j], b, vy, at)?;
+                            Some(!hits(&pa, &pb).is_empty())
+                        };
+                        match overlap(span) {
+                            Some(false) => dt = span,
+                            Some(true) => {
+                                let (mut lo, mut hi) = (0., span);
+                                for _ in 0..28 {
+                                    let mid = (lo + hi) * 0.5;
+                                    match overlap(mid) {
+                                        Some(true) => hi = mid,
+                                        Some(false) => lo = mid,
+                                        None => break,
+                                    }
+                                }
+                                dt = hi;
+                            }
+                            None => {}
+                        }
+                    }
+                }
                 if dt > 0. && dt < end {
                     end = dt;
-                    first = Some(dt);
+                    first = Some((dt, i, j));
                 }
             }
         }
