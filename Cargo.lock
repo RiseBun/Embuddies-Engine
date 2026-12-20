@@ -92,6 +92,7 @@ name = "emb-branch"
 version = "0.3.0"
 dependencies = [
  "emb-physics",
+ "emb-world",
 ]
 
 [[package]]
@@ -149,6 +150,8 @@ name = "emb-runtime"
 version = "0.3.0"
 dependencies = [
  "emb-agent",
+ "emb-branch",
+ "emb-dynamics",
  "emb-world",
 ]
 
@@ -162,6 +165,7 @@ version = "0.3.0"
 dependencies = [
  "emb-agent",
  "emb-core",
+ "emb-dynamics",
  "emb-physics",
  "serde_json",
  "sha2",

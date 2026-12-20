@@ -34,6 +34,53 @@ class BranchOutcome:
     qpos: tuple
 
 
+
+@dataclass(frozen=True)
+class Prediction:
+    index: int
+    qpos: tuple
+    qvel: tuple
+    tick: int
+    contact_steps: int
+    peak_impulse: float
+    peak_depth: float
+
+
+class Decision:
+    """A single-use native forecast. Use as a context manager to cancel on exit."""
+    def __init__(self, world, ticket):
+        self._world = world
+        self._ticket = ticket
+        self.workers = self.rollout_ms = self.steps_during_rollout = None
+
+    def step(self):
+        """Execute one frozen prefix action on the live world."""
+        w = self._world
+        with w.lock:
+            return w._record("step", w._native.prefix_step(self._ticket))
+
+    def results(self):
+        """Wait without holding the live world lock or Python GIL."""
+        rows, self.workers, self.rollout_ms, self.steps_during_rollout = self._ticket.wait()
+        return [Prediction(i, tuple(q), tuple(v), tick, contacts, impulse, depth)
+                for i, (q, v, tick, contacts, impulse, depth) in enumerate(rows)]
+
+    def commit(self, index):
+        """Apply only the first continuation action at the validated boundary."""
+        w = self._world
+        with w.lock:
+            return w._record("step", w._native.commit(self._ticket, index))
+
+    def cancel(self):
+        self._ticket.cancel()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.cancel()
+
+
 class Branches:
     def __init__(self, world, snapshot, count):
         if not 1 <= count <= 64:
@@ -302,6 +349,13 @@ class World:
             obs = self._record("restore", self._native.restore(snapshot.physics))
             self.controller, self.task, self.rng = controller, task, rng
             return obs
+
+    def predict(self, prefix, tails, *, ttl=10.0):
+        """Fork candidates asynchronously from the current Rust contact world."""
+        if self.backend != "rust":
+            raise ValueError("native decision requires a Rust world")
+        with self.lock:
+            return Decision(self, self._native.predict(prefix, tails, ttl))
 
     def branch(self, snapshot, count=8):
         return Branches(self, snapshot, count)

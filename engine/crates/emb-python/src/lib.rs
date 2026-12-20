@@ -246,6 +246,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<articulations::VisualRig>()?;
     m.add_class::<articulations::Dynamics>()?;
     m.add_class::<articulations::Checkpoint>()?;
+    m.add_class::<articulations::Decision>()?;
     m.add_class::<articulations::ContactBatch>()?;
     m.add_class::<articulations::Articulations>()?;
     m.add_class::<Manipulation>()?;

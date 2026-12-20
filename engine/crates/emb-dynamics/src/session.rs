@@ -30,6 +30,9 @@ impl Session {
     pub fn epoch(&self) -> u64 {
         self.epoch
     }
+    pub fn paused(&self) -> bool {
+        self.paused
+    }
     pub fn pause(&mut self, value: bool) {
         self.paused = value;
     }

@@ -441,7 +441,8 @@ impl ContactBatch {
     }
 }
 
-use emb_dynamics::session::{Session, Snapshot};
+use emb_runtime::native::NativeRuntime as Session;
+use emb_world::native::{coordinates, Snapshot};
 
 #[pyclass(frozen)]
 pub struct Checkpoint(Snapshot);
@@ -452,19 +453,6 @@ pub struct Dynamics {
     dt: f64,
 }
 type Frame = (u64, u64, f64, Vec<f64>, Vec<f64>);
-// Coordinate layout: drives first, then dynamic primitive poses in scene order.
-// Velocities use world-space angular velocity (rad/s).
-fn coordinates(w: &World) -> (Vec<f64>, Vec<f64>) {
-    let mut q = w.state.q.clone();
-    let mut v = w.state.v.clone();
-    for b in w.bodies().iter().filter(|b| b.mass > 0.) {
-        q.extend(b.p);
-        q.extend(b.quat);
-        v.extend(b.v);
-        v.extend(b.w);
-    }
-    (q, v)
-}
 fn closed() -> PyErr {
     PyValueError::new_err("world closed")
 }
@@ -524,6 +512,29 @@ impl Dynamics {
     }
     fn pause(&mut self, paused: bool) -> PyResult<Frame> {
         self.edit()?.pause(paused);
+        self.observe()
+    }
+    fn predict(
+        &mut self,
+        prefix: Vec<Vec<f64>>,
+        tails: Vec<Vec<Vec<f64>>>,
+        ttl: f64,
+    ) -> PyResult<Decision> {
+        self.edit()?
+            .predict(prefix, tails, ttl)
+            .map(Decision)
+            .map_err(PyValueError::new_err)
+    }
+    fn prefix_step(&mut self, d: &Decision) -> PyResult<Frame> {
+        self.edit()?
+            .prefix_step(&d.0)
+            .map_err(PyValueError::new_err)?;
+        self.observe()
+    }
+    fn commit(&mut self, d: &Decision, index: usize) -> PyResult<Frame> {
+        self.edit()?
+            .commit(&d.0, index)
+            .map_err(PyValueError::new_err)?;
         self.observe()
     }
     fn snapshot(&self) -> PyResult<Checkpoint> {
@@ -880,5 +891,38 @@ impl Batch for Articulations {
             self.workers,
         )
         .map_err(String::from)
+    }
+}
+
+#[pyclass]
+pub struct Decision(emb_runtime::native::Decision);
+type Candidate = (Vec<f64>, Vec<f64>, u64, usize, f64, f64);
+#[pymethods]
+impl Decision {
+    fn wait(&self, py: Python<'_>) -> PyResult<(Vec<Candidate>, usize, f64, usize)> {
+        py.allow_threads(|| {
+            let p = self.0.wait()?;
+            let ms = (p.finish - p.start).as_secs_f64() * 1000.;
+            let workers = p.workers;
+            let results = p
+                .results
+                .iter()
+                .map(|o| {
+                    (
+                        o.qpos.clone(),
+                        o.qvel.clone(),
+                        o.tick,
+                        o.contacts.contact_steps,
+                        o.contacts.peak_impulse,
+                        o.contacts.peak_depth,
+                    )
+                })
+                .collect();
+            Ok::<_, &'static str>((results, workers, ms, self.0.overlap()))
+        })
+        .map_err(PyValueError::new_err)
+    }
+    fn cancel(&self) {
+        self.0.cancel();
     }
 }

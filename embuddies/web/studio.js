@@ -135,9 +135,27 @@ function setState(state){
  };l.append(a,out);return l
  }));
  for(const id of ['apply','rua','start'])$(id).disabled=!S.nu;
- $('note').textContent=S.trace?.mode==='RUA'?'每轮选中分支 / 预测末端关节误差':'';
+ $('note').textContent=S.trace?.mode==='RUA'?'选中分支 / 预测最大关节误差':'';
  $('branches').replaceChildren(...(S.trace?.branches||[]).map((b,i)=>{
- const r=el('div');r.className='row';r.append(el('span','轮 '+(i+1)),el('span','#'+(b.selected+1)+' / 8'),el('span',num(b.outcomes[b.selected].score)+' rad'));return r
+   const best=b.outcomes[b.selected],native=b.runtime==='rust';
+   const r=el(native?'summary':'div');r.className='row';
+   r.append(el('span',(native?'▸ ':'')+'轮 '+(i+1)),el('span','#'+(b.selected+1)+' / '+b.outcomes.length),el('span',num(best.score)));
+   if(!native)return r;
+   const panel=el('details');panel.append(r);
+   const info=el('div');info.className='prediction';
+   info.append(el('strong','Rust · '+b.workers+' 工作线程 · '+b.rollout_ms.toFixed(2)+' ms'),
+     el('p','预测期间执行 '+b.steps_during_rollout+' / '+b.shared_prefix_steps+' 步 · 第 '+b.commit_tick+' 步提交'),
+     el('p','第 '+best.tick+' 步预测末态 · 含共享前缀'));
+   const table=el('table'),head=el('tr');
+   for(const col of ['分支','误差','接触步','峰值冲量'])head.append(el('th',col));
+   table.append(head);
+   for(const o of b.outcomes){
+     const row=el('tr');if(o.index===b.selected)row.className='chosen';
+     for(const v of ['#'+(o.index+1),num(o.score),o.contact_steps,o.peak_impulse.toPrecision(3)])row.append(el('td',v));
+     table.append(row)
+   }
+   info.append(table,el('p','冲量单位 N·s，选中分支峰值穿透 '+num(best.peak_depth*1000)+' mm。仅按关节误差选择。'));
+   panel.append(info);return panel
  }));
  $('time').max=(S.trace?.frames.length||1)-1;
  $('play').disabled=$('time').disabled=!S.trace;

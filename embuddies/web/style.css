@@ -92,3 +92,13 @@ body.focus main{grid-template-columns:minmax(0,1fr)}
 #moveMark{position:fixed;pointer-events:none;transform:translate(10px,10px)}
 #moveTools[hidden],#moveReview[hidden],#moveMark[hidden]{display:none}
 @media(max-width:800px){#moveTools span{display:none}}
+
+#branches summary.row{cursor:pointer;list-style:none}
+#branches summary:hover,#branches details[open] summary{background:#282e35}
+#branches details[open] summary span:first-child{color:var(--mint)}
+.prediction{padding:8px;background:#171b20;font-size:11px;overflow:auto}
+.prediction strong,.prediction tr.chosen{color:var(--mint)}
+.prediction table{width:100%;font:11px Consolas,monospace;font-variant-numeric:tabular-nums}
+.prediction td,.prediction th{padding:3px 1px;text-align:right;white-space:nowrap}
+.prediction td:first-child,.prediction th:first-child{text-align:left}
+.prediction th{color:#aab6c4;font-weight:400}

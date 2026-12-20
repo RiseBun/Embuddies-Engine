@@ -213,7 +213,46 @@ paired latency checks. Compare latency separately from transfer volume.
 
 From the repository root run `cargo native-check` and `cargo native-test`.
 These select the standalone crates, including geometry tests, with default
-features off. The MuJoCo FFI, its branch and runtime crates are excluded.
+features off. Only the MuJoCo FFI crate is excluded. Native branch and runtime tests run here.
 Keep running the full workspace suite for reference builds. To also compile
 the optional geometry example with MuJoCo headers available, run
 `cargo check --locked -p emb-geometry --features reference --example sculta_mug_mujoco`.
+
+### Online decisions on a native world
+
+```python
+from embuddies import World
+from embuddies.robot import chain
+
+w = World.load(chain(3))
+try:
+    prefix = [[0., 0., 0.]] * 10
+    tails = [[[k / 10, 0., 0.]] * 70 for k in range(8)]
+    with w.predict(prefix, tails, ttl=2.) as decision:
+        for _ in prefix:
+            obs = decision.step()
+        options = decision.results()
+        choice = min(options, key=lambda p: abs(p.qpos[0] - .25))
+        applied = decision.commit(choice.index)
+        assert applied.tick == 11 and choice.tick == 80
+finally:
+    w.close()
+```
+
+The Rust runtime freezes the position commands and starts a CPU predictor.
+It advances a private copy through the shared prefix once, then runs up to
+64 continuations on up to 16 workers. Results are ordered by input index.
+Each includes positions, velocities, terminal tick, number of ticks with
+contacts, peak single-contact impulse magnitude (N s) and maximum penetration
+(m) across prefix and tail. These are physics diagnostics, not success labels.
+Python supplies the task score. Only the first action from the selected tail
+is applied to the live world, never its predicted terminal state.
+
+Use one writer. Calling results releases the GIL while waiting. A replacement
+decision, ordinary step, pause, restore, close, explicit cancellation or the
+monotonic deadline invalidates outstanding work. Expiry does not undo prefix
+steps already executed. A decision is bound to one writer, even at identical
+ticks. It does not fork external Python RNG, controller or task state.
+Use the existing snapshot rollout API for offline replay and joint efforts.
+The optional MuJoCo backend retains its own reference worker and Python RUA
+adapter. The Studio disclosure rows report actual overlap, which can be zero.
