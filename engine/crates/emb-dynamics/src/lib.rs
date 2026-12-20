@@ -1,10 +1,10 @@
 //! Fixed-base articulated dynamics. SI, local joint axes, symmetric COM inertia.
 //! One hinge or slider per link. Use contact::World for coupled rigid bodies.
 pub mod camera;
-pub mod mimic;
 mod collision;
 pub mod contact;
 pub mod convex;
+pub mod mimic;
 pub mod pick;
 pub mod session;
 include!("equations.rs");
@@ -29,7 +29,30 @@ pub struct Model {
     gravity: V,
 }
 impl Model {
-    pub fn new(mut links: Vec<Link>, dt: f64, gravity: V) -> Result<Self, &'static str> {
+    pub fn new(links: Vec<Link>, dt: f64, gravity: V) -> Result<Self, &'static str> {
+        Self::with_virtual_axes(links, dt, gravity, &[])
+    }
+    /// Internal axes of a compound body have no separate inertia. Only the
+    /// final frame carries physical mass, so no fictitious armature is added.
+    pub fn with_virtual_axes(
+        mut links: Vec<Link>,
+        dt: f64,
+        gravity: V,
+        virtuals: &[usize],
+    ) -> Result<Self, &'static str> {
+        for &i in virtuals {
+            let Some(l) = links.get(i) else {
+                return Err("invalid internal axis");
+            };
+            if l.mass != 0.
+                || l.inertia != [[0.; 3]; 3]
+                || l.com != [0.; 3]
+                || l.coupled.is_some()
+                || links.get(i + 1).and_then(|x| x.parent) != Some(i)
+            {
+                return Err("invalid internal axis");
+            }
+        }
         if links.len() > 64 || !(dt > 0. && dt <= 0.1) || !gravity.iter().all(|x| x.is_finite()) {
             return Err("invalid model");
         }
@@ -55,7 +78,7 @@ impl Model {
                 || qnorm < 1e-10
                 || !inertia.iter().all(|x| x.is_finite())
                 || (0..3).any(|i| (0..3).any(|j| (l.inertia[i][j] - l.inertia[j][i]).abs() > 1e-10))
-                || solve(&mut inertia, &mut [0.; 3], 3).is_err()
+                || (!virtuals.contains(&i) && solve(&mut inertia, &mut [0.; 3], 3).is_err())
                 || l.parent.is_some_and(|p| p >= i)
                 || norm < 1e-10
                 || !norm.is_finite()
@@ -65,7 +88,7 @@ impl Model {
                     .chain(&l.com)
                     .chain(&l.limits)
                     .all(|x| x.is_finite())
-                || ![l.mass].iter().all(|x| x.is_finite() && *x > 0.)
+                || (!virtuals.contains(&i) && !(l.mass.is_finite() && l.mass > 0.))
                 || ![l.damping, l.kp, l.armature]
                     .iter()
                     .all(|x| x.is_finite() && *x >= 0.)
@@ -90,7 +113,18 @@ impl Model {
             l.rest = l.rest.map(|x| x / qnorm);
             l.axis = mul(l.axis, 1. / norm);
         }
-        Ok(Self { links, dt, gravity })
+        let model = Self { links, dt, gravity };
+        if !virtuals.is_empty() {
+            let n = model.links.len();
+            let s = model.zero();
+            let mut m = vec![0.; n * n];
+            let mut b = vec![0.; n];
+            model
+                .equations()
+                .assemble(&s.q, &s.v, &mut vec![model.root(); n], &mut m, &mut b);
+            solve(&mut m, &mut b, n)?;
+        }
+        Ok(model)
     }
     pub fn zero(&self) -> State {
         State {

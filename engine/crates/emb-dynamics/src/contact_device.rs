@@ -1,10 +1,11 @@
 // Per-world transfer format: [q, v, k, d, collider count, contact count,
-// collider records, contact records]. All offsets measured in f64 words.
+// collider records, contact records, closure settings]. All offsets measured in f64 words.
 // Validated by the CPU constructor. Prior contact slots seed persistent rigid contacts across launches.
 pub const MAX_COLLIDERS: usize = 512;
 pub const MAX_HITS: usize = 64;
 pub const BODY_WORDS: usize = 43;
 pub const HIT_WORDS: usize = 12;
+const SETTINGS: usize = 2 + MAX_PINS * 8;
 const FIXED: usize = 96 * 1024;
 const PER_BODY: usize = 704;
 pub fn scratch_bytes(n: usize, stride: usize) -> Option<usize> {
@@ -25,7 +26,7 @@ const _: () = {
     );
 };
 pub fn width(n: usize, bodies: usize) -> usize {
-    2 * n + 4 + BODY_WORDS * bodies + HIT_WORDS * MAX_HITS
+    2 * n + 4 + BODY_WORDS * bodies + HIT_WORDS * MAX_HITS + SETTINGS
 }
 
 #[cfg(not(target_arch = "nvptx64"))]
@@ -128,7 +129,7 @@ impl World {
             x.extend(m.quat);
         }
         assert_eq!(
-            x.len() + MAX_HITS * HIT_WORDS,
+            x.len() + MAX_HITS * HIT_WORDS + SETTINGS,
             width(self.state.q.len(), self.bodies.len())
         );
         for c in &self.contacts {
@@ -138,7 +139,15 @@ impl World {
             x.push(c.depth);
             x.extend(c.impulse)
         }
-        x.resize(width(self.state.q.len(), self.bodies.len()), 0.);
+        let end = width(self.state.q.len(), self.bodies.len());
+        x.resize(end - SETTINGS, 0.);
+        x.extend([self.max_friction as u8 as f64, self.pins.len() as f64]);
+        for p in self.pins.iter() {
+            x.extend([p.a as f64, p.b.map_or(-1., |i| i as f64)]);
+            x.extend(p.local_a);
+            x.extend(p.local_b);
+        }
+        x.resize(end, 0.);
         Ok((&self.model, x))
     }
 }
@@ -220,6 +229,31 @@ fn simulate(
             impulse: triple(row, 9),
         });
     }
+    let extra = &x[x.len() - SETTINGS..];
+    let max_friction = extra[0] != 0.;
+    let num = extra[1] as usize;
+    if num > MAX_PINS {
+        return Err("invalid closures");
+    }
+    let mut pins = [Pin::default(); MAX_PINS];
+    for i in 0..num {
+        let row = &extra[2 + 8 * i..];
+        let a = row[0] as usize;
+        let b = if row[1] < 0. {
+            None
+        } else {
+            Some(row[1] as usize)
+        };
+        if a >= n || b.is_some_and(|k| k >= n) {
+            return Err("bad pin index");
+        }
+        pins[i] = Pin {
+            a,
+            b,
+            local_a: triple(row, 2),
+            local_b: triple(row, 5),
+        };
+    }
     let mut frames = [m.root(); GPU_LIMIT];
     let mut l = [0.; GPU_LIMIT * GPU_LIMIT];
     let mut b = [0.; GPU_LIMIT];
@@ -249,6 +283,8 @@ fn simulate(
             bodies,
             mounts,
             compliance,
+            &pins[..num],
+            max_friction,
             contacts,
             proxies,
             shapes,

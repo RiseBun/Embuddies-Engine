@@ -284,6 +284,8 @@ pub struct World {
     mounts: std::sync::Arc<[Mount]>,
     pub contacts: Vec<Contact>,
     compliance: Response,
+    pins: std::sync::Arc<[Pin]>,
+    max_friction: bool,
 }
 #[cfg_attr(target_arch = "nvptx64", derive(Clone, Copy, Default))]
 struct Row {
@@ -470,6 +472,8 @@ impl World {
             bodies,
             contacts: vec![],
             compliance: Response::Rigid,
+            pins: Default::default(),
+            max_friction: false,
         })
     }
     pub fn with_mounts(mut self, mut mounts: Vec<Mount>) -> Result<Self, &'static str> {
@@ -711,6 +715,8 @@ impl World {
                 &mut bodies,
                 &self.mounts,
                 self.compliance,
+                &self.pins,
+                self.max_friction,
                 &mut contacts,
                 &mut proxies,
                 &mut shapes,
@@ -759,6 +765,7 @@ enum Response {
     Pyramid(f64, f64),
 }
 include!("broadphase.rs");
+include!("pins.rs");
 include!("pyramid.rs");
 #[cfg(target_arch = "nvptx64")]
 include!("local_contact.rs");
@@ -914,6 +921,8 @@ fn resolve(
     bodies: &mut [Body],
     mounts: &[Mount],
     compliance: Response,
+    pins: &[Pin],
+    max_friction: bool,
     contacts: &mut SceneList<Contact, MAX_HITS>,
     proxies: &mut SceneList<Proxy>,
     shapes: &mut SceneList<Shape>,
@@ -944,7 +953,8 @@ fn resolve(
         // Acceleration constraints use the undamped mass matrix. Integrate
         // the resulting net joint impulse implicitly after the solve.
         let mut initial = [0.; STOP_CAPACITY];
-        let implicit = pyramidal && !impact && !q.is_empty() && m.stops(q, true) == 0;
+        let implicit =
+            pins.is_empty() && pyramidal && !impact && !q.is_empty() && m.stops(q, true) == 0;
         if implicit {
             for k in 0..v.len() {
                 v[k] -= h * scratch[k];
@@ -981,7 +991,7 @@ fn resolve(
                     // Implicit Kelvin-Voigt normal response. Use the accumulated
                     // impulse in the residual so iterations do not harden the spring.
                     let mut pyramid = Pyramid::default();
-                    let friction = if pyramidal {
+                    let friction = if pyramidal || max_friction {
                         bodies[a].friction.max(bodies[b].friction)
                     } else {
                         root64(bodies[a].friction * bodies[b].friction)
@@ -1098,6 +1108,10 @@ fn resolve(
                 }
             }
         }
+        let mut blocks = [Block::EMPTY; MAX_PINS];
+        for (block, pin) in blocks.iter_mut().zip(pins) {
+            block.prepare(pin, m, f, l)?;
+        }
         let stops = m.stops(q, !impact);
         let goals = m.stop_goals(q, v, scratch, stops);
         let mut stop_impulses = [0.; STOP_CAPACITY];
@@ -1106,7 +1120,7 @@ fn resolve(
         if pyramidal {
             prepare_edges(constraints);
         }
-        let rounds = if stops != 0 {
+        let rounds = if stops != 0 || !pins.is_empty() {
             256
         } else if pyramidal {
             192
@@ -1114,12 +1128,15 @@ fn resolve(
             96
         };
         #[cfg(target_arch = "nvptx64")]
-        let rounds =
-            if pyramidal && stops == 0 && cached_sweeps(constraints, mounts, bodies, v, rounds) {
-                0
-            } else {
-                rounds
-            };
+        let rounds = if pins.is_empty()
+            && pyramidal
+            && stops == 0
+            && cached_sweeps(constraints, mounts, bodies, v, rounds)
+        {
+            0
+        } else {
+            rounds
+        };
         for sweep in 0..rounds {
             let momentum = if sweep + 1 == rounds {
                 0.
@@ -1176,9 +1193,24 @@ fn resolve(
                     }
                 }
             }
-            if stops != 0
-                && m.project_stops(q, v, l, scratch, stops, &mut stop_impulses, &goals)? > 1e-12
-            {
+            let mut projected = 0f64;
+            for block in &blocks[..pins.len()] {
+                projected = projected.max(block.project(v)?);
+            }
+            if stops != 0 {
+                projected = projected.max(m.project_stops(
+                    q,
+                    v,
+                    l,
+                    scratch,
+                    stops,
+                    &mut stop_impulses,
+                    &goals,
+                )?);
+            }
+            if projected > 1e-12 {
+                // Re-apply the regularized block even without contacts: a one-pass
+                // residual can accumulate into incompatible coincident limit rows.
                 // Only the articulated island can respond to a joint stop.
                 for c in constraints.iter() {
                     if bodies[mounts[c.hit.a].owner].link.is_some()
@@ -1188,7 +1220,7 @@ fn resolve(
                     }
                 }
                 if sweep + 1 == rounds {
-                    return Err("contact and joint stops did not converge");
+                    return Err("contact, pin and joint stops did not converge");
                 }
                 active = next;
                 continue;

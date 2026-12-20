@@ -14,6 +14,7 @@ fn main() {
         "equations.rs",
         "device_link.rs",
         "contact.rs",
+        "pins.rs",
         "pyramid.rs",
         "local_contact.rs",
         "broadphase.rs",

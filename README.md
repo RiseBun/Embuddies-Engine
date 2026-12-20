@@ -13,6 +13,8 @@ Linux x86-64 便携包解压后执行 `./emb desktop --port 0`，使用输出的
 
 开发者可从仓库根目录用 PowerShell 运行 `./scripts/build-portable.ps1`，在 Windows x64 MSVC 目标上静态链接 C 运行库。可用 `-Cuda` 加入 GPU 内核。运行 `python scripts/audit_desktop.py <EXE路径>` 在空目录和空 PATH 下核对内置场景。构建工具和测试工具均无需分发。
 
+[多轴关节、闭链约束与 MuJoCo 对照](docs/constraints.md) · 四连杆演示可在 Studio 导入 `examples/fourbar.json`。演示中的杆件外观用于标示连接关系，质量与碰撞由各关节处的实体块定义。
+
 ## 默认发行版的边界
 
 单独构建 `cargo build --locked --release -p emb-cli`。默认桌面和命令行只提供场景编辑、几何、物理、相机采集、并行步进与回放。训练面板、训练 API、模仿学习、PPO 及其 GPU 更新内核不随默认包分发。保留伺服目标和外部动作文件，策略可在引擎外计算。MuJoCo 对照构建独立安装。构建发行包时避免同时选择工作区中启用研究功能的其他包，Cargo 会合并共享依赖的功能。

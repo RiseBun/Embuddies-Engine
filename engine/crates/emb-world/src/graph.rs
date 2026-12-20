@@ -88,6 +88,23 @@ pub fn transaction(source: &str, edits: &str) -> Result<(String, String), String
                     return Err("invalid joint".into());
                 }
             }
+            "compound" => {
+                let axes = b["joint"]["axes"]
+                    .as_array()
+                    .ok_or("missing compound axes")?;
+                if !(2..=6).contains(&axes.len()) {
+                    return Err("invalid axis count".into());
+                }
+                for j in axes {
+                    let limits = vector(&j["range"], 2)?;
+                    if !matches!(j["type"].as_str(), Some("hinge" | "slide"))
+                        || limits[0] >= limits[1]
+                        || vector(&j["axis"], 3)?.iter().all(|x| *x == 0.)
+                    {
+                        return Err("invalid compound axis".into());
+                    }
+                }
+            }
             _ => return Err("unsupported joint".into()),
         }
         let parts = b["parts"].as_array_mut().ok_or("missing parts")?;

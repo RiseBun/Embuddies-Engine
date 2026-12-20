@@ -165,14 +165,36 @@ pub fn compile(raw: &[u8]) -> R<Scene> {
     let dt = num(&doc, "dt", 0.002)?;
     let nodes = doc["bodies"].as_array().ok_or("expected bodies")?;
     let mut drives = HashMap::new();
+    let mut virtuals = Vec::new();
+    let mut count = 0;
     let mut seen = HashSet::new();
     for b in nodes {
         let key = text(b, "id")?;
         if !seen.insert(key) {
             return Err("duplicate body name".into());
         }
-        if matches!(b["joint"]["type"].as_str(), Some("slide" | "hinge")) {
-            drives.insert(key, drives.len());
+        let axes = match b["joint"]["type"].as_str() {
+            Some("slide" | "hinge") => 1,
+            Some("compound") => {
+                let axes = b["joint"]["axes"]
+                    .as_array()
+                    .ok_or("missing compound axes")?;
+                if !(2..=6).contains(&axes.len())
+                    || axes.iter().any(|a| {
+                        !matches!(a["type"].as_str(), Some("slide" | "hinge"))
+                            || a.get("coupled").is_some()
+                    })
+                    || b["joint"].as_object().unwrap().len() != 2
+                {
+                    return Err("expected 2 to 6 independent compound axes".into());
+                }
+                axes.len()
+            }
+            _ => 0,
+        };
+        count += axes;
+        if axes > 0 {
+            drives.insert(key, count - 1);
         }
     }
     let mut fixed = HashMap::new();
@@ -232,48 +254,78 @@ pub fn compile(raw: &[u8]) -> R<Scene> {
                 mass = Some(properties(b, parts)?);
                 free.push((key.to_owned(), bodies.len()));
             }
-            "hinge" | "slide" => {
-                let (mass, com, inertia) = properties(b, parts)?;
-                let limit_response = if let Some(r) = j.get("limit_response") {
-                    if r.as_object().map(|x| x.len()) != Some(2) {
-                        return Err("invalid limit response".into());
-                    }
-                    Some([required(r, "time_constant")?, required(r, "damping_ratio")?])
+            "hinge" | "slide" | "compound" => {
+                let props = properties(b, parts)?;
+                let axes = if kind == "compound" {
+                    j["axes"].as_array().unwrap().as_slice()
                 } else {
-                    None
+                    std::slice::from_ref(j)
                 };
-                let parent = if base.is_some() {
+                let first_axis = links.len();
+                let parent_index = if base.is_some() {
                     None
                 } else {
                     Some(earlier(parent.ok_or("missing parent")?)?)
                 };
-                let coupled = if j.get("coupled").is_some() {
+                let coupled_index = if j.get("coupled").is_some() {
                     Some(earlier(text(j, "coupled")?)?)
                 } else {
                     None
                 };
-                link = Some(links.len());
-                joints.push(key.to_owned());
-                links.push(Link {
-                    parent,
-                    slide: kind == "slide",
-                    offset: add(pos, base.unwrap_or(ZERO)),
-                    axis: array(j, "axis", ZERO)?,
-                    com,
-                    rest: quat,
-                    inertia,
-                    mass,
-                    armature: num(j, "armature", 0.)?,
-                    damping: num(j, "damping", 2.)?,
-                    kp: required(j, "kp")?,
-                    gravcomp: num(b, "gravcomp", 0.)?,
-                    home: num(j, "home", 0.)?,
-                    kd: num(j, "kd", 0.)?,
-                    effort: num(j, "effort", f64::MAX)?,
-                    coupled,
-                    limits: array(j, "range", [1., -1.])?,
-                    limit_response,
-                });
+                for (index, j) in axes.iter().enumerate() {
+                    let last = index + 1 == axes.len();
+                    let (mass, com, inertia) = if last {
+                        props
+                    } else {
+                        virtuals.push(links.len());
+                        (0., ZERO, [ZERO; 3])
+                    };
+                    let kind = text(j, "type")?;
+                    let limit_response = if let Some(r) = j.get("limit_response") {
+                        if r.as_object().map(|x| x.len()) != Some(2) {
+                            return Err("invalid limit response".into());
+                        }
+                        Some([required(r, "time_constant")?, required(r, "damping_ratio")?])
+                    } else {
+                        None
+                    };
+                    let parent = if index == 0 {
+                        parent_index
+                    } else {
+                        Some(first_axis + index - 1)
+                    };
+                    let coupled = coupled_index;
+                    link = Some(links.len());
+                    joints.push(if last {
+                        key.to_owned()
+                    } else {
+                        format!("{key}:{index}")
+                    });
+                    links.push(Link {
+                        parent,
+                        slide: kind == "slide",
+                        offset: if index == 0 {
+                            add(pos, base.unwrap_or(ZERO))
+                        } else {
+                            ZERO
+                        },
+                        axis: array(j, "axis", ZERO)?,
+                        com,
+                        rest: if index == 0 { quat } else { ID },
+                        inertia,
+                        mass,
+                        armature: num(j, "armature", 0.)?,
+                        damping: num(j, "damping", 2.)?,
+                        kp: required(j, "kp")?,
+                        gravcomp: num(b, "gravcomp", 0.)?,
+                        home: num(j, "home", 0.)?,
+                        kd: num(j, "kd", 0.)?,
+                        effort: num(j, "effort", f64::MAX)?,
+                        coupled,
+                        limits: array(j, "range", [1., -1.])?,
+                        limit_response,
+                    });
+                }
             }
             _ => return Err(format!("invalid joint or parent for {key}")),
         }
@@ -335,11 +387,41 @@ pub fn compile(raw: &[u8]) -> R<Scene> {
             labels.push((key.to_owned(), id.to_owned()));
         }
     }
-    let model = Model::new(links, dt, [0., 0., -9.81])?;
+    if joints.iter().collect::<HashSet<_>>().len() != joints.len() {
+        return Err("ambiguous joint names".into());
+    }
+    let model = Model::with_virtual_axes(links, dt, [0., 0., -9.81], &virtuals)?;
     let world = response(
         World::new(model, bodies)?.with_mounts(mounts)?,
         &doc["contact_response"],
     )?;
+    let mut pins = vec![];
+    if let Some(items) = doc.get("pins") {
+        for item in items.as_array().ok_or("expected pins array")? {
+            let lookup = |key: &str| {
+                drives
+                    .get(text(item, key)?)
+                    .copied()
+                    .ok_or_else(|| format!("unknown pin link {key}"))
+            };
+            pins.push(emb_dynamics::contact::Pin {
+                a: lookup("a")?,
+                b: if item.get("b").is_some() {
+                    Some(lookup("b")?)
+                } else {
+                    None
+                },
+                local_a: array(item, "local_a", ZERO)?,
+                local_b: array(item, "local_b", ZERO)?,
+            });
+        }
+    }
+    let max_friction = match doc.get("friction_mix").map(Value::as_str) {
+        None => false,
+        Some(Some("max")) => true,
+        _ => return Err("friction_mix must be max or omitted".into()),
+    };
+    let world = world.with_pins(pins)?.with_max_friction(max_friction);
     Ok(Scene {
         world,
         dt,
