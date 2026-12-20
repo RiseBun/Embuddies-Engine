@@ -164,8 +164,9 @@ class ContactWorld:
     def observe(self):
         return self._decode(self._batch.observe())
 
-    def step(self, controls, steps=1):
-        return self._decode(self._batch.step(controls,steps))
+    def step(self, controls, steps=1, *, efforts=None):
+        """Optional per-world joint forces (N) or torques (Nm), before saturation."""
+        return self._decode(self._batch.step(controls,steps,efforts))
 
     def _view(self):
         if self._camera is None:

@@ -464,3 +464,37 @@ fn remote_and_corotating_colliders_do_not_split_drift() {
     assert_eq!(w.state.q[0], 0.75);
     assert!(w.contacts.is_empty());
 }
+
+#[test]
+fn stop_impulse_is_balanced_by_external_contact() {
+    for dt in [0.001, 0.002] {
+        let mut base = slide([1., 0., 0.], [0.; 3]);
+        base.mass = 1.;
+        base.kp = 0.;
+        base.damping = 0.;
+        let mut tool = base.clone();
+        tool.parent = Some(0);
+        tool.mass = 3.;
+        tool.limits = [-0.003, 0.003];
+        let mut bumper = block([0.; 3], [0.01; 3], 0.);
+        bumper.sphere = true;
+        bumper.link = Some(0);
+        let wall = block([0.02, 0., 0.], [0.01, 0.1, 0.1], 0.);
+        let mut w = World::new(
+            Model::new(vec![base, tool], dt, [0.; 3]).unwrap(),
+            vec![bumper, wall],
+        )
+        .unwrap();
+        w.state.v[1] = 3.;
+        w.advance(&[0., 0.], 1).unwrap();
+        assert!(
+            w.state.v.iter().all(|speed| speed.abs() < 1e-10),
+            "{:?}",
+            w.state
+        );
+        assert!(w.state.q[0].abs() < 1e-12);
+        assert_eq!(w.state.q[1], 0.003);
+        let impulse = w.contacts.iter().map(|c| c.impulse[0]).sum::<f64>();
+        assert!((impulse - 9.).abs() < 1e-9, "{impulse}");
+    }
+}

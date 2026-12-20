@@ -221,29 +221,184 @@ impl Equations<'_> {
         }
         solve(m, b, n)
     }
-    fn position(&self, q: &mut [f64], v: &mut [f64]) -> Result<(), &'static str> {
-        let h = self.dt;
+    // The follower is eliminated from the mass solve. Only its master
+    // contributes a limit row, and both coordinates travel together.
+    fn sync_followers(&self, q: &mut [f64], v: &mut [f64]) {
         for (i, l) in self.links.iter().enumerate() {
-            if let Some(j) = l.coupled {
-                v[i] = v[j];
-                q[i] = q[j];
+            if let Some(k) = l.coupled {
+                q[i] = q[k];
+                v[i] = v[k];
             }
         }
+    }
+    fn stop_time(&self, q: &[f64], v: &[f64], h: f64) -> Option<f64> {
+        let mut first = None;
+        let mut end = h;
         for (i, l) in self.links.iter().enumerate() {
-            q[i] += h * v[i];
-            if !v[i].is_finite() || !q[i].is_finite() {
+            if l.coupled.is_some() || v[i] == 0. {
+                continue;
+            }
+            let d = l.limits[usize::from(v[i] > 0.)] - q[i];
+            if d.abs() <= (end * v[i]).abs()
+                || q[i] + end * v[i] == l.limits[usize::from(v[i] > 0.)]
+            {
+                let t = d / v[i];
+                if t > 0. {
+                    end = end.min(t);
+                    first = Some(end);
+                }
+            }
+        }
+        first
+    }
+    fn travel(&self, q: &mut [f64], v: &mut [f64], h: f64) -> Result<(), &'static str> {
+        for (i, l) in self.links.iter().enumerate() {
+            if l.coupled.is_some() {
+                continue;
+            }
+            let end = l.limits[usize::from(v[i] > 0.)];
+            let t = if v[i] == 0. {
+                f64::INFINITY
+            } else {
+                (end - q[i]) / v[i]
+            };
+            let next = q[i] + h * v[i];
+            if !v[i].is_finite() || !next.is_finite() {
                 return Err("unstable integration");
             }
-            let clipped = bound(q[i], l.limits[0], l.limits[1]);
-            if clipped != q[i] {
-                q[i] = clipped;
+            q[i] = if t >= 0. && t <= h {
+                end
+            } else {
+                bound(next, l.limits[0], l.limits[1])
+            };
+        }
+        self.sync_followers(q, v);
+        Ok(())
+    }
+    fn stops(&self, q: &[f64]) -> u64 {
+        let mut mask = 0;
+        for (i, l) in self.links.iter().enumerate() {
+            if l.coupled.is_none() && (q[i] <= l.limits[0] || q[i] >= l.limits[1]) {
+                mask |= 1u64 << i;
+            }
+        }
+        mask
+    }
+    // Project outward velocities using columns of (L L^T)^-1. Keep
+    // signed impulses across iterations so later rows can unload a stop.
+    fn project_stops(
+        &self,
+        q: &[f64],
+        v: &mut [f64],
+        l: &[f64],
+        col: &mut [f64],
+        mut mask: u64,
+        lambda: &mut [f64],
+    ) -> Result<f64, &'static str> {
+        let n = v.len();
+        let mut change = 0f64;
+        while mask != 0 {
+            let i = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            let sign = if q[i] >= self.links[i].limits[1] {
+                -1.
+            } else {
+                1.
+            };
+            if lambda[i] == 0. && sign * v[i] >= 0. {
+                continue;
+            }
+            col.fill(0.);
+            col[i] = 1.;
+            for j in i..n {
+                for k in i..j {
+                    col[j] -= l[j * n + k] * col[k];
+                }
+                col[j] /= l[j * n + j];
+            }
+            for j in (0..n).rev() {
+                for k in j + 1..n {
+                    col[j] -= l[k * n + j] * col[k];
+                }
+                col[j] /= l[j * n + j];
+            }
+            if !(col[i] > 0. && col[i].is_finite()) {
+                return Err("invalid stop inertia");
+            }
+            let old = lambda[i];
+            let target = sign * (old - v[i] / col[i]);
+            if !target.is_finite() {
+                return Err("nonfinite stop impulse");
+            }
+            lambda[i] = sign * target.max(0.);
+            let impulse = lambda[i] - old;
+            for j in 0..n {
+                let dv = col[j] * impulse;
+                change = change.max(dv.abs());
+                v[j] += dv;
+                if !v[j].is_finite() {
+                    return Err("nonfinite stop velocity");
+                }
+            }
+            if target > 0. {
                 v[i] = 0.;
             }
         }
-
-        Ok(())
+        Ok(change)
+    }
+    fn enforce_stops(
+        &self,
+        q: &mut [f64],
+        v: &mut [f64],
+        l: &[f64],
+        scratch: &mut [f64],
+    ) -> Result<(), &'static str> {
+        let active = self.stops(q);
+        if active == 0 {
+            return Ok(());
+        }
+        let mut impulses = [0.; STOP_CAPACITY];
+        for _ in 0..256 {
+            if self.project_stops(q, v, l, scratch, active, &mut impulses)? <= 1e-12 {
+                self.sync_followers(q, v);
+                return Ok(());
+            }
+        }
+        Err("joint stops did not converge")
+    }
+    fn position(
+        &self,
+        q: &mut [f64],
+        v: &mut [f64],
+        f: &mut [Frame],
+        l: &mut [f64],
+        scratch: &mut [f64],
+        ctrl: &[f64],
+        effort: Option<&[f64]>,
+    ) -> Result<(), &'static str> {
+        let mut h = self.dt;
+        self.enforce_stops(q, v, l, scratch)?;
+        for _ in 0..=128 {
+            let hit = self.stop_time(q, v, h);
+            let step = hit.unwrap_or(h);
+            self.travel(q, v, step)?;
+            if hit.is_none() {
+                return Ok(());
+            }
+            self.factor(q, v, ctrl, effort, f, l, scratch)?;
+            self.enforce_stops(q, v, l, scratch)?;
+            h -= step;
+            if h <= 0. {
+                return Ok(());
+            }
+        }
+        Err("too many joint stops")
     }
 }
+#[cfg(target_arch = "nvptx64")]
+const STOP_CAPACITY: usize = GPU_LIMIT;
+#[cfg(not(target_arch = "nvptx64"))]
+const STOP_CAPACITY: usize = 64;
 // Cholesky solve in place using only the lower triangle.
 fn solve(m: &mut [f64], b: &mut [f64], n: usize) -> Result<(), &'static str> {
     for i in 0..n {

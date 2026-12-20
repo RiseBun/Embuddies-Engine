@@ -429,13 +429,15 @@ impl ContactBatch {
             })
             .collect()
     }
+    #[pyo3(signature=(actions,steps,efforts=None))]
     fn step(
         &mut self,
         py: Python<'_>,
         actions: Vec<Vec<f64>>,
         steps: usize,
+        efforts: Option<Vec<Vec<f64>>>,
     ) -> PyResult<Vec<Observation>> {
-        py.allow_threads(|| self.advance(&actions, steps))
+        py.allow_threads(|| self.advance_efforts(&actions, steps, efforts.as_deref()))
             .map_err(PyValueError::new_err)?;
         Ok(self.observe())
     }
@@ -843,7 +845,17 @@ impl Batch for ContactBatch {
         (&s.q, &s.v)
     }
     fn advance(&mut self, actions: &[Vec<f64>], steps: usize) -> Result<(), String> {
-        if actions.len() != self.worlds.len() {
+        self.advance_efforts(actions, steps, None)
+    }
+}
+impl ContactBatch {
+    fn advance_efforts(
+        &mut self,
+        actions: &[Vec<f64>],
+        steps: usize,
+        efforts: Option<&[Vec<f64>]>,
+    ) -> Result<(), String> {
+        if actions.len() != self.worlds.len() || efforts.is_some_and(|e| e.len() != actions.len()) {
             return Err("batch shape".into());
         }
         let mut next = self.worlds.clone();
@@ -851,12 +863,20 @@ impl Batch for ContactBatch {
 
         std::thread::scope(|scope| -> Result<(), &'static str> {
             let mut handles = vec![];
-            for (batch, controls) in next.chunks_mut(chunk).zip(actions.chunks(chunk)) {
+            for (index, (batch, controls)) in next
+                .chunks_mut(chunk)
+                .zip(actions.chunks(chunk))
+                .enumerate()
+            {
+                let offset = index * chunk;
                 let mut advance = move || {
                     batch
                         .iter_mut()
                         .zip(controls)
-                        .try_for_each(|(w, u)| w.advance(u, steps))
+                        .enumerate()
+                        .try_for_each(|(j, (w, u))| {
+                            w.advance_drive(u, efforts.map(|e| e[offset + j].as_slice()), steps)
+                        })
                 };
                 if chunk == actions.len() {
                     return advance();

@@ -97,8 +97,8 @@ impl Model {
         ctrl: &[f64],
         steps: usize,
     ) -> Result<(), &'static str> {
-        self.integrate(state, ctrl, None, steps, |m, q, v, _, _, _| {
-            m.position(q, v)
+        self.integrate(state, ctrl, None, steps, |m, q, v, f, l, scratch| {
+            m.position(q, v, f, l, scratch, ctrl, None)
         })
     }
     fn equations(&self) -> Equations<'_> {
@@ -248,7 +248,17 @@ pub fn batch_drive(
                         &controls[k],
                         efforts.map(|e| e[k].as_slice()),
                         steps,
-                        |m, q, v, _, _, _| m.position(q, v),
+                        |m, q, v, f, l, scratch| {
+                            m.position(
+                                q,
+                                v,
+                                f,
+                                l,
+                                scratch,
+                                &controls[k],
+                                efforts.map(|e| e[k].as_slice()),
+                            )
+                        },
                     )
                 })
             };

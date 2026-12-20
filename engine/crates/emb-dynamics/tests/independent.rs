@@ -81,3 +81,59 @@ fn bounded_tool_targets() {
     assert!(model.solve_tool(&q, 0, [0.; 3], [f64::NAN; 3], r).is_err());
     assert!(model.solve_tool(&q, 2, [0.; 3], [0.; 3], r).is_err());
 }
+
+fn chain(mass: f64, hinge: bool) -> Vec<Link> {
+    let mut parent = slider();
+    parent.slide = !hinge;
+    let mut tip = parent.clone();
+    tip.parent = Some(0);
+    tip.mass = mass;
+    tip.inertia[2][2] = mass;
+    tip.limits = [-0.003, 0.003];
+    vec![parent, tip]
+}
+#[test]
+fn joint_stop_conserves_unconstrained_momentum() {
+    for hinge in [false, true] {
+        for sign in [-1., 1.] {
+            let m = Model::new(chain(3., hinge), 0.002, [0.; 3]).unwrap();
+            let mut s = m.zero();
+            s.v[1] = sign * 3.;
+            m.advance(&mut s, &[0.; 2], 1).unwrap();
+            assert!((s.v[0] - sign * 2.25).abs() < 1e-12, "{s:?}");
+            assert_eq!(s.v[1], 0.);
+            assert!((s.q[0] - sign * 0.00225).abs() < 1e-12);
+            assert_eq!(s.q[1], sign * 0.003);
+            assert_eq!(s.tick, 1);
+        }
+    }
+}
+#[test]
+fn joint_stop_boundary_release_and_second_event() {
+    let mut links = chain(3., false);
+    links[0].limits[1] = 0.001;
+    let m = Model::new(links, 0.002, [0.; 3]).unwrap();
+    let mut s = m.zero();
+    s.v[1] = 3.;
+    m.advance(&mut s, &[0.; 2], 1).unwrap();
+    assert_eq!(s.q, [0.001, 0.003]);
+    assert!(s.v.iter().all(|x| x.abs() < 1e-10));
+    s.v = [-0.1, -0.2].to_vec();
+    m.advance(&mut s, &[0.; 2], 1).unwrap();
+    assert_eq!(s.v, [-0.1, -0.2]);
+}
+#[test]
+fn joint_stop_at_tick_end_and_mimic() {
+    let mut links = chain(1., false);
+    let mut other = links[1].clone();
+    other.mass = 2.;
+    other.coupled = Some(1);
+    links.push(other);
+    let m = Model::new(links, 0.001, [0.; 3]).unwrap();
+    let mut s = m.zero();
+    s.v = vec![0., 3., 3.];
+    m.advance(&mut s, &[0.; 3], 1).unwrap();
+    assert_eq!(s.q, [0., 0.003, 0.003]);
+    assert!((s.v[0] - 2.25).abs() < 1e-12);
+    assert_eq!(s.v[1..], [0., 0.]);
+}

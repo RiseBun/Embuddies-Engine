@@ -98,7 +98,17 @@ pub unsafe extern "ptx-kernel" fn advance(
                 &mut b[..n],
             )
             .is_err()
-            || equations.position(&mut q[..n], &mut v[..n]).is_err()
+            || equations
+                .position(
+                    &mut q[..n],
+                    &mut v[..n],
+                    &mut frames[..n],
+                    &mut m[..n * n],
+                    &mut b[..n],
+                    u,
+                    Some(effort),
+                )
+                .is_err()
         {
             *candidate.add(2 * base) = f64::NAN;
             return;

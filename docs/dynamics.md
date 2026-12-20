@@ -18,16 +18,55 @@ The independent path reads Engine JSON (including for --train and the legacy
 cylinders and spheres. Rust integrates each fixed-base joint tree in SI units
 using recursive acceleration bias, projected spatial inertia, dense Cholesky,
 implicit joint damping and semi-implicit Euler. Each control interval commits
-all worlds or none. The Python GIL is released during integration. Parallelism
-is CPU-based even when training the policy on CUDA.
+all worlds or none. The Python GIL is released during integration. For CUDA batches use the device paths described in [cuda.md](cuda.md).
 
 Use Studio's isolated joint option only for tracking. Loose props, collisions,
-friction and contact forces are excluded. Joint stops use inelastic coordinate
-clamping, not a coupled constraint solver. The regression disables contacts
+friction and contact forces are excluded. Joint stops exchange impulses between
+coordinates as described below. The regression disables contacts
 on the reference model and stays clear of stops. Use the MuJoCo backend for
 contact evaluation and Panda manipulation. No fallback occurs on unsupported
 link shapes. The native ABI accepts one hinge or slide per moving body, at
 most 64 ordered links and 256 worlds. Save Model + State together for replay.
+
+## Coupled joint stops
+
+The Rust CPU and CUDA articulation and contact paths model inelastic joint
+limits. Drift stops at the earliest bound, including a hit on the last
+instant of a tick. The solver projects outward speed along the corresponding
+column of the inverse effective mass matrix. This transfers momentum to other
+coordinates. Pose changes refresh the factor without adding another motor or
+gravity kick. The master of each unit-ratio mimic group owns its limit row.
+
+At simultaneous stops, signed accumulated impulses allow a constraint to
+release when another reaction changes direction. The contact solver iterates
+these rows with the external manifold. A limit reaction acts internally and is
+not an extra entry in the external contact list. The isolated solver budgets
+129 drift intervals. Stop projection allows 256 sweeps. Ill-conditioned
+systems may exhaust these budgets and reject a step. The effective matrix
+includes the implicit damping terms used for the actuator step.
+
+Both CPU and CUDA accept `world.step(targets, steps=1, efforts=efforts)` on
+`ContactWorld`. Inputs are per world and per joint, ordered by `world.joints`.
+Additional effort (N or Nm) is added before motor saturation. Omit it for pure
+position control. An invalid effort batch leaves all world states unchanged.
+
+From outside the checkout, run
+`python "$SRC/scripts/verify_stops.py" stops.json --reference` against an
+installed wheel. Omit `--reference` for standalone tests or use `--cpu-only`
+without CUDA. The 240 tests use coaxial or oblique slide and hinge pairs,
+vary mass or inertia, and include motion clear of stops. Separate support
+checks exercise simultaneous contact. The optional MuJoCo 3.3.1 comparison
+uses its generalized mass matrix to independently compute the ideal hard-stop
+transfer ratio. For a separate compliant comparison, run
+`python "$SRC/scripts/compare_stops.py" .` beside stops.json. It advances
+MuJoCo over the same 2 ms with 200 fine steps. The 96 sliding impacts are
+repeated with three response times. Differences reflect solver assumptions
+and integration as well as contact stiffness.
+
+Use `python "$SRC/scripts/stress_stops.py" reversal.json --count 1024` to
+test alternating internal loads and deterministic replay over 512 steps.
+The CPU processes at most 256 worlds per batch. The CUDA path uses one
+batch. Values are compared every eight steps.
 
 ## Coupled rigid contacts
 
@@ -85,7 +124,7 @@ in N·s and force is the equivalent mean over that substep. Friction uses the
 geometric mean of the two coefficients and a circular Coulomb limit.
 The solver uses discrete collision checks with no restitution or continuous
 collision detection. Keep displacement small relative to the thinnest feature.
-Contact stabilization, finite solver iterations and joint clamping can cause
+Contact stabilization, finite solver iterations and joint impacts can cause
 drift. Do not assume numerical parity with MuJoCo in contact.
 Run `cargo test -p emb-dynamics --test contact` and
 `python -m unittest discover -s tests -p test_contact.py` for independent

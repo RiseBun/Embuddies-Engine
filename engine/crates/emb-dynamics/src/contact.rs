@@ -784,9 +784,11 @@ fn resolve(
                 }
             }
         }
+        let stops = m.stops(q);
+        let mut stop_impulses = [0.; STOP_CAPACITY];
         let extended = islands(constraints, mounts, bodies);
         let mut active = [u64::MAX; WORDS];
-        for sweep in 0..96 {
+        for sweep in 0..if stops == 0 { 96 } else { 256 } {
             let mut next = [0u64; WORDS];
             for c in constraints.iter_mut() {
                 let word = c.island / 64;
@@ -820,10 +822,28 @@ fn resolve(
                     next[word] |= bit;
                 }
             }
+            if stops != 0 && m.project_stops(q, v, l, scratch, stops, &mut stop_impulses)? > 1e-12 {
+                // Only the articulated island can respond to a joint stop.
+                for c in constraints.iter() {
+                    if bodies[mounts[c.hit.a].owner].link.is_some()
+                        || bodies[mounts[c.hit.b].owner].link.is_some()
+                    {
+                        next[c.island / 64] |= 1u64 << (c.island % 64);
+                    }
+                }
+                if sweep == 255 {
+                    return Err("contact and joint stops did not converge");
+                }
+                active = next;
+                continue;
+            }
             if next.iter().all(|&mask| mask == 0) {
                 break;
             }
             active = next;
+        }
+        if stops != 0 {
+            m.enforce_stops(q, v, l, scratch)?;
         }
         if !impact {
             contacts.clear();
@@ -844,11 +864,18 @@ fn resolve(
             contacts.push(c.hit.clone())
         }
 
+        if remaining <= 0. {
+            // Exact end-of-tick stops must still exchange reactions with supports.
+            m.sync_followers(q, v);
+            return Ok(());
+        }
+        let stop = m.stop_time(q, v, remaining);
+        let drift = stop.unwrap_or(remaining);
         let rigid = matches!(compliance, Response::Rigid);
         let (window, fast) = if rigid {
-            drift_window(m, f, q, v, shapes, bodies, mounts, remaining)
+            drift_window(m, f, v, shapes, bodies, mounts, drift)
         } else {
-            (remaining, false)
+            (drift, false)
         };
         let time = if fast {
             first_impact(m, f, v, shapes, bodies, mounts, window)
@@ -865,24 +892,14 @@ fn resolve(
         if advance <= 0. || !advance.is_finite() {
             return Err("invalid collision interval");
         }
-        Equations { dt: advance, ..*m }.position(q, v)?;
-        // A drift that lands exactly on a hard stop must not project
-        // through the stop when casting the next interval.
-        if advance < remaining {
-            for (i, joint) in m.links.iter().enumerate() {
-                if (v[i] > 0. && q[i] >= joint.limits[1]) || (v[i] < 0. && q[i] <= joint.limits[0])
-                {
-                    v[i] = 0.;
-                }
-            }
-        }
+        m.travel(q, v, advance)?;
         for b in bodies.iter_mut() {
             if b.mass > 0. {
                 b.integrate(advance)?
             }
         }
         remaining -= advance;
-        if remaining <= 0. {
+        if remaining <= 0. && stop.is_none() {
             return Ok(());
         }
     }
@@ -961,7 +978,6 @@ fn common_link(m: &Equations, mut a: Option<usize>, mut b: Option<usize>) -> Opt
 fn drift_window(
     m: &Equations,
     f: &[Frame],
-    q: &[f64],
     v: &[f64],
     shapes: &[Shape],
     bodies: &[Body],
@@ -1005,18 +1021,6 @@ fn drift_window(
                     <= ra[k] + rb[k] + 0.5 * delta[k].abs() + margin
             }) {
                 window = window.min(0.125 * r / arc);
-            }
-        }
-    }
-    if fast || window < h {
-        for (i, joint) in m.links.iter().enumerate() {
-            let k = joint.coupled.unwrap_or(i);
-            let speed = v[k];
-            if speed != 0. {
-                let t = (joint.limits[usize::from(speed > 0.)] - q[k]) / speed;
-                if t > 0. && t < window {
-                    window = t;
-                }
             }
         }
     }
