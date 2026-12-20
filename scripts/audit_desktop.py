@@ -90,6 +90,15 @@ def robot_import(url, state):
     assert state["row"]["sensors"]["time"][0] > 0
     state = call(url, "seek", rev=state["rev"], to=0)
     assert state["row"]["sensors"] == initial
+    state = upload([("tendons.xml", (EX/"tendons.xml").read_bytes())])
+    assert abs(state["row"]["sensors"]["length"][0]-.9085598746146148) < 1e-10
+    view = dict(rev=state["rev"], cam=[84,-14,1.,1.5], focus=[0,0,.48], draft=True, flat=True)
+    assert call(url, "frame", True, **view) != call(url, "frame", True, collision=True, **view)
+    patch = dict(op="tendon", name="cable", value=dict(damping=1.25, stiffness=12.))
+    state = call(url, "edit", rev=state["rev"], ops=[patch])
+    assert state["scene"]["tendons"][1]["damping"] == 1.25
+    state = call(url, "undo", rev=state["rev"])
+    assert state["scene"]["tendons"][1]["damping"] == .35
     print("MJCF and URDF import, editing, simulation, path rejection and rollback OK")
 
 

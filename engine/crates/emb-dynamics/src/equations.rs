@@ -102,9 +102,11 @@ impl Frame {
     }
 }
 
+include!("tendon.rs");
 include!("sparse.rs");
 include!("integration.rs");
 struct Equations<'a> {
+    tendons: &'a [f64],
     integrator: Integrator,
     pattern: &'a MassPattern,
     links: &'a [Link],
@@ -192,6 +194,7 @@ impl Equations<'_> {
         let n = self.links.len();
         let h = self.dt;
         self.assemble(q, v, f, m, b);
+        self.cable_force(q, v, ctrl, f, m, b);
         for (i, l) in self.links.iter().enumerate() {
             let v = v[i];
             let drive =

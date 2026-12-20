@@ -215,7 +215,12 @@ impl View {
         } else {
             1
         };
-        let img = if let Some(device) = gpu {
+        let cables = if point.is_none() && view["collision"] != true {
+            self.t.world.cable_segments()
+        } else {
+            Vec::new()
+        };
+        let mut img = if let Some(device) = gpu {
             device.capture(
                 &c,
                 &self.t.world,
@@ -224,7 +229,7 @@ impl View {
                 samples,
                 rig.map(|v| &v.rig),
                 None,
-                true,
+                cables.is_empty(),
             )?
         } else {
             let workers = if point.is_some() {
@@ -243,6 +248,7 @@ impl View {
                 rig.map(|v| v.rig.as_ref()),
             )?
         };
+        draw_cables(&c, &mut img, &cables);
         Ok((c.width, c.height, img))
     }
     fn pick(&self, v: &Value) -> R<Value> {
@@ -714,5 +720,60 @@ mod tests {
             next["scene"]
         );
         assert!(s.action("/edit", &json!({"rev":2,"ops":ops})).is_err());
+    }
+}
+
+// Studio-only transmission overlay. Depth-test against the optical
+// depth plane without changing the sensor, selection or training data.
+fn draw_cables(c: &emb_dynamics::camera::Camera, img: &mut Image, paths: &[[[f64; 3]; 2]]) {
+    if paths.is_empty() || img.depth.len() != 4 * c.width * c.height {
+        return;
+    }
+    let [fx, fy, cx, cy] = c.intrinsics;
+    let project = |x: [f64; 3]| {
+        let [u, v, z] = c
+            .axes
+            .map(|d| (0..3).map(|i| d[i] * (x[i] - c.origin[i])).sum::<f64>());
+        [cx + fx * u / z, cy + fy * v / z, z]
+    };
+    for [p, q] in paths {
+        let [x, y, z] = project(*p);
+        let [u, v, w] = project(*q);
+        if ![x, y, z, u, v, w].iter().all(|k| k.is_finite()) || z < 0.001 || w < 0.001 {
+            continue;
+        }
+        let dx = u - x;
+        let dy = v - y;
+        let len2 = dx * dx + dy * dy;
+        let bound = |a: f64, b: f64, n: usize| {
+            ((a.min(b) - 5.).max(0.) as usize)..(((a.max(b) + 6.) as usize).min(n))
+        };
+        for j in bound(y, v, c.height) {
+            for i in bound(x, u, c.width) {
+                let a = i as f64 - x;
+                let b = j as f64 - y;
+                let t = ((a * dx + b * dy) / len2.max(1e-10)).clamp(0., 1.);
+                let dist = ((a - t * dx).powi(2) + (b - t * dy).powi(2)).sqrt();
+                let radius = if t == 0. || t == 1. { 3. } else { 1.6 };
+                let alpha = (radius + 0.5 - dist).clamp(0., 1.);
+                if alpha <= 0. {
+                    continue;
+                }
+                let k = j * c.width + i;
+                let depth =
+                    f32::from_le_bytes(img.depth[k * 4..k * 4 + 4].try_into().unwrap()) as f64;
+                if depth > 0. && 1. / ((1. - t) / z + t / w) > depth + 0.001 {
+                    continue;
+                }
+                let color = if dist < 0.8 {
+                    [255., 206., 101.]
+                } else {
+                    [188., 104., 27.]
+                };
+                for (pixel, target) in img.rgb[k * 3..k * 3 + 3].iter_mut().zip(color) {
+                    *pixel = (*pixel as f64 * (1. - alpha) + alpha * target).round() as u8;
+                }
+            }
+        }
     }
 }

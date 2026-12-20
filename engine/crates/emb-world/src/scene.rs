@@ -426,13 +426,15 @@ pub fn compile(raw: &[u8]) -> R<Scene> {
         Some(Some("RK4")) => Integrator::Rk4,
         _ => return Err("expected Euler, implicit, implicitfast or RK4 integrator".into()),
     };
+    let cables = tendons(&doc, &joints, &links)?;
     let model = Model::with_virtual_axes(
         links,
         dt,
         array(&doc, "gravity", [0., 0., -9.81])?,
         &virtuals,
     )?
-    .with_integrator(mode);
+    .with_integrator(mode)
+    .with_tendons(cables)?;
     let world = response(
         World::new(model, bodies)?.with_mounts(mounts)?,
         &doc["contact_response"],
@@ -616,4 +618,103 @@ mod tests {
             assert!(compile(s.as_bytes()).is_err());
         }
     }
+}
+
+fn tendons(doc: &Value, joints: &[String], links: &[Link]) -> R<Vec<emb_dynamics::Tendon>> {
+    use emb_dynamics::{Attachment, Tendon, TendonPath};
+    let Some(list) = doc.get("tendons") else {
+        return Ok(vec![]);
+    };
+    let mut names = HashSet::new();
+    let mut slots = HashSet::new();
+    let joint = |key: &str| {
+        joints
+            .iter()
+            .position(|j| j == key)
+            .ok_or_else(|| format!("unknown tendon joint {key}"))
+    };
+    let mount = |key: &str| -> R<Attachment> {
+        let m = &doc["sensor_frames"][key];
+        if !m.is_object() {
+            return Err(format!("missing tendon site {key}"));
+        }
+        let link = if m["owner"].is_null() {
+            None
+        } else {
+            Some(joint(text(m, "owner")?)?)
+        };
+        Ok(Attachment {
+            link,
+            pos: array(m, "pos", ZERO)?,
+        })
+    };
+    let mut out = vec![];
+    for t in list.as_array().ok_or("invalid tendons")? {
+        if !names.insert(text(t, "name")?) {
+            return Err("duplicate tendon name".into());
+        }
+        let path = match (t.get("coefficients"), t.get("segments")) {
+            (Some(terms), None) => {
+                let mut c = vec![0.; joints.len()];
+                let mut axes = HashSet::new();
+                for term in terms.as_array().ok_or("invalid joint coefficients")? {
+                    let i = joint(text(term, "joint")?)?;
+                    if !axes.insert(i) {
+                        return Err("duplicate joint in tendon".into());
+                    }
+                    c[i] = required(term, "coef")?;
+                }
+                TendonPath::Fixed(c)
+            }
+            (None, Some(parts)) => {
+                let mut segments = vec![];
+                for segment in parts.as_array().ok_or("invalid spatial tendon")? {
+                    segments.push((
+                        mount(text(segment, "a")?)?,
+                        mount(text(segment, "b")?)?,
+                        num(segment, "divisor", 1.)?,
+                    ));
+                }
+                TendonPath::Spatial(segments)
+            }
+            _ => return Err("expected coefficients or segments".into()),
+        };
+        let drive = if let Some(d) = t.get("drive") {
+            let i = joint(text(d, "slot")?)?;
+            let l = &links[i];
+            if !slots.insert(i)
+                || l.coupled.is_some()
+                || l.input.is_some_and(|a| a[0] != 0.)
+                || l.kp != 0.
+                || l.kd != 0.
+            {
+                return Err("tendon requires an unused control slot".into());
+            }
+            Some((
+                i,
+                [
+                    required(d, "gain")?,
+                    num(d, "kp", 0.)?,
+                    num(d, "kd", 0.)?,
+                    num(d, "limit", f64::MAX)?,
+                ],
+            ))
+        } else {
+            None
+        };
+        let rest = match t.get("springlength") {
+            None => None,
+            Some(x) if x.is_number() => Some([required(t, "springlength")?; 2]),
+            Some(_) => Some(array(t, "springlength", [0.; 2])?),
+        };
+        out.push(Tendon {
+            path,
+            stiffness: num(t, "stiffness", 0.)?,
+            damping: num(t, "damping", 0.)?,
+            armature: num(t, "armature", 0.)?,
+            rest,
+            drive,
+        });
+    }
+    Ok(out)
 }

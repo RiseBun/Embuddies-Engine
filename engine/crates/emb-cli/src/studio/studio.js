@@ -63,9 +63,22 @@ function selectBody(id,part){
  for(const btn of el('tree').children)btn.classList.toggle('selected',btn.dataset.id===id);
 }
 function tracking(){return S.tracking}
+function showTendon(){
+ const cable=S.scene.tendons?.[el('tendonName').selectedIndex];
+ if(!cable)return;
+ el('tendonK').value=cable.stiffness??0;
+ el('tendonD').value=cable.damping??0;
+}
+el('tendonName').onchange=showTendon;
+el('tendonApply').onclick=safe(()=>patch([{op:'tendon',name:el('tendonName').value,value:{stiffness:number('tendonK'),damping:number('tendonD')}}]));
 function refresh(full){
  if(full){
   window.dispatchEvent(new Event('scene-loaded'));
+  const cables=S.scene.tendons||[],dropdown=el('tendonName'),prior=dropdown.value;
+  el('tendonPanel').hidden=!cables.length;
+  dropdown.replaceChildren(...cables.map(t=>new Option(t.name,t.name)));
+  if(cables.some(t=>t.name===prior))dropdown.value=prior;
+  showTendon();
   el('load').hidden=el('samples').hidden=S.driver!=='servo';
   el('name').textContent=S.scene.name||'Engine JSON';el('total').textContent=S.scene.bodies.length;
   el('tree').replaceChildren(...S.scene.bodies.map(b=>{

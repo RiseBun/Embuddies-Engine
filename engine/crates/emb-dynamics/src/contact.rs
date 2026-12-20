@@ -1093,6 +1093,7 @@ fn resolve(
                 initial[k] = v[k];
             }
             let raw = Equations {
+                tendons: m.tendons,
                 integrator: m.integrator,
                 pattern: m.pattern,
                 dt: 0.,
@@ -1470,6 +1471,23 @@ fn resolve(
                     link.drive(ctrl[master], q[k], initial[k]) + effort.map_or(0., |u| u[k]);
                 let d = link.implicit_damping(drive, m.integrator);
                 rhs[master] += h * d * (v[master] - initial[master]);
+            }
+            if m.integrator == Integrator::ImplicitFast {
+                for row in Cables(m.tendons) {
+                    let x = CableEval::measure(row, q, &initial[..q.len()], m.links, f);
+                    let (_, damping) = x.load(row, ctrl);
+                    for i in 0..q.len() {
+                        let mut delta = 0.;
+                        for j in 0..q.len() {
+                            if !m.pattern.has(i, j) {
+                                continue;
+                            }
+                            let k = m.links[j].coupled.unwrap_or(j);
+                            delta += x.j[j] * (v[k] - initial[k]);
+                        }
+                        rhs[m.links[i].coupled.unwrap_or(i)] += h * damping * x.j[i] * delta;
+                    }
+                }
             }
             let correction = backsolve(m, l, rhs);
             for k in 0..v.len() {

@@ -203,6 +203,30 @@ fn scale_body(doc: &mut Value, op: &Value, i: usize) -> R<()> {
 fn apply(doc: &mut Value, op: &Value) -> R<()> {
     let kind = id(op, "op")?;
     let value = &op["value"];
+    if kind == "tendon" {
+        fields(op, &["op", "name", "value"])?;
+        fields(
+            value,
+            &[
+                "damping",
+                "stiffness",
+                "springlength",
+                "armature",
+                "coefficients",
+                "segments",
+                "drive",
+            ],
+        )?;
+        let name = id(op, "name")?;
+        let t = doc["tendons"]
+            .as_array_mut()
+            .and_then(|xs| xs.iter_mut().find(|t| t["name"] == name))
+            .ok_or("unknown tendon")?;
+        for (k, v) in value.as_object().unwrap() {
+            t[k] = v.clone();
+        }
+        return Ok(());
+    }
     if kind == "add_body" {
         fields(op, &["op", "value"])?;
         id(value, "id")?;

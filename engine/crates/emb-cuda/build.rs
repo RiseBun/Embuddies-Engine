@@ -12,6 +12,7 @@ fn main() {
         "bridge_device.rs",
         "tracking.rs",
         "equations.rs",
+        "tendon.rs",
         "integration.rs",
         "contact/rk.rs",
         "smooth.rs",

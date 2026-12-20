@@ -63,8 +63,9 @@ feedback to the joint, independently of the mechanical joint limits.
   [Euler, implicitfast, implicit or RK4](time-integration.md) with [pyramidal or elliptic contacts and collision masks](elliptic.md). Gravity is per scene on CPU and
   per lane for CUDA contact simulation. The joint-only CUDA path retains
   the standard-gravity restriction.
+- [Fixed and site-based tendons](tendons.md) with pulley branches, spring dead bands, damping, armature and scalar drives.
 - Unsupported areas include floating-base articulated children, muscle
-  actuators, tendon paths, flex models, custom plugins, sensors outside the [native set](sensors.md),
+  actuators, obstacle wrapping and tendon constraints, flex models, custom plugins, sensors outside the [native set](sensors.md),
   keyframes, mesh asset preprocessing options and MJCF camera semantics.
   The native camera and simulation stream can still collect RGB, optical
   depth, world normals, part identifiers, contacts and joint trajectories.

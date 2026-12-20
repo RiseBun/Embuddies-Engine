@@ -19,6 +19,7 @@ Studio recomputes the same stream when seeking backwards.
 
 Use unique names in the MJCF sensor block. Clock reports simulated seconds.
 Jointpos and jointvel address scalar hinge and slide coordinates.
+Tendonpos and tendonvel measure [tendon](tendons.md) length and speed.
 Gyro, velocimeter, magnetometer and rangefinder address a named site.
 The first three express angular velocity, point velocity and the option magnetic field
 in site axes. Rangefinder casts along site +Z, skipping the attached owner.

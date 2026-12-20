@@ -214,6 +214,8 @@ struct Compiler {
     names: Set<String>,
     joints: Map<String, String>,
     servos: Map<String, Attr>,
+    pending: Vec<Attr>,
+    tendon_drives: Map<String, Value>,
     warnings: Set<String>,
     goal: Vec<f64>,
     locked: Set<usize>,
@@ -254,6 +256,7 @@ impl Compiler {
                     | "velocity"
                     | "mesh"
                     | "material"
+                    | "tendon"
                     | "equality"
             ) {
                 return Err(format!("unsupported default {}", c.tag));
@@ -342,6 +345,7 @@ impl Compiler {
                 }
             }
         }
+        self.reserve_control(key, &mut out)?;
         let [lo, hi] = if let Some(v) = out.get("control_range") {
             serde_json::from_value::<[f64; 2]>(v.clone()).map_err(|e| e.to_string())?
         } else {
@@ -826,7 +830,7 @@ fn compile(xml: &str, read: &dyn Fn(&str) -> R<Vec<u8>>) -> R<String> {
                 worlds.push(n);
             }
             "default" => c.defaults(n, Map::new(), true)?,
-            "asset" | "actuator" | "equality" | "sensor" => {}
+            "asset" | "actuator" | "equality" | "sensor" | "tendon" => {}
             "visual" | "statistic" | "size" => {
                 c.warnings
                     .insert(format!("Native engine uses its own {} settings.", n.tag));
@@ -843,6 +847,10 @@ fn compile(xml: &str, read: &dyn Fn(&str) -> R<Vec<u8>>) -> R<String> {
                 }
                 let mut s = c.resolve(a, "main")?;
                 s.insert("_mode".into(), a.tag.clone());
+                if s.contains_key("tendon") {
+                    c.pending.push(s);
+                    continue;
+                }
                 if c.servos.insert(req(&s, "joint")?.to_owned(), s).is_some() {
                     return Err("multiple drives per axis".into());
                 }
@@ -941,15 +949,27 @@ fn compile(xml: &str, read: &dyn Fn(&str) -> R<Vec<u8>>) -> R<String> {
             }
         }
     }
+    if !c.pending.is_empty() {
+        return Err("not enough free scalar control slots for tendon actuators".into());
+    }
+    let tendons = c.compile_tendons(&root)?;
     let sensors = c.sensors(&root)?;
-    let used: std::collections::HashSet<_> = sensors
+    let mut used: std::collections::HashSet<_> = sensors
         .iter()
         .flat_map(|s| [s["frame"].as_str(), s["reference"].as_str()])
         .flatten()
         .collect();
+    for t in &tendons {
+        if let Some(segments) = t["segments"].as_array() {
+            for s in segments {
+                used.insert(s["a"].as_str().unwrap());
+                used.insert(s["b"].as_str().unwrap());
+            }
+        }
+    }
     c.sensor_frames
         .retain(|name, _| used.contains(name.as_str()));
-    let mut doc = json!({"integrator":integrator,"magnetic":magnetic,"sensors":sensors,"sensor_frames":c.sensor_frames,"name":get(&root.a,"model","MJCF"),"dt":dt,"gravity":gravity,"bodies":c.bodies,
+    let mut doc = json!({"tendons":tendons,"integrator":integrator,"magnetic":magnetic,"sensors":sensors,"sensor_frames":c.sensor_frames,"name":get(&root.a,"model","MJCF"),"dt":dt,"gravity":gravity,"bodies":c.bodies,
  "mjcf":{"joints":c.joints,"warnings":c.warnings},"rotation_integrator":"euler","friction_mix":"max",
  "contact_response":{"time_constant":0.02_f64.max(2.*dt),"damping_ratio":1.,"cone":if cone=="elliptic"{"elliptic"}else{"pyramid"}},"impratio":ratio,
  "task":{"goal":c.goal,"horizon":100,"tolerance":0.01},"collision_proxies":proxies});
@@ -1144,6 +1164,16 @@ fn studio_ids(doc: &mut Value) -> R<()> {
             rename(&mut mount["owner"])?
         }
     }
+    for t in doc["tendons"].as_array_mut().unwrap() {
+        if let Some(terms) = t.get_mut("coefficients").and_then(Value::as_array_mut) {
+            for term in terms {
+                rename(&mut term["joint"])?;
+            }
+        }
+        if let Some(d) = t.get_mut("drive") {
+            rename(&mut d["slot"])?;
+        }
+    }
     for sensor in doc["sensors"].as_array_mut().unwrap() {
         if let Some(k) = sensor.get_mut("joint") {
             rename(k)?
@@ -1196,6 +1226,10 @@ impl Compiler {
                 }
                 match tag {
                     "clock" => attrs(a, "name cutoff noise")?,
+                    "tendonpos" | "tendonvel" => {
+                        attrs(a, "name tendon cutoff noise")?;
+                        channel["tendon"] = json!(req(a, "tendon")?);
+                    }
                     "jointpos" | "jointvel" => {
                         attrs(a, "name joint cutoff noise")?;
                         channel["joint"] = json!(self
@@ -1223,5 +1257,143 @@ impl Compiler {
             }
         }
         Ok(out)
+    }
+}
+
+impl Compiler {
+    fn compile_tendons(&mut self, root: &Node) -> R<Vec<Value>> {
+        let mut out = Vec::new();
+        for group in root.kids.iter().filter(|g| g.tag == "tendon") {
+            for node in &group.kids {
+                let mut a = self
+                    .classes
+                    .get(get(&node.a, "class", "main"))
+                    .ok_or("unknown tendon class")?
+                    .get("tendon")
+                    .cloned()
+                    .unwrap_or_default();
+                overlay(&mut a, &node.a);
+                attrs(&a,"class name stiffness damping springlength armature limited frictionloss width rgba material group")?;
+                if !matches!(get(&a, "limited", "auto"), "false" | "auto")
+                    || num(&a, "frictionloss", 0.)? != 0.
+                {
+                    return Err("unsupported tendon limit or dry friction".into());
+                }
+                let name = a
+                    .get("name")
+                    .cloned()
+                    .unwrap_or_else(|| format!("tendon_{}", out.len()));
+                let mut t = json!({"name":name,"stiffness":num(&a,"stiffness",0.)?,"damping":num(&a,"damping",0.)?,"armature":num(&a,"armature",0.)?});
+                if let Some(s) = a.get("springlength") {
+                    match numbers(s)?.as_slice() {
+                        [-1.] | [-1., -1.] => {}
+                        [v] => t["springlength"] = json!(v),
+                        [l, h] => t["springlength"] = json!([l, h]),
+                        _ => return Err("expected one or two spring lengths".into()),
+                    }
+                }
+                if let Some(d) = self.tendon_drives.remove(&name) {
+                    t["drive"] = d;
+                }
+                let mut path = vec![];
+                match node.tag.as_str() {
+                    "fixed" => {
+                        for j in &node.kids {
+                            if j.tag != "joint" {
+                                return Err("expected fixed tendon joint".into());
+                            }
+                            attrs(&j.a, "joint coef")?;
+                            let key = self
+                                .joints
+                                .get(req(&j.a, "joint")?)
+                                .ok_or("unknown fixed tendon joint")?;
+                            req(&j.a, "coef")?;
+                            path.push(json!({"joint":key,"coef":num(&j.a,"coef",0.)?}));
+                        }
+                        t["coefficients"] = json!(path);
+                    }
+                    "spatial" => {
+                        let mut last = None::<String>;
+                        let mut divisor = 1.;
+                        let mut count = 0;
+                        for step in &node.kids {
+                            match step.tag.as_str() {
+                                "site" => {
+                                    attrs(&step.a, "site")?;
+                                    let key = format!("site:{}", req(&step.a, "site")?);
+                                    if !self.sensor_frames.contains_key(&key) {
+                                        return Err(format!("unknown tendon {key}"));
+                                    }
+                                    if let Some(prev) = last.replace(key.clone()) {
+                                        path.push(json!({"a":prev,"b":key,"divisor":divisor}));
+                                    }
+                                    count += 1;
+                                }
+                                "pulley" => {
+                                    attrs(&step.a, "divisor")?;
+                                    if count < 2 {
+                                        return Err("missing pulley branch".into());
+                                    }
+                                    count = 0;
+                                    last = None;
+                                    divisor = num(&step.a, "divisor", 0.)?;
+                                }
+                                k => return Err(format!("unsupported spatial tendon element {k}")),
+                            }
+                        }
+                        if count < 2 {
+                            return Err("incomplete spatial path".into());
+                        }
+                        t["segments"] = json!(path);
+                    }
+                    _ => return Err("invalid tendon type".into()),
+                }
+                out.push(t);
+            }
+        }
+        if !self.tendon_drives.is_empty() {
+            return Err("unresolved tendon actuator".into());
+        }
+        Ok(out)
+    }
+    fn reserve_control(&mut self, key: &str, out: &mut Value) -> R<()> {
+        if out.get("input_gain").is_some() || self.pending.is_empty() {
+            return Ok(());
+        }
+        let s = self.pending.remove(0);
+        attrs(&s,"_mode name tendon kp kv class gear forcelimited forcerange ctrllimited ctrlrange group")?;
+        let name = req(&s, "tendon")?;
+        let gear = num(&s, "gear", 1.)?;
+        let (gain, p, d) = match s["_mode"].as_str() {
+            "position" => {
+                let k = num(&s, "kp", 1.)?;
+                (k, k, num(&s, "kv", 0.)?)
+            }
+            "velocity" => {
+                let k = num(&s, "kv", 1.)?;
+                (k, 0., k)
+            }
+            _ => (1., 0., 0.),
+        };
+        let mut drive = json!({"slot":key,"gain":gain*gear,"kp":p*gear*gear,"kd":d*gear*gear});
+        if get(&s, "forcelimited", "auto") == "true"
+            || s.contains_key("forcerange") && get(&s, "forcelimited", "auto") != "false"
+        {
+            let [lo, hi] = arr(&s, "forcerange", Z2)?;
+            if lo != -hi || hi <= 0. {
+                return Err("expected symmetric tendon force range".into());
+            }
+            drive["limit"] = json!(hi * gear.abs());
+        }
+        if self.tendon_drives.insert(name.to_string(), drive).is_some() {
+            return Err("multiple drives on one tendon".into());
+        }
+        out["input_gain"] = json!(0.);
+        if get(&s, "ctrllimited", "auto") == "true"
+            || s.contains_key("ctrlrange") && get(&s, "ctrllimited", "auto") != "false"
+        {
+            out["control_range"] = json!(arr(&s, "ctrlrange", Z2)?);
+        }
+        Ok(())
     }
 }

@@ -1,0 +1,54 @@
+<mujoco model="Cable transmission">
+  <option timestep=".001" gravity="0 0 -1" integrator="implicitfast"/>
+  <default>
+    <joint damping=".06" armature=".02"/>
+    <geom type="box" size=".04 .05 .12" mass=".48" rgba=".16 .37 .64 1"/>
+  </default>
+  <worldbody>
+    <geom name="bed" type="box" pos="0 .145 .307" size=".405 .052 .025" rgba=".20 .24 .28 1" contype="0" conaffinity="0"/>
+    <geom name="post" type="box" pos="0 .145 .48" size=".018 .018 .15" rgba=".46 .52 .56 1" contype="0" conaffinity="0"/>
+    <geom name="brace" type="box" pos="-.23 .145 .46" size=".018 .018 .15" rgba=".46 .52 .56 1" contype="0" conaffinity="0"/>
+    <geom name="shaft" type="cylinder" pos="-.23 .055 .6" euler="90 0 0" size=".016 .11" rgba=".69 .72 .76 1" contype="0" conaffinity="0"/>
+    <geom name="lower_axis" type="cylinder" pos="0 .032 .48" euler="90 0 0" size=".009 .116" rgba=".58 .61 .64 1" contype="0" conaffinity="0"/>
+    <geom name="guide" type="box" pos=".247 0 .399" size=".156 .02 .01" rgba=".59 .62 .67 1" contype="0" conaffinity="0"/>
+    <geom name="pedestal" type="box" pos=".25 .07 .36" size=".03 .09 .032" rgba=".30 .34 .39 1" contype="0" conaffinity="0"/>
+    <geom name="eyelet" type="sphere" pos="0 .12 .62" size=".012" rgba=".88 .51 .12 1" contype="0" conaffinity="0"/>
+    <geom name="guide_eye" type="sphere" pos="0 -.08 .48" size=".013" rgba=".88 .51 .12 1" contype="0" conaffinity="0"/>
+    <site name="anchor" pos="0 .12 .62"/>
+    <site name="idler" pos="0 -.08 .48"/>
+    <body name="rocker.L" pos="-.23 0 .6">
+      <joint name="pivot" axis="0 1 0" range="-120 120"/>
+      <geom pos="0 0 -.12"/>
+      <site name="left" pos=".03 0 -.22"/>
+    </body>
+    <body name="rail.R" pos=".28 0 .46">
+      <joint name="travel" type="slide" axis="1 0 0" range="-.2 .2"/>
+      <geom size=".05 .05 .05" rgba=".8 .42 .08 1"/>
+      <site name="right" pos="-.04 .01 -.02"/>
+    </body>
+  </worldbody>
+  <tendon>
+    <fixed name="differential" stiffness="11" damping=".24" springlength="-.008 .01" armature=".015">
+      <joint joint="pivot" coef=".23"/>
+      <joint joint="travel" coef="-.75"/>
+    </fixed>
+    <spatial armature=".03" name="cable" stiffness="17" damping=".35">
+      <site site="anchor"/>
+      <site site="left"/>
+      <site site="right"/>
+      <pulley divisor="2"/>
+      <site site="idler"/>
+      <site site="right"/>
+    </spatial>
+  </tendon>
+  <actuator>
+    <motor tendon="differential" gear="1.4" ctrlrange="-2 2"/>
+    <velocity tendon="cable" kv=".7" ctrlrange="-1 1"/>
+  </actuator>
+  <sensor>
+    <tendonpos name="delta" tendon="differential"/>
+    <tendonvel name="delta_rate" tendon="differential"/>
+    <tendonpos name="length" tendon="cable"/>
+    <tendonvel name="rate" tendon="cable"/>
+  </sensor>
+</mujoco>

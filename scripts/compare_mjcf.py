@@ -28,7 +28,11 @@ def check(binary, folder, model, actions, cuda):
     d = mj.MjData(m)
     oracle = []
     for command in actions:
-        d.ctrl[:] = command
+        if m.nu:
+            d.ctrl[:] = command
+        else:
+            # Native unactuated axes have zero-valued input slots.
+            assert not np.any(command)
         mj.mj_step(m, d)
         oracle.append(np.r_[d.qpos,d.qvel])
     err = abs(native - oracle)

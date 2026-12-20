@@ -27,6 +27,7 @@ pub struct State {
 }
 #[derive(Clone)]
 pub struct Model {
+    tendons: std::sync::Arc<[f64]>,
     integrator: Integrator,
     pattern: MassPattern,
     links: Vec<Link>,
@@ -121,6 +122,7 @@ impl Model {
             l.axis = mul(l.axis, 1. / norm);
         }
         let model = Self {
+            tendons: Default::default(),
             integrator: Integrator::Euler,
             pattern: MassPattern::new(&links),
             links,
@@ -169,6 +171,7 @@ impl Model {
     }
     fn equations(&self) -> Equations<'_> {
         Equations {
+            tendons: &self.tendons,
             integrator: self.integrator,
             pattern: &self.pattern,
             links: &self.links,

@@ -27,6 +27,7 @@ impl Mount {
 #[derive(Clone, Copy)]
 enum Kind {
     Clock,
+    Tendon(usize, bool),
     Pos(usize),
     Vel(usize),
     FramePos,
@@ -151,6 +152,14 @@ impl Bank {
                 };
                 let kind = match text(s, "type")? {
                     "clock" => Kind::Clock,
+                    kind @ ("tendonpos" | "tendonvel") => {
+                        let name = text(s, "tendon")?;
+                        let i = doc["tendons"]
+                            .as_array()
+                            .and_then(|xs| xs.iter().position(|t| t["name"] == name))
+                            .ok_or("unknown sensor tendon")?;
+                        Kind::Tendon(i, kind == "tendonvel")
+                    }
                     "jointpos" => Kind::Pos(joint()?),
                     "jointvel" => Kind::Vel(joint()?),
                     "framepos" => Kind::FramePos,
@@ -167,7 +176,7 @@ impl Bank {
                     k => return Err(format!("unsupported sensor {k}")),
                 };
                 let source = match kind {
-                    Kind::Clock | Kind::Pos(_) | Kind::Vel(_) => Mount::ROOT,
+                    Kind::Clock | Kind::Tendon(..) | Kind::Pos(_) | Kind::Vel(_) => Mount::ROOT,
                     _ => at("frame")?,
                 };
                 let reference = if s.get("reference").is_some() {
@@ -191,6 +200,7 @@ impl Bank {
             return json!({});
         }
         let frames = w.motion_frames();
+        let mut cables = None;
         let mut values = serde_json::Map::new();
         for channel in &self.channels {
             if [channel.source.owner, channel.reference.owner]
@@ -205,6 +215,14 @@ impl Bank {
             let f = channel.source.sample(&frames);
             let r = f.relative_to(&channel.reference.sample(&frames));
             let mut v = match channel.kind {
+                Kind::Tendon(i, velocity) => {
+                    let Some(&(l, v)) = cables.get_or_insert_with(|| w.tendon_state()).get(i)
+                    else {
+                        values.insert(channel.key.clone(), Value::Null);
+                        continue;
+                    };
+                    vec![if velocity { v } else { l }]
+                }
                 Kind::Clock => vec![w.state.tick as f64 * dt],
                 Kind::Pos(i) => vec![w.state.q[i]],
                 Kind::Vel(i) => vec![w.state.v[i]],

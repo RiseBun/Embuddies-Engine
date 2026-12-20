@@ -104,3 +104,26 @@ fn reject_ambiguous_contact_settings() {
         assert!(from_upload(&xml, &HashMap::new()).is_err());
     }
 }
+
+#[test]
+fn tendon_routes_and_rejected_inputs() {
+    let xml = include_str!("../../../../examples/tendons.xml");
+    let raw = from_upload(xml, &HashMap::new()).unwrap();
+    let mut t = scene::compile(raw.as_bytes()).unwrap();
+    let initial = t.world.cable_segments();
+    assert_eq!(initial.len(), 3);
+    assert!((t.world.tendon_state()[1].0 - 0.9085598746146148).abs() < 1e-12);
+    t.world.advance(&[0.42, 0.13], 200).unwrap();
+    assert_ne!(initial, t.world.cable_segments());
+    assert_ne!(t.world.tendon_state()[1].1, 0.);
+    for invalid in [
+        xml.replace("divisor=\"2\"", "divisor=\"0\""),
+        xml.replace("joint=\"pivot\"", "joint=\"missing\""),
+        xml.replace("site=\"idler\"", "site=\"bad\""),
+        xml.replace("-.008 .01", ".01 -.008"),
+        xml.replace("tendon=\"differential\"", "tendon=\"missing\""),
+        xml.replace("<site site=\"left\"/>", "<geom geom=\"obstacle\"/>"),
+    ] {
+        assert!(from_upload(&invalid, &HashMap::new()).is_err());
+    }
+}

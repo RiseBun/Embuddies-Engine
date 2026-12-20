@@ -119,6 +119,16 @@ impl Equations<'_> {
                 force[p].merge(w);
             }
         }
+        for row in Cables(self.tendons) {
+            if row[5] != 0. {
+                let x = CableEval::measure(row, q, v, self.links, f);
+                self.outer(m, &x.j, row[5]);
+                let bias = row[5] * CableEval::curvature(row, v, self.links, f, self.gravity);
+                for i in 0..n {
+                    b[i] -= x.j[i] * bias;
+                }
+            }
+        }
     }
 
     // Direct inverse dynamics. No dense mass matrix needed for torque queries.
@@ -156,6 +166,21 @@ impl Equations<'_> {
                 let mut child = force[i];
                 child.shift(sub(f[i].p, f[p].p));
                 force[p].merge(child);
+            }
+        }
+        for row in Cables(self.tendons) {
+            if row[5] == 0. {
+                continue;
+            }
+            let j = CableEval::measure(row, q, v, self.links, f).j;
+            let bias = row[5] * CableEval::curvature(row, v, self.links, f, self.gravity);
+            for i in 0..n {
+                tau[i] += j[i] * bias;
+                for k in 0..n {
+                    if self.pattern.has(i, k) {
+                        tau[i] += row[5] * j[i] * j[k] * acc[k];
+                    }
+                }
             }
         }
         tau

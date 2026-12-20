@@ -89,7 +89,17 @@ impl World {
         Ok(())
     }
     pub fn device_geometry(&self) -> Vec<u64> {
-        crate::convex::pack(&self.bodies)
+        let mut geo = crate::convex::pack(&self.bodies);
+        if geo.is_empty() {
+            geo.push(0);
+        }
+        if self.model.tendons.is_empty() {
+            return geo;
+        }
+        let mut out = vec![u64::MAX, self.model.tendons.len() as u64];
+        out.extend(self.model.tendons.iter().map(|x| x.to_bits()));
+        out.extend(geo);
+        out
     }
     pub fn device_record(&self) -> Result<(&Model, Vec<f64>), &'static str> {
         if self.bodies.len() > MAX_COLLIDERS {
@@ -440,7 +450,19 @@ pub unsafe extern "ptx-kernel" fn advance_contact(
         x[0] = f64::NAN;
         return;
     };
+    // The immutable host-packed table starts with hull offsets or an
+    // optional binary64 tendon block. Never take lengths from mutable state.
+    let (tendons, geometry) = if *geometry == u64::MAX {
+        let words = *geometry.add(1) as usize;
+        (
+            core::slice::from_raw_parts(geometry.add(2).cast::<f64>(), words),
+            geometry.add(2 + words),
+        )
+    } else {
+        (&[][..], geometry)
+    };
     let m = Equations {
+        tendons,
         integrator: Integrator::decode((x[x.len() - SETTINGS + 3] as i64) >> 1),
         pattern: &MassPattern::new(&links[..n]),
         links: &links[..n],

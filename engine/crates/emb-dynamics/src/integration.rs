@@ -181,6 +181,18 @@ impl Equations<'_> {
             let drive = l.drive(ctrl[row], q[i], initial[i]) + effort.map_or(0., |u| u[i]);
             a[row][row] += self.dt * l.implicit_damping(drive, Integrator::ImplicitFast);
         }
+        for row in Cables(self.tendons) {
+            let x = CableEval::measure(row, q, initial, self.links, f);
+            let (_, damping) = x.load(row, ctrl);
+            for i in 0..n {
+                for j in 0..n {
+                    if !self.pattern.has(i, j) {
+                        continue;
+                    }
+                    a[master(i)][master(j)] += self.dt * damping * x.j[i] * x.j[j];
+                }
+            }
+        }
         d[..n].copy_from_slice(&initial[..n]);
         for j in 0..n {
             d[j] = initial[j] + 1.;

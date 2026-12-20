@@ -54,6 +54,9 @@ impl DeviceLink {
 #[cfg(not(target_arch = "nvptx64"))]
 impl Model {
     pub fn device_links(&self) -> Result<Vec<DeviceLink>, &'static str> {
+        if !self.tendons.is_empty() {
+            return Err("use CUDA contact batch for tendon models");
+        }
         if self.gravity != [0., 0., -9.81] {
             return Err("joint-only CUDA requires standard gravity");
         }
