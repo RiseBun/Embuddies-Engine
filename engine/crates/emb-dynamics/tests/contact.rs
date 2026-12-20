@@ -576,3 +576,34 @@ fn measured_support_includes_external_force() {
     let reaction = world.contacts.iter().map(|c| c.impulse[2]).sum::<f64>() / 0.001;
     assert!((reaction - 14.81).abs() < 1e-5, "reaction={reaction}");
 }
+
+#[test]
+fn tactile_confirmation_requires_unbroken_bilateral_preload() {
+    use emb_dynamics::contact::reflex_streak;
+    let pad = [10., 3., 4., 0., 0., 0.];
+    let normal = [10., 0., 0., 0., 0., 0.];
+    let mut run = 0;
+    for (pair, expected) in [
+        ([pad, normal], 1),
+        ([pad, [0.; 6]], 0),
+        ([normal, pad], 1),
+        ([normal, normal], 0),
+        ([normal, pad], 1),
+        ([pad, normal], 2),
+    ] {
+        run = reflex_streak(pair, 0.1, 0.5, run).unwrap();
+        assert_eq!(run, expected);
+    }
+    assert_eq!(reflex_streak([pad, [f64::NAN; 6]], 0.1, 0.5, run), None);
+    assert_eq!(reflex_streak([pad, pad], 0.1, f64::INFINITY, run), None);
+}
+
+#[test]
+fn reflex_is_independent_of_force_unit_scale_and_shear_sign() {
+    use emb_dynamics::contact::reflex_streak;
+    for s in [1e-200, 1., 1e200] {
+        let p = [4. * s, -3. * s, -4. * s, 0., 0., 0.];
+        assert_eq!(reflex_streak([p, p], s, 1.2, 0), Some(1));
+        assert_eq!(reflex_streak([p, p], s, 1.3, 0), Some(0));
+    }
+}

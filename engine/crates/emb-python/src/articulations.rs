@@ -2,6 +2,43 @@ use emb_dynamics::{batch_drive, Link, Model, State};
 use pyo3::{exceptions::PyValueError, prelude::*};
 type V = [f64; 3];
 use emb_dynamics::contact::tactile::{shear_ratio, Sensor};
+pub(crate) type ReflexOptions = (u32, u32, u32, u32, f64, f64, u32);
+pub(crate) fn validate_reflex(
+    specs: &SensorSpecs,
+    options: ReflexOptions,
+    count: usize,
+    n: usize,
+    base: &[Vec<f64>],
+    alternate: &[Vec<f64>],
+    loaded: bool,
+) -> PyResult<()> {
+    let (horizon, steps, begin, stop, floor, threshold, confirm) = options;
+    if specs.len() != 2
+        || specs[0].0.iter().any(|i| specs[1].0.contains(i))
+        || !(1..=4096).contains(&horizon)
+        || !(1..=512).contains(&steps)
+        || begin > stop
+        || stop > horizon
+        || loaded != (stop > begin)
+        || !(1..=horizon).contains(&confirm)
+        || !floor.is_finite()
+        || floor <= 0.
+        || !threshold.is_finite()
+        || threshold <= 0.
+        || n == 0
+        || [base, alternate].iter().any(|actions| {
+            actions.len() != count
+                || actions
+                    .iter()
+                    .any(|row| row.len() != n || !row.iter().all(|x| x.is_finite()))
+        })
+    {
+        return Err(PyValueError::new_err(
+            "invalid reflex sensors, schedule, thresholds or joint targets",
+        ));
+    }
+    Ok(())
+}
 pub(crate) type SensorSpecs = Vec<(Vec<usize>, V, [f64; 4])>;
 pub(crate) fn build_sensors(specs: SensorSpecs, count: usize) -> PyResult<Vec<Sensor>> {
     if specs.is_empty() || specs.len() > 256 {
@@ -339,6 +376,61 @@ pub struct ContactBatch {
 }
 #[pymethods]
 impl ContactBatch {
+    #[pyo3(signature=(specs,base,alternate,loads,options))]
+    fn reflex(
+        &mut self,
+        py: Python<'_>,
+        specs: SensorSpecs,
+        base: Vec<Vec<f64>>,
+        alternate: Vec<Vec<f64>>,
+        loads: Option<Vec<Vec<[f64; 6]>>>,
+        options: ReflexOptions,
+    ) -> PyResult<(Vec<i32>, usize, usize)> {
+        let count = self.worlds.len();
+        validate_reflex(
+            &specs,
+            options,
+            count,
+            self.worlds[0].state.q.len(),
+            &base,
+            &alternate,
+            loads.is_some(),
+        )?;
+        let sensors = build_sensors(specs, self.worlds[0].part_count())?;
+        let (horizon, steps, begin, stop, floor, threshold, confirm) = options;
+        let mut next = self.clone();
+        let mut triggers = vec![-1; count];
+        let mut streak = vec![0; count];
+        let mut actions = base;
+        py.allow_threads(|| -> Result<(), String> {
+            for k in 0..horizon {
+                for (i, w) in next.worlds.iter().enumerate() {
+                    let row = w.sense(&sensors)?;
+                    streak[i] = emb_dynamics::contact::reflex_streak(
+                        [row[0], row[1]],
+                        floor,
+                        threshold,
+                        streak[i],
+                    )
+                    .ok_or("invalid tactile sample")?;
+                    if triggers[i] < 0 && streak[i] >= confirm {
+                        triggers[i] = k as i32;
+                        actions[i].clone_from(&alternate[i]);
+                    }
+                }
+                let external = if k >= begin && k < stop {
+                    loads.as_deref()
+                } else {
+                    None
+                };
+                next.advance_efforts(&actions, steps as usize, None, external)?;
+            }
+            Ok(())
+        })
+        .map_err(PyValueError::new_err)?;
+        *self = next;
+        Ok((triggers, 0, 0))
+    }
     fn camera_rows(&self, indices: Vec<usize>) -> PyResult<CameraRows> {
         check_selection(&indices, self.worlds.len())?;
         let tick = self.worlds[indices[0]].state.tick;

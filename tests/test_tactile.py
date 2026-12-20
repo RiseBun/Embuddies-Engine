@@ -89,7 +89,65 @@ def rollout(test,cuda):
     return stats
 
 
+def reflex(test,cuda):
+    w = ContactWorld(fixture(.8),3,2,cuda=cuda)
+    base = [[0,.019,.019]]*3
+    alternate = [[0,.024,.024],[0,.025,.025],[0,.022,.022]]
+    w.step(base,200,observe=False)
+    start = w.snapshot()
+    before = w.observe()
+    load = [{"payload":[0,9,0,0,0,0]}, {}, {"payload":[0,-10,0,0,0,0]}]
+    for interval,confirm in ((5,1),(17,2)):
+        w.restore(start)
+        triggers = [-1]*3
+        streak = [0]*3
+        for i in range(8):
+            ratios = pad_shear_ratios(w.sense(PADS))
+            for j,r in enumerate(ratios):
+                streak[j] = streak[j]+1 if r is not None and r>=.3 else 0
+                if streak[j]>=confirm and triggers[j]<0:
+                    triggers[j] = i
+            w.step([alternate[j] if k>=0 else base[j] for j,k in enumerate(triggers)],
+                   interval,wrenches=load if 1<=i<6 else None,observe=False)
+        expected = w.observe()
+        test.assertEqual(triggers,[1+confirm,-1,1+confirm])
+        w.restore(start)
+        result = w.tactile_reflex(PADS,base,alternate,8,interval,threshold=.3,
+                                  confirm=confirm,wrenches=load,window=(1,6))
+        test.assertEqual(result["trigger_indices"],triggers)
+        test.assertEqual(result["trigger_download_bytes"],24 if cuda else 0)
+        test.assertEqual(w.observe(),expected)
+    w.restore(start)
+    for kw in (dict(threshold=0),dict(floor=float("nan")),dict(confirm=0),
+               dict(wrenches=load,window=(1,9)),dict(window=(1,3))):
+        with test.assertRaises(ValueError):
+            w.tactile_reflex(PADS,base,alternate,8,5,**kw)
+    for sensors in ([PADS[0]]*2,PADS[:1]):
+        with test.assertRaises(ValueError):
+            w.tactile_reflex(sensors,base,alternate,8)
+    with test.assertRaises(ValueError):
+        w.tactile_reflex(PADS,base,alternate[:-1],8)
+    for i in (0,1,6,7):
+        with test.assertRaises((RuntimeError,ValueError)):
+            w.tactile_reflex(PADS,base,alternate,8,5,window=(i,i+1),
+                             wrenches=[{},{"payload":[0,0,0,0,0,1e10]},{}])
+        test.assertEqual(w.observe(),before)
+    # Reuse the live buffers without a host upload after the failed rollout.
+    check = w.tactile_reflex(PADS,base,alternate,3,5)
+    test.assertEqual(check["trigger_indices"],[-1]*3)
+    live = w.observe()
+    w.restore(start)
+    test.assertEqual(live,w.step(base,15))
+
+
 class Tactile(unittest.TestCase):
+    def test_reflex(self):
+        reflex(self,False)
+
+    @unittest.skipUnless(_native.HAS_CUDA_KERNEL, "CUDA kernels not built")
+    def test_cuda_reflex(self):
+        reflex(self,True)
+
     def test_rollout(self):
         rollout(self,False)
 

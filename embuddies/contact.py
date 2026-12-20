@@ -238,6 +238,27 @@ class ContactWorld:
                 loads.append(row)
         return loads
 
+    def tactile_reflex(self, sensors, controls, alternate, horizon, steps=1, *,
+                       floor=.1, threshold=.5, confirm=1,
+                       wrenches=None, window=None):
+        """Latch alternate joint targets on sustained shear at two loaded pads.
+
+        Each pad uses local +X for compression. The controller samples before
+        each command and acts independently in every world. An optional
+        constant disturbance is active on a half-open interval of commands.
+        Trigger indices are zero-based, with -1 for worlds that never switch.
+        """
+        if window is None:
+            window = (0, horizon if wrenches is not None else 0)
+        begin, stop = window
+        if any(type(x) is not int or x<0 for x in (begin,stop,horizon,steps,confirm)):
+            raise ValueError("expected nonnegative integer control indices")
+        options = (horizon,steps,begin,stop,floor,threshold,confirm)
+        hits, events, state = self._batch.reflex(self._sensor_specs(sensors),controls,
+                                                alternate,self._loads(wrenches),options)
+        return dict(trigger_indices=hits, trigger_download_bytes=events,
+                    state_download_bytes=state)
+
     def tactile_rollout(self, sensors, policy, horizon, steps=1, *, disturbances=None):
         """Advance atomically using only pre-action tactile readings.
 

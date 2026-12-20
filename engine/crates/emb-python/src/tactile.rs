@@ -26,16 +26,17 @@ impl Drop for Transaction<'_> {
     }
 }
 impl Device {
-    fn prepare_sensors(&mut self, frames: &[SensorFrame], bytes: usize) -> ResultD<Handle> {
+    fn prepare_sensors(
+        &mut self,
+        frames: &[SensorFrame],
+        bytes: usize,
+        name: &std::ffi::CStr,
+    ) -> ResultD<Handle> {
         let _ctx = self.enter()?;
         let mut handle = null_mut();
         unsafe {
             self.api.check(
-                (self.api.cuModuleGetFunction)(
-                    &mut handle,
-                    self.module,
-                    c"gather_tactile".as_ptr(),
-                ),
+                (self.api.cuModuleGetFunction)(&mut handle, self.module, name.as_ptr()),
                 "resolve tactile kernel",
             )?;
             for (slot, size) in [
@@ -188,7 +189,7 @@ impl CudaContacts {
             .gpu
             .get_mut()
             .unwrap()
-            .prepare_sensors(&frames, bytes)
+            .prepare_sensors(&frames, bytes, c"gather_tactile")
             .map_err(PyRuntimeError::new_err)?;
         let mut tx = Transaction {
             batch: self,
@@ -232,5 +233,153 @@ impl CudaContacts {
         tx.batch.tick = end;
         tx.advanced = false;
         Ok((sample_bytes, bytes))
+    }
+}
+
+impl CudaContacts {
+    pub(super) fn reflex_run(
+        &mut self,
+        py: Python<'_>,
+        specs: SensorSpecs,
+        base: Vec<Vec<f64>>,
+        alternate: Vec<Vec<f64>>,
+        loads: Option<Vec<Vec<Wrench>>>,
+        options: crate::articulations::ReflexOptions,
+    ) -> PyResult<(Vec<i32>, usize, usize)> {
+        let (horizon, steps, begin, stop, floor, threshold, confirm) = options;
+        let count = self.state.len() / self.stride;
+        crate::articulations::validate_reflex(
+            &specs,
+            options,
+            count,
+            self.n,
+            &base,
+            &alternate,
+            loads.is_some(),
+        )?;
+        let end = self
+            .tick
+            .checked_add(horizon as u64 * steps as u64)
+            .ok_or_else(|| PyValueError::new_err("tick overflow"))?;
+        let frames = build_sensors(specs, self.parts)?
+            .iter()
+            .map(|s| s.device_frame())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(PyValueError::new_err)?;
+        let (mut commands, load_count) = self.pack(base, steps, None, loads)?;
+        let extra = commands.len();
+        commands.extend(alternate.into_iter().flatten());
+        let offset = commands.len();
+        commands.resize(offset + count, -1.);
+        commands.resize(offset + 2 * count, 0.);
+        if commands.len() > self.state.len() || extra > u32::MAX as usize {
+            return Err(PyValueError::new_err("invalid reflex command width"));
+        }
+        let bytes = self.state.len() * 8;
+        let (n, dt) = (self.n as u32, self.dt);
+        let mut tx = Transaction {
+            batch: self,
+            advanced: false,
+        };
+        let (state, indices) = py
+            .allow_threads(|| -> ResultD<_> {
+                let gpu = tx.batch.gpu.get_mut().map_err(|_| "GPU lock")?;
+                let _ctx = gpu.enter()?;
+                gpu.prepare_sensors(&frames, bytes, c"tactile_reflex")
+                    .and_then(|kernel| {
+                        let mut indices = vec![-1.0_f64; count];
+                        let mut next = vec![0.0_f64; bytes / 8];
+                        let worlds = count as u32;
+                        let extra = extra as u32;
+                        let api = gpu.api.clone();
+                        unsafe {
+                            api.check(
+                                (api.cuMemcpyHtoD_v2)(
+                                    gpu.buffers[3],
+                                    commands.as_ptr().cast(),
+                                    commands.len() * 8,
+                                ),
+                                "upload reflex commands",
+                            )?;
+                            for index in 0..horizon {
+                                let mut args = [
+                                    std::ptr::addr_of!(gpu.buffers[1])
+                                        .cast_mut()
+                                        .cast::<c_void>(),
+                                    std::ptr::addr_of!(gpu.buffers[LAYOUT]).cast_mut().cast(),
+                                    std::ptr::addr_of!(gpu.buffers[3]).cast_mut().cast(),
+                                    std::ptr::addr_of!(worlds).cast_mut().cast(),
+                                    std::ptr::addr_of!(n).cast_mut().cast(),
+                                    std::ptr::addr_of!(gpu.stride).cast_mut().cast(),
+                                    std::ptr::addr_of!(dt).cast_mut().cast(),
+                                    std::ptr::addr_of!(extra).cast_mut().cast(),
+                                    std::ptr::addr_of!(index).cast_mut().cast(),
+                                    std::ptr::addr_of!(floor).cast_mut().cast(),
+                                    std::ptr::addr_of!(threshold).cast_mut().cast(),
+                                    std::ptr::addr_of!(confirm).cast_mut().cast(),
+                                ];
+                                api.check(
+                                    (api.cuLaunchKernel)(
+                                        kernel,
+                                        worlds.div_ceil(128),
+                                        1,
+                                        1,
+                                        128,
+                                        1,
+                                        1,
+                                        0,
+                                        null_mut(),
+                                        args.as_mut_ptr(),
+                                        null_mut(),
+                                    ),
+                                    "run tactile reflex",
+                                )?;
+                                let k = if index >= begin && index < stop {
+                                    load_count
+                                } else {
+                                    0
+                                };
+                                gpu.launch_loaded(worlds, n, steps, dt, k)?;
+                                gpu.buffers.swap(1, 2);
+                                if !tx.advanced {
+                                    gpu.buffers.swap(2, BACKUP);
+                                    tx.advanced = true;
+                                }
+                            }
+                            api.check(
+                                (api.cuMemcpyDtoH_v2)(
+                                    indices.as_mut_ptr().cast(),
+                                    gpu.buffers[3] + (offset * 8) as u64,
+                                    count * 8,
+                                ),
+                                "download reflex triggers",
+                            )?;
+                            api.check(
+                                (api.cuMemcpyDtoH_v2)(
+                                    next.as_mut_ptr().cast(),
+                                    gpu.buffers[1],
+                                    bytes,
+                                ),
+                                "download reflex state",
+                            )?;
+                        }
+                        if indices.iter().any(|&i| {
+                            !i.is_finite() || i < -1. || i >= horizon as f64 || i.fract() != 0.
+                        }) || !next.iter().all(|v| v.is_finite())
+                        {
+                            return Err("invalid reflex state or sensor sample".into());
+                        }
+                        Ok((
+                            next,
+                            indices.into_iter().map(|i| i as i32).collect::<Vec<_>>(),
+                        ))
+                    })
+            })
+            .map_err(PyRuntimeError::new_err)?;
+        tx.batch.state = state;
+        tx.batch.tick = end;
+        tx.batch.last_read = bytes + count * 8;
+        tx.advanced = false;
+        Ok((indices, count * 8, bytes))
     }
 }

@@ -73,6 +73,7 @@ fn main() {
     }
     assert!(ptx.contains(".entry gather_joints("));
     assert!(ptx.contains(".entry gather_tactile("));
+    assert!(ptx.contains(".entry tactile_reflex("));
     assert!(ptx.contains(".entry actor_step("));
     assert!(ptx.contains(".entry ppo_step("));
     assert!(ptx.contains(".entry ppo_bridge("));

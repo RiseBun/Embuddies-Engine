@@ -644,3 +644,57 @@ paired measurements of full-state and sensor-only transfers. Add
 --reference grip.json to check sampled readings, triggers and final
 positions against the previous grip_disturbance.py --cuda audit.
 A smaller transfer volume does not imply lower end-to-end latency.
+
+### Native paired-pad reflex
+
+For repeated two-target decisions, use the built-in controller instead
+of a Python callback. Both backends execute the same Rust threshold rule.
+CUDA runs one decision thread per world before each physics interval.
+The Rust host dispatches the kernels, with no interleaved host decisions,
+sensor transfers, policy calls, or command uploads. This is a specific
+latched contact rule, not an arbitrary policy compiler.
+
+```python
+from embuddies.contact import ContactWorld
+from embuddies.cuda_contact_audit import fixture
+
+world = ContactWorld(fixture(.8), count=2, cuda=True)
+base = [[0., .019, .019]] * 2
+strong = [[0., .025, .025]] * 2
+world.step(base, 200, observe=False)
+pads = [dict(body="left", quat=[0,0,0,1]), dict(body="right")]
+result = world.tactile_reflex(
+    pads, base, strong, horizon=20, steps=5,
+    floor=.1, threshold=.5, confirm=2,
+    wrenches=[{"payload": [0,9,0,0,0,0]}, {}], window=(1, 11))
+print(result["trigger_indices"])
+```
+
+Supply two nonoverlapping sensor selections with fixed world transforms
+and two finite target arrays of shape [worlds, joints]. The local +X
+axis on each pad points along its compressive reaction. Each decision
+uses the last completed tick. Both pads must reach floor N and at least
+one must reach the shear/normal threshold. The count resets on any miss.
+Once confirm consecutive decisions meet the condition, the alternate
+target applies immediately for the rest of that call in that world.
+Each new call starts with the base target and a fresh counter. No target
+pose, applied disturbance, or friction coefficient is a policy input.
+The trigger list contains the zero-based command index or -1.
+
+The optional constant wrench batch applies over the half-open command
+interval [begin, stop), or the full horizon if window is omitted.
+The same step and horizon limits apply as for tactile_rollout. GPU
+commands include an alternate target table, a latch and a counter per
+world. The device returns only the first trigger index per world and
+the complete final state. Invalid intermediate readings are latched as
+errors and the entire batch rolls back. CPU uses a private batch.
+The generic callback path remains available for variable commands,
+moving disturbances, observation logging, and custom policy logic.
+
+The audit_tactile.py benchmark now rotates through three paths with
+six measured rounds after warm-up. It checks exact final observations
+and trigger equivalence for all three. Only the two host-decision paths
+return full sensor histories. The device decision path has no trace
+download. Timing excludes restoring the initial snapshot, and includes
+controller setup, Python work and simulation. Transfer counts cover
+payload from GPU to host only.
