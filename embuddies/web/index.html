@@ -70,7 +70,7 @@
 <p>允许短暂越界。时间常数至少为两倍步长。</p></div>
 <button class="wide" id="save-limit">保存关节限位</button></details></section>
 <section id="response" hidden><h2>接触模型</h2>
-<label>法向响应<select id="law"><option value="rigid">刚性</option><option value="soft">弹簧阻尼</option><option value="relax">时间常数</option></select></label>
+<label>接触响应<select id="law"><option value="rigid">刚性</option><option value="soft">弹簧阻尼</option><option value="relax">时间常数</option><option value="pyramid">四向摩擦 · 柔顺</option></select></label>
 <div id="relaxation" hidden>
 <label>时间常数 · s<input type="number" id="tau" step="any"></label>
 <label>阻尼比<input type="number" id="ratio" min="0.5" step="any"></label>

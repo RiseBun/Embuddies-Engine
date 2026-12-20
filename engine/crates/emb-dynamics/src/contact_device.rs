@@ -95,11 +95,12 @@ impl World {
         }
         let mut x = self.state.q.clone();
         x.extend(&self.state.v);
-        // The sign bit distinguishes relaxation from a positive spring.
+        // Negative time selects relaxation. Negative ratio selects its pyramid variant.
         x.extend(match self.compliance {
             Response::Rigid => [0.; 2],
             Response::Spring(kd) => kd,
             Response::Relaxation(t, r) => [-t, r],
+            Response::Pyramid(t, r) => [-t, -r],
         });
         x.extend([self.bodies.len() as f64, self.contacts.len() as f64]);
         for (b, m) in self.bodies.iter().zip(self.mounts.iter()) {
@@ -164,7 +165,9 @@ fn simulate(
     }
     let k = x[2 * n];
     let d = x[2 * n + 1];
-    let compliance = if k < 0. {
+    let compliance = if k < 0. && d < 0. {
+        Response::Pyramid(-k, -d)
+    } else if k < 0. {
         Response::Relaxation(-k, d)
     } else if k > 0. {
         Response::Spring([k, d])

@@ -499,3 +499,44 @@ fn stop_impulse_is_balanced_by_external_contact() {
         assert!((impulse - 9.).abs() < 1e-9, "{impulse}");
     }
 }
+
+#[test]
+fn pyramid_holds_symmetric_support_without_drift() {
+    let object = block([0., 0., 0.05], [0.05; 3], 0.2);
+    let make = || World::new(model(vec![]), vec![floor(), object.clone()]).unwrap();
+    assert!(make().with_pyramid(0.001, 1.).is_err());
+    assert!(make().with_pyramid(0.02, f64::NAN).is_err());
+    let mut w = make().with_pyramid(0.02, 1.).unwrap();
+    w.advance(&[], 400).unwrap();
+    let p = w.bodies()[1].p;
+    assert!(p[0].abs() + p[1].abs() < 1e-10);
+    assert!(p[2] < 0.05 && p[2] > 0.0495);
+    let z = w.contacts.iter().map(|c| c.impulse[2]).sum::<f64>();
+    assert!((z - 0.001962).abs() < 1e-7);
+}
+
+#[test]
+fn pyramid_cone_and_zero_friction() {
+    for mu in [0., 0.4] {
+        let mut ground = floor();
+        ground.friction = 0.;
+        let mut object = block([0., 0., 0.0499], [0.05; 3], 0.2);
+        object.friction = mu;
+        object.v = [1., -0.4, 0.];
+        let mut w = World::new(model(vec![]), vec![ground, object])
+            .unwrap()
+            .with_pyramid(0.02, 1.)
+            .unwrap();
+        w.advance(&[], 1).unwrap();
+        assert!(!w.contacts.is_empty());
+        for c in &w.contacts {
+            let [x, y, z] = c.impulse;
+            assert!(z >= 0. && x.abs() + y.abs() <= mu * z + 1e-12);
+        }
+        if mu == 0. {
+            assert_eq!(w.bodies()[1].v[0], 1.);
+        } else {
+            assert!(w.bodies()[1].v[0] < 1.);
+        }
+    }
+}

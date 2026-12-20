@@ -193,6 +193,7 @@ struct Constraint {
     rows: [Row; 3],
     island: usize,
     tangent_step: f64,
+    pyramid: Pyramid,
     lambda: V,
     mu: f64,
     bias: f64,
@@ -427,6 +428,11 @@ impl World {
         self.compliance = Response::Relaxation(time, ratio);
         Ok(self)
     }
+    pub fn with_pyramid(self, time: f64, ratio: f64) -> Result<Self, &'static str> {
+        let mut world = self.with_relaxation(time, ratio)?;
+        world.compliance = Response::Pyramid(time, ratio);
+        Ok(world)
+    }
     pub fn initial_penetration(&self) -> f64 {
         let shapes = self.shapes();
         let mut depth = 0.0_f64;
@@ -526,8 +532,10 @@ enum Response {
     Rigid,
     Spring([f64; 2]),
     Relaxation(f64, f64),
+    Pyramid(f64, f64),
 }
 include!("broadphase.rs");
+include!("pyramid.rs");
 // The tangent update is a projected gradient step on a circular Coulomb
 // cone. Use one scalar step for the whole tangent plane.
 // Per-axis scaling before radial projection makes sliding depend on the
@@ -685,6 +693,7 @@ fn resolve(
     constraints: &mut SceneList<Constraint, MAX_HITS>,
 ) -> Result<(), &'static str> {
     let h = m.dt;
+    let pyramidal = matches!(compliance, Response::Pyramid(..));
     for b in bodies.iter_mut() {
         if b.mass > 0. {
             b.v = add(b.v, mul(m.gravity, h))
@@ -696,6 +705,25 @@ fn resolve(
         let impact = event != 0;
         if impact && !q.is_empty() {
             m.factor(q, v, ctrl, effort, f, l, scratch)?;
+        }
+        // Acceleration constraints use the undamped mass matrix. Integrate
+        // the resulting net joint impulse implicitly after the solve.
+        let mut initial = [0.; STOP_CAPACITY];
+        let implicit = pyramidal && !impact && !q.is_empty() && m.stops(q, true) == 0;
+        if implicit {
+            for k in 0..v.len() {
+                v[k] -= h * scratch[k];
+                initial[k] = v[k];
+            }
+            let raw = Equations {
+                dt: 0.,
+                links: m.links,
+                gravity: m.gravity,
+            };
+            raw.factor(q, v, ctrl, effort, f, l, scratch)?;
+            for k in 0..v.len() {
+                v[k] += h * scratch[k];
+            }
         }
         place(bodies, mounts, f, shapes);
         constraints.clear();
@@ -717,9 +745,59 @@ fn resolve(
                     }
                     // Implicit Kelvin-Voigt normal response. Use the accumulated
                     // impulse in the residual so iterations do not harden the spring.
+                    let mut pyramid = Pyramid::default();
+                    let friction = if pyramidal {
+                        bodies[a].friction.max(bodies[b].friction)
+                    } else {
+                        root64(bodies[a].friction * bodies[b].friction)
+                    };
                     let (bias, softness) = match compliance {
                         Response::Spring([k, d]) => {
                             (depth * k / (d + h * k), 1. / (h * (d + h * k)))
+                        }
+                        Response::Pyramid(time, ratio) => {
+                            // For box pairs use distance to the shared contact
+                            // mid-plane. Reports still carry full geometric overlap.
+                            let depth = if !shapes[a].sphere
+                                && !shapes[b].sphere
+                                && !shapes[a].complex()
+                                && !shapes[b].complex()
+                            {
+                                0.5 * depth
+                            } else {
+                                depth
+                            };
+                            let u = (depth * 1000.).min(1.);
+                            let ramp = if u < 0.5 {
+                                2. * u * u
+                            } else {
+                                1. - 2. * (1. - u) * (1. - u)
+                            };
+                            let impedance = 0.90 + 0.05 * ramp;
+                            let scale = 1. / (0.95 * time);
+                            if !impact {
+                                for k in 0..3 {
+                                    let row = &rows[k];
+                                    let gravity = dot(row.dir, m.gravity)
+                                        * ((y.mass > 0.) as u8 as f64 - (x.mass > 0.) as u8 as f64);
+                                    let acc = row
+                                        .j
+                                        .iter()
+                                        .zip(scratch.iter())
+                                        .map(|(j, a)| j * a)
+                                        .sum::<f64>();
+                                    let pre = row.speed(bodies, [i, j], v) - h * (gravity + acc);
+                                    pyramid.target[k] = (1. - 2. * h * scale) * pre;
+                                }
+                                pyramid.target[0] +=
+                                    h * (scale / ratio) * (scale / ratio) * impedance * depth;
+                            }
+                            let mass = inverse_weight(m, f, l, x) + inverse_weight(m, f, l, y);
+                            let mu2 = friction * friction;
+                            (
+                                0.,
+                                2. * mu2 * (1. + mu2) * mass * (1. - impedance) / impedance,
+                            )
                         }
                         Response::Relaxation(time, ratio) => {
                             // Normal acceleration target. Undo the free bodies' gravity kick;
@@ -754,7 +832,8 @@ fn resolve(
                         island: 0,
                         tangent_step: tangent_step(&rows[1], &rows[2]),
                         rows,
-                        mu: root64(bodies[a].friction * bodies[b].friction),
+                        mu: friction,
+                        pyramid,
                         lambda: [0.; 3],
                         bias: if impact { 0. } else { bias },
                         softness,
@@ -789,7 +868,22 @@ fn resolve(
         let mut stop_impulses = [0.; STOP_CAPACITY];
         let extended = islands(constraints, mounts, bodies);
         let mut active = [u64::MAX; WORDS];
-        for sweep in 0..if stops == 0 { 96 } else { 256 } {
+        if pyramidal {
+            prepare_edges(constraints);
+        }
+        let rounds = if stops != 0 {
+            256
+        } else if pyramidal {
+            192
+        } else {
+            96
+        };
+        for sweep in 0..rounds {
+            let momentum = if sweep + 1 == rounds {
+                0.
+            } else {
+                sweep as f64 / (sweep + 3) as f64
+            };
             let mut next = [0u64; WORDS];
             for c in constraints.iter_mut() {
                 let word = c.island / 64;
@@ -800,6 +894,12 @@ fn resolve(
                 let mut change = 0f64;
                 let previous = c.lambda;
                 let pair = [mounts[c.hit.a].owner, mounts[c.hit.b].owner];
+                if pyramidal {
+                    if solve_edges(c, bodies, pair, v, momentum) > 1e-12 {
+                        next[word] |= bit;
+                    }
+                    continue;
+                }
                 let r = &c.rows[0];
                 let old = c.lambda[0];
                 c.lambda[0] = (old
@@ -823,6 +923,17 @@ fn resolve(
                     next[word] |= bit;
                 }
             }
+            if pyramidal {
+                for c in constraints.iter_mut() {
+                    if active[c.island / 64] & (1u64 << (c.island % 64)) == 0 {
+                        continue;
+                    }
+                    let pair = [mounts[c.hit.a].owner, mounts[c.hit.b].owner];
+                    for k in 0..3 {
+                        c.rows[k].apply(bodies, pair, v, c.pyramid.delta[k]);
+                    }
+                }
+            }
             if stops != 0
                 && m.project_stops(q, v, l, scratch, stops, &mut stop_impulses, &goals)? > 1e-12
             {
@@ -834,7 +945,7 @@ fn resolve(
                         next[c.island / 64] |= 1u64 << (c.island % 64);
                     }
                 }
-                if sweep == 255 {
+                if sweep + 1 == rounds {
                     return Err("contact and joint stops did not converge");
                 }
                 active = next;
@@ -847,6 +958,29 @@ fn resolve(
         }
         if stops != 0 {
             m.enforce_stops(q, v, l, scratch, false)?;
+        }
+        if implicit {
+            // (M+hD)^-1 M dv = dv - (M+hD)^-1 hD dv.
+            m.factor(q, &initial[..v.len()], ctrl, effort, f, l, scratch)?;
+            let mut rhs = vec![0.; v.len()];
+            for (k, link) in m.links.iter().enumerate() {
+                let master = link.coupled.unwrap_or(k);
+                let target = bound(ctrl[master], link.limits[0], link.limits[1]);
+                let drive =
+                    link.kp * (target - q[k]) - link.kd * initial[k] + effort.map_or(0., |u| u[k]);
+                let d = link.damping
+                    + if drive.abs() < link.effort {
+                        link.kd
+                    } else {
+                        0.
+                    };
+                rhs[master] += h * d * (v[master] - initial[master]);
+            }
+            let correction = backsolve(l, rhs);
+            for k in 0..v.len() {
+                v[k] -= correction[k];
+            }
+            m.sync_followers(q, v);
         }
         if !impact {
             contacts.clear();

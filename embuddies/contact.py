@@ -111,8 +111,12 @@ def compile_contact(scene):
     links = mechanism(dict(bodies=robot))[1][1] if robot else []
     params = scene.get("contact_response")
     compliance = [0.,0.]
-    if isinstance(params,dict) and set(params) == {"time_constant","damping_ratio"}:
-        compliance = [float(params["time_constant"]),float(params["damping_ratio"]),1.]
+    keys = {"time_constant", "damping_ratio"}
+    pyramid = (isinstance(params, dict) and params.get("cone") == "pyramid"
+               and set(params) == keys | {"cone"})
+    if pyramid or (isinstance(params, dict) and set(params) == keys):
+        compliance = [float(params["time_constant"]), float(params["damping_ratio"]),
+                      2. if pyramid else 1.]
         if not np.isfinite(compliance).all() or compliance[0] < 2*dt or compliance[1] < .5:
             raise ValueError("expected time_constant >= two timesteps and damping_ratio >= 0.5")
     elif params is not None:

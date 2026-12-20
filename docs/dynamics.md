@@ -373,3 +373,34 @@ DIR with MuJoCo installed for the second command only. The comparison starts
 with matched velocities after an impulse and measures two constant-inertia
 axes over 200 ticks of 10 microseconds without external collisions. It does
 not establish parity for changing inertia, loaded arms or grasping.
+
+## Four-direction friction (optional)
+
+For compliant contacts with an anisotropic friction pyramid, set
+
+```python
+scene["contact_response"] = dict(cone="pyramid", time_constant=0.02, damping_ratio=1.0)
+```
+
+or call Rust `World::with_pyramid(0.02, 1.0)` on a contact world. Studio
+exposes the same setting in its native contact panel. Omit the whole
+contact_response field to keep the rigid circular cone. Omit just cone to
+keep the existing relaxation law with circular tangential projection.
+
+Both host and device use four nonnegative impulses along n ± mu t1 and
+n ± mu t2. They share a simultaneous projected gradient update with
+extrapolation, a conservative per-island trace bound and a final projection.
+Coefficients combine by maximum, unlike the geometric mean in the circular
+law. Rotation of the tangent frame changes the pyramid. Box pairs measure
+compliance to the manifold mid-plane while observations keep full depth.
+Inertia weights use current COM mobility. For unconstrained joints the
+acceleration solve precedes implicit damping. With active stops the solver
+uses the joint solver's damped mass for both sets of constraints.
+
+This mode has a higher compute cost, finite iteration budget and discrete
+collision detection. It does not guarantee fewer errors at incipient slip.
+Use rigid mode for swept impact tests. Contact forces here cannot establish
+hardware grip safety. Run scripts/compare_cuda_contacts.py DIR/sweep.json
+in a reference install and scripts/compare_pyramid.py DIR/sweep.json in
+the native install. The latter reads the baseline, checks CPU/GPU parity and
+split-step snapshot replay, and saves all paired heights to DIR/pyramid.json.

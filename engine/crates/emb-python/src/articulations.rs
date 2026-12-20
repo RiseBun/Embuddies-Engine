@@ -395,6 +395,7 @@ impl ContactBatch {
                 [0., 0.] => Ok(w),
                 [k, d] => w.with_compliance(Some([*k, *d])),
                 [time, ratio, 1.] => w.with_relaxation(*time, *ratio),
+                [time, ratio, 2.] => w.with_pyramid(*time, *ratio),
                 _ => Err("invalid contact response"),
             })
             .map_err(PyValueError::new_err)?;

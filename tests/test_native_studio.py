@@ -134,6 +134,14 @@ class NativeStudio(unittest.TestCase):
         self.assertEqual(self.state["nu"],5)
         self.assertEqual(self.get("/file/physics.json").json()["collision_proxies"]["hub1"],"cylinder_48")
 
+    def test_pyramid(self):
+        params = dict(time_constant=.02,damping_ratio=1.,cone="pyramid")
+        self.post("response",dict(response=params))
+        self.assertEqual(self.state["response"],params)
+        self.assertEqual(self.get("/file/physics.json").json()["contact_response"],params)
+        self.post("response",dict(response=dict(params,cone="invalid")),422)
+        self.assertEqual(self.client.get("/state").json()["response"],params)
+
     def test_relaxation(self):
         params = dict(time_constant=.02,damping_ratio=1.)
         self.post("response",dict(response=params))

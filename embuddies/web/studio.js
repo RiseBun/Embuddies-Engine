@@ -112,9 +112,9 @@ function setState(state){
    if(S.limit_joints.some(j=>j.id===prev)) axis.value=prev;
    axis.onchange();
  }
- $('law').value=S.response?.time_constant?'relax':S.response?'soft':'rigid';
+ $('law').value=S.response?.cone==='pyramid'?'pyramid':S.response?.time_constant?'relax':S.response?'soft':'rigid';
  $('law').onchange();
- $('tau').value=S.response?.time_constant??0.02;
+ $('tau').value=S.response?.cone==='pyramid'?'pyramid':S.response?.time_constant??0.02;
  $('ratio').value=S.response?.damping_ratio??1;
  $('stiffness').value=S.response?.stiffness??10000;
  $('damping').value=S.response?.damping??100;
@@ -339,14 +339,16 @@ $('save-limit').onclick=()=>{
 };
 $('law').onchange=()=>{
  $('coefficients').hidden=$('law').value!=='soft';
- $('relaxation').hidden=$('law').value!=='relax';
+ $('relaxation').hidden=!['relax','pyramid'].includes($('law').value);
 };
 $('save-response').onclick=()=>{
  const k=$('stiffness').valueAsNumber,d=$('damping').valueAsNumber,soft=$('law').value==='soft';
- if($('law').value==='relax'){
+ if(['relax','pyramid'].includes($('law').value)){
    const time_constant=$('tau').valueAsNumber,damping_ratio=$('ratio').valueAsNumber;
    if(!(time_constant>0&&damping_ratio>=.5))return message('请检查时间常数与阻尼比');
-   return action('response',{response:{time_constant,damping_ratio}})
+   const response={time_constant,damping_ratio};
+   if($('law').value==='pyramid')response.cone='pyramid';
+   return action('response',{response})
  }
  if(soft&&(!(k>0)||!(d>=0)))return message('请输入正刚度和非负阻尼');
  action('response',{response:soft?{stiffness:k,damping:d}:null})
