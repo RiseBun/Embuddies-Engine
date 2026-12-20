@@ -16,7 +16,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::
     {
         return Err(HELP.into());
     }
-    let scene = emb_world::scene::compile(&fs::read(path)?)?;
+    let scene = emb_world::scene::compile(emb_world::mjcf::read_scene(path)?.as_bytes())?;
     if scene.joints.is_empty() {
         return Err("scene has no articulated coordinates".into());
     }

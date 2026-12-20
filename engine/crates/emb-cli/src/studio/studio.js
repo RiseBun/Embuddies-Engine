@@ -125,7 +125,11 @@ async function change(op,data={},draft=false){
   status(op==='control'?'控制器已切换 · 点击播放':op==='seek'?'物理步进完成':'已更新场景 · 尚未导出');
   if(op==='robot'||op==='load'){
    pivot=null;cam=startCam.slice();
-   if(op==='robot'||data.scene?.urdf){await fit();return true}
+   if(op==='robot'||data.scene?.urdf||data.scene?.mjcf){
+    await fit();
+    if(S.scene?.mjcf?.warnings?.length)status('MJCF · '+S.scene.mjcf.warnings.join(' '));
+    return true
+   }
   }
   await frame(draft);return true
  }catch(e){pause();status(e.message,true);return false}
@@ -184,7 +188,7 @@ el('file').onchange=safe(async()=>{
   await change('load',{scene});
   return;
  }
- if(files.filter(f=>f.name.toLowerCase().endsWith('.urdf')).length!==1)throw Error('选择一个 URDF 和它引用的 OBJ / STL 文件');
+ if(!files.some(f=>/\.(urdf|mjcf|xml)$/i.test(f.name)))throw Error('选择 MJCF 或 URDF 及对应的资源文件');
  const header={rev,files:files.map(({name,size})=>({name,size}))};
  const upload=new Blob([JSON.stringify(header)+'\n',...files]);
  if(upload.size>8*1024*1024)throw Error('模型与网格合计不能超过 8 MiB');

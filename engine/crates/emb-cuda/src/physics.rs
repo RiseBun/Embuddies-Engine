@@ -382,7 +382,7 @@ impl ContactBatch {
             let links = if n == 0 {
                 vec![]
             } else {
-                model.device_links()?
+                model.contact_device_links()?
             };
             if w.state.q.len() != n || links.len() != n || !row.iter().all(|x| x.is_finite()) {
                 return Err("invalid CUDA lane dimensions or state".into());

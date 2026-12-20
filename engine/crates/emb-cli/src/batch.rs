@@ -15,7 +15,7 @@ enum Commands {
     Separate(Vec<Vec<Vec<f64>>>),
 }
 pub fn run(mut args: impl Iterator<Item = OsString>) -> R<()> {
-    let raw = fs::read_to_string(args.next().ok_or(HELP)?)?;
+    let raw = emb_world::mjcf::read_scene(args.next().ok_or(HELP)?)?;
     let data = fs::read(args.next().ok_or(HELP)?)?;
     let controls = match serde_json::from_slice(&data) {
         Ok(xs) => Commands::Shared(xs),

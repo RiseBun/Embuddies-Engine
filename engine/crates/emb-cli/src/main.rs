@@ -1,9 +1,9 @@
 mod batch;
-mod inertia;
 mod capture;
 mod edit;
 #[cfg(feature = "research")]
 mod generate;
+mod inertia;
 mod mesh;
 #[cfg(feature = "research")]
 mod ppo;
@@ -13,12 +13,26 @@ fn main() {
     let mut argv = std::env::args_os().skip(1);
     let first = argv.next();
     match first.as_deref().and_then(|s| s.to_str()) {
+        Some("mjcf") => {
+            if let Err(e) = mjcf(argv) {
+                eprintln!("emb mjcf: {e}");
+                std::process::exit(2)
+            }
+            return;
+        }
         Some("inertia") => {
-            if let Err(e)=inertia::run(argv){eprintln!("{e}");std::process::exit(2)}
+            if let Err(e) = inertia::run(argv) {
+                eprintln!("{e}");
+                std::process::exit(2)
+            }
             return;
         }
         Some("--licenses") => {
-            println!("{}\n{}", include_str!("../../../../THIRD_PARTY.md"), include_str!("../../../../licenses/MuJoCo-3.3.1.txt"));
+            println!(
+                "{}\n{}",
+                include_str!("../../../../THIRD_PARTY.md"),
+                include_str!("../../../../licenses/MuJoCo-3.3.1.txt")
+            );
             return;
         }
         Some("-V" | "--version") => {
@@ -29,7 +43,7 @@ fn main() {
             return;
         }
         Some("-h" | "--help") => {
-            println!("Embuddies Engine / Native Rust\nRun with no arguments to open the built-in Studio. See --licenses for notices.\nemb desktop [--open] [--port N] [--cuda auto|N] [--cuda-physics N]\nemb studio SCENE.json [--open] [--actions FILE]\nCommands: inertia simulate batch capture edit urdf urdf-normalize mesh mass");
+            println!("Embuddies Engine / Native Rust\nRun with no arguments to open the built-in Studio. See --licenses for notices.\nemb desktop [--open] [--port N] [--cuda auto|N] [--cuda-physics N]\nemb studio SCENE.json [--open] [--actions FILE]\nCommands: mjcf inertia simulate batch capture edit urdf urdf-normalize mesh mass");
             #[cfg(feature = "research")]
             println!("Research: episodes imitate ppo rollout assess (studio --policy DIR or --imitation DIR)");
             return;
@@ -184,4 +198,32 @@ fn main() {
     }
     eprintln!("Unknown native command. Run emb --help for the built-in commands.");
     std::process::exit(2)
+}
+
+fn mjcf(
+    mut args: impl Iterator<Item = std::ffi::OsString>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Write;
+    let usage = "emb mjcf MODEL.xml [NEW_SCENE.json]";
+    let path = args.next().ok_or(usage)?;
+    if path == "--help" {
+        println!("{usage}");
+        return Ok(());
+    }
+    let output = args.next();
+    if args.next().is_some() {
+        return Err(usage.into());
+    }
+    let raw = emb_world::mjcf::from_file(std::path::Path::new(&path))?;
+    let doc: serde_json::Value = serde_json::from_str(&raw)?;
+    for warning in doc["mjcf"]["warnings"].as_array().unwrap() {
+        eprintln!("MJCF: {warning}")
+    }
+    if let Some(out) = output {
+        let mut f = std::fs::File::create_new(out)?;
+        f.write_all(raw.as_bytes())?;
+    } else {
+        println!("{raw}")
+    }
+    Ok(())
 }

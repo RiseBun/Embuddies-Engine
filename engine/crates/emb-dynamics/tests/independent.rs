@@ -1,6 +1,7 @@
 use emb_dynamics::{batch, Link, Model};
 fn slider() -> Link {
     Link {
+        input: None,
         parent: None,
         slide: true,
         offset: [0.; 3],

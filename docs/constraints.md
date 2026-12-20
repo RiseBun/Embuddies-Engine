@@ -10,7 +10,7 @@ Build the engine alone with `cargo build --release --locked -p emb-cli`. To incl
 - The pyramid contact response accepts a positive scene `impratio`. Simulation output reports interval mean normal loads and part forces in newtons. Equality residuals use metres, scalar joint units, or the vector part of the relative error quaternion for angular blocks.
 - Run `python scripts/compare_equalities.py /path/to/emb equalities.json --cuda` for loads and generalized constraints. For weld chains the report includes tip deviations against both compliant welds and a rigidly attached MuJoCo assembly. Only the rigid comparison gates rigid accuracy. See [native migration](native-migration.md).
 - `friction_mix` can be set to `max` to combine sliding coefficients using the larger value. Omit it to retain prior defaults. The pyramid path already takes the larger value. No fixture-specific material fitting is used.
-- The packed contact device row has a new 188-word trailer. Recreate device batches from scenes, and never pass older packed device data to this build.
+- The packed contact device row has a new 191-word trailer. Recreate device batches from scenes, and never pass older packed device data to this build.
 
 ## Compliant bilateral constraints
 

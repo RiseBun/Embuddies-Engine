@@ -75,7 +75,7 @@ The Rust tests independently form the dense P^T M P for cross-tree mimics.
 | core_constraint, solver, island | Coupled rigid and compliant constraints with velocity impulses | Site welds, tendon and flex equalities, global convex solve, island scheduling |
 | collision_driver, collision_convex, collision_sdf | Native primitive and convex contacts | Broader mesh manifolds, height fields and SDF parity |
 | forward, passive, sensor | Semi-implicit stepping, drives, native tactile and cameras | Actuator state dynamics, additional integrators, sensor noise and latency |
-| user, xml, io | Native scene compiler and import paths | MJCF defaults, includes, assets and full model round-trip |
+| user, xml, io | Native scene compiler, URDF and [partial MJCF](mjcf.md) | Full default and asset semantics, floating hierarchies and round-trip |
 | derivative, ray, vis, render | Existing native queries and Studio | Dynamics derivatives, ray and renderer feature parity |
 
 The optional research reference backend remains separate. Do not make

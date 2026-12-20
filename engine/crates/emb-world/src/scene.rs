@@ -304,6 +304,12 @@ pub fn compile(raw: &[u8]) -> R<Scene> {
                         format!("{key}:{index}")
                     });
                     links.push(Link {
+                        input: if let Some(gain) = j.get("input_gain") {
+                            let [lo, hi] = array(j, "control_range", [-f64::MAX, f64::MAX])?;
+                            Some([gain.as_f64().ok_or("invalid input gain")?, lo, hi])
+                        } else {
+                            None
+                        },
                         parent,
                         slide: kind == "slide",
                         offset: if index == 0 {
@@ -392,7 +398,12 @@ pub fn compile(raw: &[u8]) -> R<Scene> {
     if joints.iter().collect::<HashSet<_>>().len() != joints.len() {
         return Err("ambiguous joint names".into());
     }
-    let model = Model::with_virtual_axes(links, dt, [0., 0., -9.81], &virtuals)?;
+    let model = Model::with_virtual_axes(
+        links,
+        dt,
+        array(&doc, "gravity", [0., 0., -9.81])?,
+        &virtuals,
+    )?;
     let world = response(
         World::new(model, bodies)?.with_mounts(mounts)?,
         &doc["contact_response"],

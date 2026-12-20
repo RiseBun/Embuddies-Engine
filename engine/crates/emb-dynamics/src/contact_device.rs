@@ -5,7 +5,7 @@ pub const MAX_COLLIDERS: usize = 512;
 pub const MAX_HITS: usize = 64;
 pub const BODY_WORDS: usize = 43;
 pub const HIT_WORDS: usize = 12;
-const SETTINGS: usize = 4 + MAX_PINS * 23;
+const SETTINGS: usize = 7 + MAX_PINS * 23;
 const FIXED: usize = 96 * 1024;
 const PER_BODY: usize = 704;
 pub fn scratch_bytes(n: usize, stride: usize) -> Option<usize> {
@@ -144,6 +144,7 @@ impl World {
         x.extend([self.max_friction as u8 as f64, self.pins.len() as f64]);
         x.push(self.impratio);
         x.push(self.euler as u8 as f64);
+        x.extend(self.model.gravity);
         for e in self.pins.iter() {
             let p = e.pin;
             x.extend([p.a as f64, p.b.map_or(-1., |i| i as f64)]);
@@ -255,7 +256,7 @@ fn simulate(
     let euler = extra[3] != 0.;
     let mut pins = [Equality::default(); MAX_PINS];
     for i in 0..num {
-        let row = &extra[4 + 23 * i..];
+        let row = &extra[7 + 23 * i..];
         let a = row[0] as usize;
         let b = if row[1] < 0. {
             None
@@ -387,12 +388,7 @@ pub unsafe extern "ptx-kernel" fn advance_contact(
     for j in 0..n {
         links[j] = (*models.add(j)).decode()
     }
-    let m = Equations {
-        pattern: &MassPattern::new(&links[..n]),
-        links: &links[..n],
-        gravity: [0., 0., -9.81],
-        dt,
-    };
+
     let start = i as usize * stride as usize;
     let x = core::slice::from_raw_parts_mut(candidate.add(start), stride as usize);
     if !core::ptr::eq(current, candidate) {
@@ -411,6 +407,12 @@ pub unsafe extern "ptx-kernel" fn advance_contact(
     let Some(bytes) = scratch_bytes(n, stride as usize) else {
         x[0] = f64::NAN;
         return;
+    };
+    let m = Equations {
+        pattern: &MassPattern::new(&links[..n]),
+        links: &links[..n],
+        gravity: triple(x, x.len() - SETTINGS + 4),
+        dt,
     };
     // SAFETY: host and kernel derive the same aligned byte span from the
     // validated joint count and immutable stride, never from device state.

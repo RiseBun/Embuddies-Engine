@@ -1,5 +1,7 @@
 # Embuddies Engine
 
+[Native MJCF import and capture](docs/mjcf.md) · [Gantry example](examples/gantry.xml)
+
 ## Windows 单文件版
 
 双击 `Embuddies.exe` 即可启动。内置的 Rust 仿真与渲染服务只监听本机随机端口，界面由系统浏览器打开。关闭启动窗口或按 Ctrl+C 结束服务。关闭网页不会自动关闭进程。默认使用 CPU，无需安装 Python、Rust 工具链、Blender、MuJoCo、Isaac Lab 或 CUDA Toolkit。

@@ -528,21 +528,22 @@ impl World {
             return Err("invalid target");
         }
         for (link, x) in self.model.links.iter().zip(u) {
-            *x = x.clamp(link.limits[0], link.limits[1]);
+            *x = x.clamp(link.control_limits()[0], link.control_limits()[1]);
         }
         Ok(())
     }
     pub fn drive_limits(&self) -> Vec<[f64; 2]> {
-        self.model.links.iter().map(|link| link.limits).collect()
+        self.model
+            .links
+            .iter()
+            .map(|link| link.control_limits())
+            .collect()
     }
     pub fn valid_target(&self, u: &[f64]) -> bool {
         self.model.links.len() == u.len()
-            && self
-                .model
-                .links
-                .iter()
-                .zip(u)
-                .all(|(link, x)| x.is_finite() && link.limits[0] <= *x && *x <= link.limits[1])
+            && self.model.links.iter().zip(u).all(|(link, x)| {
+                x.is_finite() && link.control_limits()[0] <= *x && *x <= link.control_limits()[1]
+            })
     }
     pub fn part_count(&self) -> usize {
         self.mounts.last().map_or(0, |m| m.part + 1)
@@ -1357,15 +1358,9 @@ fn resolve(
             let mut rhs = vec![0.; v.len()];
             for (k, link) in m.links.iter().enumerate() {
                 let master = link.coupled.unwrap_or(k);
-                let target = bound(ctrl[master], link.limits[0], link.limits[1]);
                 let drive =
-                    link.kp * (target - q[k]) - link.kd * initial[k] + effort.map_or(0., |u| u[k]);
-                let d = link.damping
-                    + if drive.abs() < link.effort {
-                        link.kd
-                    } else {
-                        0.
-                    };
+                    link.drive(ctrl[master], q[k], initial[k]) + effort.map_or(0., |u| u[k]);
+                let d = link.implicit_damping(drive);
                 rhs[master] += h * d * (v[master] - initial[master]);
             }
             let correction = backsolve(m, l, rhs);

@@ -1,0 +1,1042 @@
+//! Native MJCF front end. Resolve includes before defaults, then flatten
+//! body frames into the engine's joint-pivot coordinate convention.
+use emb_geometry::{asset, mass};
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap as Map, BTreeSet as Set, HashMap},
+    fs,
+    path::Path,
+};
+type R<T> = Result<T, String>;
+type Attr = Map<String, String>;
+type V = [f64; 3];
+type Q = [f64; 4];
+const Z: V = [0.; 3];
+const ID: Q = [1., 0., 0., 0.];
+#[derive(Default)]
+struct Node {
+    tag: String,
+    a: Attr,
+    kids: Vec<Node>,
+}
+fn get<'a>(a: &'a Attr, k: &str, d: &'a str) -> &'a str {
+    a.get(k).map_or(d, String::as_str)
+}
+fn req<'a>(a: &'a Attr, k: &str) -> R<&'a str> {
+    a.get(k)
+        .filter(|s| !s.is_empty())
+        .map(String::as_str)
+        .ok_or_else(|| format!("missing {k}"))
+}
+fn numbers(s: &str) -> R<Vec<f64>> {
+    s.split_whitespace()
+        .map(|x| {
+            x.parse::<f64>()
+                .ok()
+                .filter(|x| x.is_finite())
+                .ok_or_else(|| format!("invalid MJCF number {x}"))
+        })
+        .collect()
+}
+fn arr<const N: usize>(a: &Attr, k: &str, d: [f64; N]) -> R<[f64; N]> {
+    match a.get(k) {
+        Some(s) => numbers(s)?
+            .try_into()
+            .map_err(|_| format!("{k} needs {N} values")),
+        None => Ok(d),
+    }
+}
+fn num(a: &Attr, k: &str, d: f64) -> R<f64> {
+    Ok(arr(a, k, [d])?[0])
+}
+fn attrs(a: &Attr, keys: &str) -> R<()> {
+    for k in a.keys() {
+        if !keys.split_whitespace().any(|x| x == k) {
+            return Err(format!("unsupported MJCF attribute {k}"));
+        }
+    }
+    Ok(())
+}
+fn add(a: V, b: V) -> V {
+    std::array::from_fn(|i| a[i] + b[i])
+}
+fn sub(a: V, b: V) -> V {
+    std::array::from_fn(|i| a[i] - b[i])
+}
+fn norm<const N: usize>(a: [f64; N]) -> f64 {
+    a.iter().map(|v| v * v).sum::<f64>().sqrt()
+}
+fn unit<const N: usize>(a: [f64; N]) -> R<[f64; N]> {
+    let l = norm(a);
+    if !(l > 1e-14 && l.is_finite()) {
+        return Err("invalid direction".into());
+    }
+    Ok(a.map(|x| x / l))
+}
+fn mul([a, b, c, d]: Q, [w, x, y, z]: Q) -> Q {
+    [
+        a * w - b * x - c * y - d * z,
+        a * x + b * w + c * z - d * y,
+        a * y + c * w + d * x - b * z,
+        a * z + d * w + b * y - c * x,
+    ]
+}
+fn rot(q: Q, [x, y, z]: V) -> V {
+    let [w, i, j, k] = q;
+    let [_, a, b, c] = mul(mul(q, [0., x, y, z]), [w, -i, -j, -k]);
+    [a, b, c]
+}
+fn align(v: V) -> R<Q> {
+    let [x, y, z] = unit(v)?;
+    if z < -1. + 1e-14 {
+        return Ok([0., 1., 0., 0.]);
+    }
+    unit([1. + z, -y, x, 0.])
+}
+#[derive(Clone, Copy)]
+struct Frame(V, Q);
+impl Frame {
+    fn point(self, x: V) -> V {
+        add(self.0, rot(self.1, x))
+    }
+    fn compose(self, f: Self) -> Self {
+        Frame(self.point(f.0), mul(self.1, f.1))
+    }
+}
+fn frame(a: &Attr, angle: f64) -> R<Frame> {
+    if ["quat", "axisangle", "euler", "zaxis"]
+        .iter()
+        .filter(|k| a.contains_key(**k))
+        .count()
+        > 1
+    {
+        return Err("conflicting orientations".into());
+    }
+    let q = if a.contains_key("axisangle") {
+        let [x, y, z, t] = arr(a, "axisangle", ID)?;
+        let (s, c) = (t * angle * 0.5).sin_cos();
+        let [i, j, k] = unit([x, y, z])?.map(|v| v * s);
+        [c, i, j, k]
+    } else if a.contains_key("euler") {
+        let mut q = ID;
+        for (i, v) in arr(a, "euler", Z)?.into_iter().enumerate() {
+            let (s, c) = (angle * v * 0.5).sin_cos();
+            let mut p = [c, 0., 0., 0.];
+            p[i + 1] = s;
+            q = mul(q, p)
+        }
+        q
+    } else if a.contains_key("zaxis") {
+        align(arr(a, "zaxis", Z)?)?
+    } else {
+        unit(arr(a, "quat", ID)?)?
+    };
+    Ok(Frame(arr(a, "pos", Z)?, q))
+}
+struct Files<'a> {
+    read: &'a dyn Fn(&str) -> R<Vec<u8>>,
+    seen: Set<String>,
+    budget: usize,
+    nodes: usize,
+}
+impl Files<'_> {
+    fn bytes(&mut self, name: &str) -> R<Vec<u8>> {
+        if name.contains([':', '\\'])
+            || Path::new(name).components().any(|c| {
+                !matches!(
+                    c,
+                    std::path::Component::Normal(_) | std::path::Component::CurDir
+                )
+            })
+        {
+            return Err("expected relative MJCF asset path".into());
+        }
+        let bytes = (self.read)(name)?;
+        self.budget = self
+            .budget
+            .checked_sub(bytes.len())
+            .ok_or("MJCF asset budget exceeded")?;
+        Ok(bytes)
+    }
+    fn parse(&mut self, xml: &str, depth: usize) -> R<Node> {
+        if xml.len() > 4 * 1024 * 1024 {
+            return Err("MJCF file exceeds 4 MiB".into());
+        }
+        let doc = roxmltree::Document::parse_with_options(
+            xml,
+            roxmltree::ParsingOptions {
+                nodes_limit: 50000,
+                ..Default::default()
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        self.node(doc.root_element(), depth)
+    }
+    fn node(&mut self, n: roxmltree::Node, depth: usize) -> R<Node> {
+        self.nodes += 1;
+        if depth > 64 || self.nodes > 50000 {
+            return Err("MJCF expansion limit".into());
+        }
+        let mut item = Node {
+            tag: n.tag_name().name().into(),
+            a: n.attributes()
+                .map(|x| (x.name().into(), x.value().into()))
+                .collect(),
+            kids: vec![],
+        };
+        for c in n.children().filter(|c| c.is_element()) {
+            if c.has_tag_name("include") {
+                let file = c.attribute("file").ok_or("missing include file")?;
+                if !self.seen.insert(file.to_string()) || self.seen.len() > 128 {
+                    return Err(format!("duplicate or recursive include {file}"));
+                }
+                let bytes = self.bytes(file)?;
+                let child = self.parse(
+                    std::str::from_utf8(&bytes).map_err(|_| "invalid include UTF-8")?,
+                    depth + 1,
+                )?;
+                item.kids.extend(child.kids)
+            } else {
+                item.kids.push(self.node(c, depth + 1)?)
+            }
+        }
+        Ok(item)
+    }
+}
+type Class = Map<String, Attr>;
+#[derive(Default)]
+struct Compiler {
+    angle: f64,
+    classes: Map<String, Class>,
+    materials: Map<String, [f64; 4]>,
+    meshes: Map<String, Value>,
+    bodies: Vec<Value>,
+    names: Set<String>,
+    joints: Map<String, String>,
+    servos: Map<String, Attr>,
+    warnings: Set<String>,
+    goal: Vec<f64>,
+    locked: Set<usize>,
+    serial: usize,
+    mesh_bytes: usize,
+    frames: Map<String, Frame>,
+}
+fn overlay(a: &mut Attr, b: &Attr) {
+    for keys in [
+        &["quat", "axisangle", "euler", "zaxis"][..],
+        &["fromto", "pos"][..],
+    ] {
+        if keys.iter().any(|k| b.contains_key(*k)) {
+            for k in keys {
+                a.remove(*k);
+            }
+        }
+    }
+    a.extend(b.clone());
+}
+impl Compiler {
+    fn defaults(&mut self, n: &Node, mut class: Class, top: bool) -> R<()> {
+        let name = get(&n.a, "class", if top { "main" } else { "" });
+        if name.is_empty() || top && name != "main" {
+            return Err("invalid default class".into());
+        }
+        for c in n.kids.iter().filter(|c| c.tag != "default") {
+            if !matches!(
+                c.tag.as_str(),
+                "joint"
+                    | "geom"
+                    | "position"
+                    | "motor"
+                    | "velocity"
+                    | "mesh"
+                    | "material"
+                    | "equality"
+            ) {
+                return Err(format!("unsupported default {}", c.tag));
+            }
+            overlay(class.entry(c.tag.clone()).or_default(), &c.a);
+        }
+        if self.classes.insert(name.into(), class.clone()).is_some() {
+            return Err("duplicate default class".into());
+        }
+        for c in n.kids.iter().filter(|c| c.tag == "default") {
+            self.defaults(c, class.clone(), false)?
+        }
+        Ok(())
+    }
+    fn resolve(&self, n: &Node, base: &str) -> R<Attr> {
+        let name = get(&n.a, "class", base);
+        let class = self
+            .classes
+            .get(name)
+            .ok_or_else(|| format!("unknown default class {name}"))?;
+        let key = match n.tag.as_str() {
+            "connect" | "joint_eq" | "weld" => "equality",
+            x => x,
+        };
+        let mut a = class.get(key).cloned().unwrap_or_default();
+        overlay(&mut a, &n.a);
+        Ok(a)
+    }
+    fn axis(&mut self, a: &Attr, key: &str) -> R<Value> {
+        attrs(a,"class name type axis pos range limited damping armature ref stiffness frictionloss group")?;
+        let kind = get(a, "type", "hinge");
+        if !matches!(kind, "hinge" | "slide")
+            || num(a, "ref", 0.)? != 0.
+            || num(a, "stiffness", 0.)? != 0.
+            || num(a, "frictionloss", 0.)? != 0.
+        {
+            return Err(format!("unsupported joint settings for {key}"));
+        }
+        let angle = if kind == "hinge" { self.angle } else { 1. };
+        let limited = match get(a, "limited", "auto") {
+            "true" => true,
+            "false" => false,
+            "auto" => a.contains_key("range"),
+            _ => return Err("invalid limited".into()),
+        };
+        let range = if limited {
+            arr(a, "range", Z2)?.map(|v| v * angle)
+        } else {
+            self.warnings
+                .insert("Unlimited scalar axes use native +/-64 travel bounds.".into());
+            [-64., 64.]
+        };
+        let mut out = json!({"type":kind,"axis":unit(arr(a,"axis",[0.,0.,1.])?)?,"range":range,"damping":num(a,"damping",0.)?,"armature":num(a,"armature",0.)?,"kp":0.});
+        if let Some(name) = a.get("name") {
+            if self.joints.insert(name.clone(), key.into()).is_some() {
+                return Err("duplicate joint name".into());
+            }
+            if let Some(s) = self.servos.remove(name) {
+                attrs(&s,"_mode name joint kp kv class gear forcelimited forcerange ctrllimited ctrlrange group")?;
+                let gear = num(&s, "gear", 1.)?;
+                let (gain, kp, kd) = match s["_mode"].as_str() {
+                    "position" => {
+                        let p = num(&s, "kp", 1.)?;
+                        (p, p, num(&s, "kv", 0.)?)
+                    }
+                    "velocity" => {
+                        let d = num(&s, "kv", 1.)?;
+                        (d, 0., d)
+                    }
+                    _ => (1., 0., 0.),
+                };
+                out["kp"] = json!(kp * gear * gear);
+                out["kd"] = json!(kd * gear * gear);
+                out["input_gain"] = json!(gain * gear);
+                if get(&s, "ctrllimited", "auto") == "true"
+                    || s.contains_key("ctrlrange") && get(&s, "ctrllimited", "auto") != "false"
+                {
+                    out["control_range"] = json!(arr(&s, "ctrlrange", Z2)?);
+                }
+                if s.contains_key("forcerange") && get(&s, "forcelimited", "auto") != "false" {
+                    let [a, b] = arr(&s, "forcerange", Z2)?;
+                    if a != -b {
+                        return Err("asymmetric actuator force".into());
+                    }
+                    out["effort"] = json!(b * gear.abs())
+                }
+            }
+        }
+        let [lo, hi] = if let Some(v) = out.get("control_range") {
+            serde_json::from_value::<[f64; 2]>(v.clone()).map_err(|e| e.to_string())?
+        } else {
+            range
+        };
+        if lo >= hi {
+            return Err("invalid control range".into());
+        }
+        self.goal.push(0f64.clamp(lo, hi));
+        Ok(out)
+    }
+}
+const Z2: [f64; 2] = [0.; 2];
+
+type Piece = (f64, V, [V; 3], Q);
+fn diag([x, y, z]: V) -> [V; 3] {
+    [[x, 0., 0.], [0., y, 0.], [0., 0., z]]
+}
+impl Compiler {
+    fn geom(&mut self, a: Attr, frame0: Frame, owner: usize, dynamic: bool) -> R<Option<Piece>> {
+        attrs(&a,"name class type size rgba material pos quat euler zaxis axisangle fromto density mass friction mesh group condim contype conaffinity")?;
+        if get(&a, "condim", "3") != "3"
+            || get(&a, "contype", "1") != "1"
+            || get(&a, "conaffinity", "1") != "1"
+        {
+            return Err("unsupported contact dimension or filter".into());
+        }
+        let kind = get(
+            &a,
+            "type",
+            if a.contains_key("mesh") {
+                "mesh"
+            } else {
+                "sphere"
+            },
+        );
+        let mut f = frame0.compose(frame(&a, self.angle)?);
+        let dims = numbers(get(&a, "size", ""))?;
+        let r = dims.first().copied().unwrap_or(0.);
+        let mut h = 2. * dims.get(1).copied().unwrap_or(0.);
+        if a.contains_key("fromto") {
+            if !matches!(kind, "cylinder" | "capsule") {
+                return Err("fromto requires cylinder or capsule".into());
+            }
+            let [x, y, z, u, v, w] = arr(&a, "fromto", [0.; 6])?;
+            let d = sub([u, v, w], [x, y, z]);
+            h = norm(d);
+            f = frame0.compose(Frame(add([x, y, z], d.map(|a| a / 2.)), align(d)?));
+        }
+        let color = match a.get("material") {
+            Some(k) => *self
+                .materials
+                .get(k)
+                .ok_or_else(|| format!("unknown material {k}"))?,
+            None => [0.5, 0.5, 0.5, 1.],
+        };
+        let rgba = arr(&a, "rgba", color)?;
+        if !rgba.iter().all(|x| (0.0..=1.).contains(x)) {
+            return Err("invalid color".into());
+        }
+        let friction = numbers(get(&a, "friction", "1"))?;
+        if !(1..=3).contains(&friction.len()) {
+            return Err("invalid friction".into());
+        }
+        let density = num(&a, "density", 1000.)?;
+        if kind == "plane" && owner != 0 {
+            return Err("moving plane unsupported".into());
+        }
+        let mut capsule = None;
+        let mut shape = match kind {
+            "box" if dims.len() == 3 && dims.iter().all(|v| *v > 0.) => {
+                json!({"kind":"box","size":dims.iter().map(|v|2.*v).collect::<Vec<_>>()})
+            }
+            "sphere" if r > 0. => json!({"kind":"sphere","radius":r}),
+            "plane" if !dynamic => {
+                self.warnings
+                    .insert("Plane collision uses a finite 200 m square slab, 0.1 m thick.".into());
+                f.0 = f.point([0., 0., -0.05]);
+                json!({"kind":"box","size":[200.,200.,0.1]})
+            }
+            "cylinder" | "capsule" if r > 0. && h > 0. => {
+                self.warnings
+                    .insert("Cylinder sidewalls use native convex facets.".into());
+                if kind == "capsule" {
+                    self.warnings.insert("Capsules use a cylinder and two spheres for collision with analytical capsule inertia.".into());
+                    let cyl = std::f64::consts::PI * r * r * h;
+                    let ends = 4. / 3. * std::f64::consts::PI * r * r * r;
+                    let m = num(&a, "mass", density * (cyl + ends))?;
+                    let mc = m * cyl / (cyl + ends);
+                    let me = m - mc;
+                    let ix = mc * (3. * r * r + h * h) / 12.
+                        + me * (0.4 * r * r + 0.25 * h * h + 0.375 * h * r);
+                    capsule = Some((m, f.0, diag([ix, ix, (0.5 * mc + 0.4 * me) * r * r]), f.1));
+                }
+                json!({"kind":"cylinder","radius":r,"height":h})
+            }
+            "mesh" => {
+                let key = req(&a, "mesh")?;
+                let mesh = self
+                    .meshes
+                    .get(key)
+                    .ok_or_else(|| format!("missing mesh {key}"))?;
+                self.mesh_bytes += mesh["vertices"].as_array().unwrap().len() * 32
+                    + mesh["faces"].as_array().unwrap().len() * 24;
+                if self.mesh_bytes > 16_000_000 {
+                    return Err("expanded meshes exceed scene budget".into());
+                }
+                self.warnings.insert(
+                    "Mesh collision uses convex hulls. Inferred mesh mass requires a closed mesh."
+                        .into(),
+                );
+                mesh.clone()
+            }
+            _ => return Err(format!("unsupported geometry or dimensions for {kind}")),
+        };
+        self.serial += 1;
+        let key = a
+            .get("name")
+            .cloned()
+            .unwrap_or_else(|| format!("geom_{}", self.serial));
+        shape["id"] = json!(key);
+        shape["rgba"] = json!(rgba);
+        shape["friction"] = json!(friction[0]);
+        shape["pos"] = json!(f.0);
+        shape["quat"] = json!(f.1);
+        shape["density"] = json!(if a.contains_key("mass") { 1. } else { density });
+        let piece = if !dynamic {
+            None
+        } else if capsule.is_some() {
+            capsule
+        } else {
+            let (m, c, t) = mass::compound(std::slice::from_ref(&shape))?;
+            let desired = num(&a, "mass", m)?;
+            let k = desired / m;
+            if a.contains_key("mass") {
+                shape["density"] = json!(k)
+            }
+            Some((desired, c, t.map(|row| row.map(|x| x * k)), ID))
+        };
+        let parts = self.bodies[owner]["parts"].as_array_mut().unwrap();
+        parts.push(shape);
+        if capsule.is_some() {
+            self.locked.insert(owner);
+            for (idx, z) in [-h / 2., h / 2.].into_iter().enumerate() {
+                parts.push(json!({"kind":"sphere","id":format!("{key}_end{idx}"),"radius":r,"rgba":rgba,"friction":friction[0],"pos":f.point([0.,0.,z])}));
+            }
+        }
+        if parts.len() > 512 {
+            return Err("too many collision parts".into());
+        }
+        Ok(piece)
+    }
+    fn walk(
+        &mut self,
+        n: &Node,
+        base: &str,
+        owner: usize,
+        frame0: Frame,
+        moving: bool,
+        pieces: &mut Vec<Piece>,
+    ) -> R<()> {
+        let explicit = n
+            .kids
+            .iter()
+            .filter(|x| x.tag == "inertial")
+            .collect::<Vec<_>>();
+        if explicit.len() > 1 {
+            return Err("duplicate inertial".into());
+        }
+        if let Some(inertia) = explicit.first() {
+            self.locked.insert(owner);
+            let a = &inertia.a;
+            attrs(
+                a,
+                "mass pos quat axisangle euler zaxis diaginertia fullinertia",
+            )?;
+            let f = frame0.compose(frame(a, self.angle)?);
+            let t = if a.contains_key("fullinertia") {
+                if a.contains_key("diaginertia") || f.1 != frame0.1 {
+                    return Err("conflicting fullinertia frame".into());
+                }
+                let [x, y, z, i, j, k] = arr(a, "fullinertia", [0.; 6])?;
+                [[x, i, j], [i, y, k], [j, k, z]]
+            } else {
+                diag(arr(a, "diaginertia", Z)?)
+            };
+            if moving {
+                pieces.push((num(a, "mass", 0.)?, f.0, t, f.1))
+            }
+        }
+        for child in &n.kids {
+            match child.tag.as_str() {
+                "geom" => {
+                    let a = self.resolve(child, base)?;
+                    if let Some(p) = self.geom(a, frame0, owner, moving && explicit.is_empty())? {
+                        pieces.push(p)
+                    }
+                }
+                "body" => self.body(child, base, owner, frame0, moving, pieces)?,
+                "joint" | "freejoint" | "inertial" if n.tag == "body" => {}
+                "camera" | "light" | "site" => {
+                    self.warnings
+                        .insert(format!("{} markers are not imported.", child.tag));
+                }
+                k => return Err(format!("unsupported <{k}> in {}", n.tag)),
+            }
+        }
+        Ok(())
+    }
+    fn body(
+        &mut self,
+        n: &Node,
+        base: &str,
+        owner: usize,
+        parent: Frame,
+        moving: bool,
+        pieces: &mut Vec<Piece>,
+    ) -> R<()> {
+        attrs(
+            &n.a,
+            "name childclass pos quat euler axisangle zaxis gravcomp",
+        )?;
+        let class = get(&n.a, "childclass", base);
+        if !self.classes.contains_key(class) {
+            return Err(format!("unknown childclass {class}"));
+        }
+        let f = parent.compose(frame(&n.a, self.angle)?);
+        self.serial += 1;
+        let name =
+            n.a.get("name")
+                .cloned()
+                .unwrap_or_else(|| format!("body_{}", self.serial));
+        if !self.names.insert(name.clone()) {
+            return Err(format!("duplicate body {name}"));
+        }
+        let mut axes = vec![];
+        for a in &n.kids {
+            if a.tag == "joint" {
+                axes.push(self.resolve(a, class)?)
+            }
+            if a.tag == "freejoint" {
+                attrs(&a.a, "name")?;
+                axes.push(Map::from([("type".into(), "free".into())]))
+            }
+        }
+        if axes.is_empty() {
+            if n.a.contains_key("gravcomp") {
+                return Err("fixed child gravcomp unsupported".into());
+            }
+            return self.walk(n, class, owner, f, moving, pieces);
+        }
+        if self.bodies.len() > 512 {
+            return Err("body limit exceeded".into());
+        }
+        let pivot = arr(&axes[0], "pos", Z)?;
+        let kind = get(&axes[0], "type", "hinge");
+        let free = matches!(kind, "free" | "ball");
+        let joint = if free {
+            attrs(&axes[0], "type pos name class")?;
+            if moving || axes.len() != 1 || kind == "free" && pivot != Z {
+                return Err("free and ball joints require an independent root".into());
+            }
+            if kind == "ball" {
+                json!({"type":"ball","anchor":pivot})
+            } else {
+                json!({"type":"free"})
+            }
+        } else {
+            let mut list = vec![];
+            for (i, a) in axes.iter().enumerate() {
+                if arr(a, "pos", Z)? != pivot {
+                    return Err("compound joints need a common pivot".into());
+                }
+                let key = if i + 1 == axes.len() {
+                    name.clone()
+                } else {
+                    format!("{name}:{i}")
+                };
+                list.push(self.axis(a, &key)?)
+            }
+            if list.len() == 1 {
+                list.remove(0)
+            } else {
+                json!({"type":"compound","axes":list})
+            }
+        };
+        let shift = if free { Z } else { pivot };
+        let mut b = json!({"id":name,"joint":joint,"pos":f.point(shift),"quat":f.1,"parts":[],"gravcomp":num(&n.a,"gravcomp",0.)?});
+        if moving {
+            if matches!(
+                self.bodies[owner]["joint"]["type"].as_str(),
+                Some("free" | "ball")
+            ) {
+                return Err("articulated children on floating bases unsupported".into());
+            }
+            b["parent"] = self.bodies[owner]["id"].clone();
+        }
+        let index = self.bodies.len();
+        self.bodies.push(b);
+        self.frames
+            .insert(name.clone(), Frame(shift.map(|x| -x), ID));
+        let mut parts = vec![];
+        self.walk(
+            n,
+            class,
+            index,
+            Frame(shift.map(|x| -x), ID),
+            true,
+            &mut parts,
+        )?;
+        if parts.is_empty() {
+            return Err(format!("missing mass for {name}"));
+        }
+        let (m, c, t) = mass::weld(parts)?;
+        if self.locked.contains(&index) {
+            self.bodies[index]["inertial"] = json!({"mass":m,"com":c,"tensor":t});
+        }
+        Ok(())
+    }
+}
+
+fn compile(xml: &str, read: &dyn Fn(&str) -> R<Vec<u8>>) -> R<String> {
+    let mut files = Files {
+        read,
+        seen: Set::new(),
+        budget: 32 * 1024 * 1024,
+        nodes: 0,
+    };
+    let root = files.parse(xml, 0)?;
+    if root.tag != "mujoco" {
+        return Err("expected <mujoco>".into());
+    }
+    let mut c = Compiler {
+        angle: std::f64::consts::PI / 180.,
+        ..Default::default()
+    };
+    let mut dt = 0.002;
+    let mut gravity = [0., 0., -9.81];
+    let mut ratio = 1.;
+    let mut dir = "";
+    let mut world = None;
+    for n in &root.kids {
+        match n.tag.as_str() {
+            "compiler" => {
+                attrs(
+                    &n.a,
+                    "angle eulerseq meshdir texturedir assetdir autolimits coordinate",
+                )?;
+                if get(&n.a, "eulerseq", "xyz") != "xyz"
+                    || get(&n.a, "coordinate", "local") != "local"
+                    || get(&n.a, "autolimits", "true") != "true"
+                {
+                    return Err("requires local xyz compiler and autolimits".into());
+                }
+                c.angle = match get(&n.a, "angle", "degree") {
+                    "degree" => std::f64::consts::PI / 180.,
+                    "radian" => 1.,
+                    _ => return Err("invalid compiler angle".into()),
+                };
+                dir = get(&n.a, "meshdir", get(&n.a, "assetdir", ""));
+            }
+            "option" => {
+                attrs(
+                    &n.a,
+                    "timestep gravity integrator cone impratio iterations tolerance solver",
+                )?;
+                if get(&n.a, "integrator", "Euler") != "Euler"
+                    || get(&n.a, "cone", "pyramidal") != "pyramidal"
+                    || !n.kids.is_empty()
+                {
+                    return Err("requires Euler and pyramidal contact options".into());
+                }
+                if ["solver", "iterations", "tolerance"]
+                    .iter()
+                    .any(|k| n.a.contains_key(*k))
+                {
+                    c.warnings.insert(
+                        "Solver settings use native iteration and convergence rules.".into(),
+                    );
+                }
+                dt = num(&n.a, "timestep", dt)?;
+                gravity = arr(&n.a, "gravity", gravity)?;
+                ratio = num(&n.a, "impratio", ratio)?;
+            }
+            "worldbody" => {
+                if world.replace(n).is_some() {
+                    return Err("duplicate worldbody".into());
+                }
+            }
+            "default" => c.defaults(n, Map::new(), true)?,
+            "asset" | "actuator" | "equality" => {}
+            "visual" | "statistic" | "size" => {
+                c.warnings
+                    .insert(format!("Native engine uses its own {} settings.", n.tag));
+            }
+            k => return Err(format!("unsupported MJCF section {k}")),
+        }
+    }
+    c.classes.entry("main".into()).or_default();
+    for section in &root.kids {
+        if section.tag == "actuator" {
+            for a in &section.kids {
+                if !matches!(a.tag.as_str(), "motor" | "position" | "velocity") {
+                    return Err(format!("unsupported actuator {}", a.tag));
+                }
+                let mut s = c.resolve(a, "main")?;
+                s.insert("_mode".into(), a.tag.clone());
+                if c.servos.insert(req(&s, "joint")?.to_owned(), s).is_some() {
+                    return Err("multiple drives per axis".into());
+                }
+            }
+        }
+        if section.tag == "asset" {
+            for node in &section.kids {
+                let a = c.resolve(node, "main")?;
+                match node.tag.as_str() {
+                    "material" => {
+                        let key = req(&a, "name")?.to_string();
+                        if c.materials
+                            .insert(key, arr(&a, "rgba", [0.5, 0.5, 0.5, 1.])?)
+                            .is_some()
+                        {
+                            return Err("duplicate material".into());
+                        }
+                        if a.keys()
+                            .any(|k| !matches!(k.as_str(), "name" | "class" | "rgba"))
+                        {
+                            c.warnings.insert("Materials import RGBA only.".into());
+                        }
+                    }
+                    "texture" => {
+                        c.warnings.insert("Image textures are omitted.".into());
+                    }
+                    "mesh" => {
+                        attrs(&a, "name class file scale")?;
+                        let file = req(&a, "file")?;
+                        let path = if dir.is_empty() {
+                            file.into()
+                        } else {
+                            format!("{}/{file}", dir.trim_end_matches('/'))
+                        };
+                        let bytes = files.bytes(&path)?;
+                        let fmt = Path::new(file)
+                            .extension()
+                            .and_then(|x| x.to_str())
+                            .ok_or("mesh format")?
+                            .to_ascii_lowercase();
+                        let key = get(
+                            &a,
+                            "name",
+                            Path::new(file)
+                                .file_stem()
+                                .and_then(|x| x.to_str())
+                                .ok_or("mesh name")?,
+                        );
+                        let (v, t) =
+                            asset::decode(&bytes, &fmt, arr(&a, "scale", [1.; 3])?, false, None)?;
+                        if c.meshes
+                            .insert(
+                                key.to_string(),
+                                json!({"kind":"mesh","vertices":v,"faces":t}),
+                            )
+                            .is_some()
+                        {
+                            return Err("duplicate mesh".into());
+                        }
+                    }
+                    x => return Err(format!("unsupported asset {x}")),
+                }
+            }
+        }
+    }
+    c.bodies.push(json!({"id":"__world","parts":[]}));
+    c.names.insert("__world".into());
+    c.walk(
+        world.ok_or("missing worldbody")?,
+        "main",
+        0,
+        Frame(Z, ID),
+        false,
+        &mut vec![],
+    )?;
+    if !c.servos.is_empty() {
+        return Err("unresolved actuator".into());
+    }
+    if c.bodies[0]["parts"].as_array().unwrap().is_empty() {
+        c.bodies.remove(0);
+    }
+    if c.bodies.is_empty() {
+        return Err("empty scene".into());
+    }
+    let mut proxies = Map::new();
+    for b in &c.bodies {
+        for p in b["parts"].as_array().unwrap() {
+            if p["kind"] == "mesh" {
+                proxies.insert(p["id"].as_str().unwrap().to_owned(), "convex_hull");
+            }
+        }
+    }
+    let mut doc = json!({"name":get(&root.a,"model","MJCF"),"dt":dt,"gravity":gravity,"bodies":c.bodies,
+ "mjcf":{"joints":c.joints,"warnings":c.warnings},"rotation_integrator":"euler","friction_mix":"max",
+ "contact_response":{"time_constant":0.02_f64.max(2.*dt),"damping_ratio":1.,"cone":"pyramid"},"impratio":ratio,
+ "task":{"goal":c.goal,"horizon":100,"tolerance":0.01},"collision_proxies":proxies});
+    let mut eqs = vec![];
+    for s in root.kids.iter().filter(|n| n.tag == "equality") {
+        for n in &s.kids {
+            let mut a = c
+                .classes
+                .get(get(&n.a, "class", "main"))
+                .ok_or("unknown equality class")?
+                .get("equality")
+                .cloned()
+                .unwrap_or_default();
+            overlay(&mut a, &n.a);
+            let mut e = json!({"type":n.tag,"solref":arr(&a,"solref",[0.02,1.])?,"solimp":arr(&a,"solimp",[0.9,0.95,0.001,0.5,2.])?});
+            if n.tag == "joint" {
+                attrs(&a, "class name joint1 joint2 solref solimp polycoef")?;
+                e["a"] = json!(c.joints.get(req(&a, "joint1")?).ok_or("unknown joint1")?);
+                if let Some(k) = a.get("joint2") {
+                    e["b"] = json!(c.joints.get(k).ok_or("unknown joint2")?)
+                }
+                e["polycoef"] = json!(arr(&a, "polycoef", [0., 1., 0., 0., 0.])?);
+            } else if matches!(n.tag.as_str(), "connect" | "weld") {
+                attrs(
+                    &a,
+                    "class name body1 body2 anchor torquescale solref solimp",
+                )?;
+                let first = req(&a, "body1")?;
+                let second = a.get("body2").map(String::as_str);
+                e["a"] = json!(first);
+                if let Some(k) = second {
+                    e["b"] = json!(k)
+                }
+                let anchor = arr(&a, "anchor", Z)?;
+                let local = |k: &str| {
+                    c.frames
+                        .get(k)
+                        .map(|f| f.point(anchor))
+                        .ok_or_else(|| format!("unknown moving body {k}"))
+                };
+                let temp =
+                    crate::scene::compile(&serde_json::to_vec(&doc).map_err(|e| e.to_string())?)?;
+                let index = |k: &str| {
+                    temp.joints
+                        .iter()
+                        .position(|x| x == k)
+                        .or_else(|| {
+                            temp.free
+                                .iter()
+                                .find(|x| x.0 == k)
+                                .map(|x| temp.joints.len() + x.1)
+                        })
+                        .ok_or("invalid equality body")
+                };
+                let i = index(first)?;
+                let j = second.map(index).transpose()?;
+                let (pa, pb) = if n.tag == "connect" {
+                    let x = local(first)?;
+                    (x, temp.world.matching_anchor(i, x, j)?)
+                } else {
+                    e["torquescale"] = json!(num(&a, "torquescale", 1.)?);
+                    if let Some(k) = second {
+                        let x = local(k)?;
+                        (temp.world.matching_anchor(j.unwrap(), x, Some(i))?, x)
+                    } else {
+                        (Z, temp.world.matching_anchor(i, Z, None)?)
+                    }
+                };
+                e["local_a"] = json!(pa);
+                e["local_b"] = json!(pb);
+            } else {
+                return Err(format!("unsupported equality {}", n.tag));
+            }
+            eqs.push(e);
+            if eqs.len() > 8 {
+                return Err("too many equalities".into());
+            }
+        }
+    }
+    doc["equalities"] = json!(eqs);
+    studio_ids(&mut doc)?;
+    let raw = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
+    crate::graph::transaction(&raw, "{}")?;
+    crate::scene::compile(raw.as_bytes())?;
+    Ok(raw)
+}
+pub fn from_upload(xml: &str, files: &HashMap<String, &[u8]>) -> R<String> {
+    compile(xml, &|name| {
+        let key = Path::new(name)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or("invalid attachment")?;
+        files
+            .get(key)
+            .map(|b| b.to_vec())
+            .ok_or_else(|| format!("missing attachment {key}"))
+    })
+}
+pub fn from_file(path: &Path) -> R<String> {
+    let file = path.canonicalize().map_err(|e| e.to_string())?;
+    let root = file.parent().ok_or("invalid MJCF path")?;
+    if fs::metadata(&file).map_err(|e| e.to_string())?.len() > 4 * 1024 * 1024 {
+        return Err("MJCF exceeds 4 MiB".into());
+    }
+    let xml = fs::read_to_string(&file).map_err(|e| e.to_string())?;
+    compile(&xml, &|name| {
+        let p = root
+            .join(name)
+            .canonicalize()
+            .map_err(|e| format!("{name}: {e}"))?;
+        if !p.starts_with(root)
+            || !p.is_file()
+            || fs::metadata(&p).map_err(|e| e.to_string())?.len() > 32 * 1024 * 1024
+        {
+            return Err("invalid local asset".into());
+        }
+        fs::read(p).map_err(|e| e.to_string())
+    })
+}
+pub fn read_scene(path: impl AsRef<Path>) -> R<String> {
+    let p = path.as_ref();
+    if p.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| matches!(s.to_ascii_lowercase().as_str(), "mjcf" | "xml"))
+    {
+        from_file(p)
+    } else {
+        fs::read_to_string(p).map_err(|e| e.to_string())
+    }
+}
+// Studio identifiers are shared across bodies and parts. Keep a reversible
+// name map when MJCF names use punctuation or overlap across namespaces.
+fn studio_ids(doc: &mut Value) -> R<()> {
+    let mut used = Set::new();
+    let mut remap = Map::new();
+    let mut sources = Map::new();
+    let mut serial = 0;
+    let mut allocate = |s: &str| {
+        let mut name = s.to_string();
+        if s.len() > 46
+            || !s.starts_with(|c: char| c.is_ascii_alphabetic())
+            || !s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            || used.contains(s)
+        {
+            loop {
+                serial += 1;
+                name = format!("mj_{serial}");
+                if !used.contains(&name) {
+                    break;
+                }
+            }
+            sources.insert(name.clone(), s.to_owned());
+        }
+        used.insert(name.clone());
+        name
+    };
+    let mut proxies = Map::new();
+    for b in doc["bodies"].as_array_mut().unwrap() {
+        let id = b["id"].as_str().unwrap().to_owned();
+        let new = allocate(&id);
+        remap.insert(id, new.clone());
+        b["id"] = json!(new);
+        for part in b["parts"].as_array_mut().unwrap() {
+            let key = allocate(part["id"].as_str().unwrap());
+            if part["kind"] == "mesh" {
+                proxies.insert(key.clone(), "convex_hull");
+            }
+            part["id"] = json!(key);
+        }
+    }
+    let rename = |v: &mut Value| -> R<()> {
+        let name = v.as_str().ok_or("invalid joint key")?;
+        if let Some(key) = remap.get(name) {
+            *v = json!(key);
+        } else if let Some((id, index)) = name.rsplit_once(':') {
+            *v = json!(format!(
+                "{}:{index}",
+                remap.get(id).ok_or("missing compound id")?
+            ));
+        } else {
+            return Err("unknown reference".into());
+        }
+        Ok(())
+    };
+    for b in doc["bodies"].as_array_mut().unwrap() {
+        if let Some(k) = b.get_mut("parent") {
+            rename(k)?
+        }
+    }
+    for e in doc["equalities"].as_array_mut().unwrap() {
+        rename(&mut e["a"])?;
+        if let Some(k) = e.get_mut("b") {
+            rename(k)?
+        }
+    }
+    for k in doc["mjcf"]["joints"].as_object_mut().unwrap().values_mut() {
+        rename(k)?
+    }
+    doc["mjcf"]["original_names"] = json!(sources);
+    doc["collision_proxies"] = json!(proxies);
+    Ok(())
+}

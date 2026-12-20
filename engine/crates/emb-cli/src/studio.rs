@@ -584,7 +584,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> R<()> {
     if !(1..=100000).contains(&n) {
         return Err("invalid stride".into());
     }
-    let raw = fs::read_to_string(file)?;
+    let raw = emb_world::mjcf::read_scene(file)?;
     let playback = || -> R<Driver> {
         Ok(if let Some(path) = actions {
             Driver::Replay(serde_json::from_slice(&fs::read(path)?)?, n)

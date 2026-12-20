@@ -21,13 +21,15 @@ pub struct DeviceLink {
     effort: f64,
     limits: [f64; 2],
     response: [f64; 2],
+    input: [f64; 3],
 }
-const _: () = assert!(core::mem::size_of::<DeviceLink>() == 37 * 8);
+const _: () = assert!(core::mem::size_of::<DeviceLink>() == 40 * 8);
 pub const GPU_LIMIT: usize = 12;
 #[cfg(target_arch = "nvptx64")]
 impl DeviceLink {
     fn decode(self) -> Link {
         Link {
+            input: (self.input[1] < self.input[2]).then_some(self.input),
             parent: (self.parent >= 0).then_some(self.parent as usize),
             slide: self.slide != 0,
             coupled: (self.coupled >= 0).then_some(self.coupled as usize),
@@ -52,22 +54,27 @@ impl DeviceLink {
 #[cfg(not(target_arch = "nvptx64"))]
 impl Model {
     pub fn device_links(&self) -> Result<Vec<DeviceLink>, &'static str> {
+        if self.gravity != [0., 0., -9.81] {
+            return Err("joint-only CUDA requires standard gravity");
+        }
+        self.contact_device_links()
+    }
+    /// Contact batches carry per-world gravity in their settings record.
+    pub fn contact_device_links(&self) -> Result<Vec<DeviceLink>, &'static str> {
         if self.links.is_empty()
             || self.links.len() > GPU_LIMIT
-            || self.gravity != [0., 0., -9.81]
             || self
                 .links
                 .iter()
                 .any(|l| !l.slide && l.limits.iter().any(|x| x.abs() > 64.))
         {
-            return Err(
-                "CUDA expects 1..12 joints, standard gravity and hinge limits within +/-64 rad",
-            );
+            return Err("CUDA expects 1..12 joints, and hinge limits within +/-64 rad");
         }
         Ok(self
             .links
             .iter()
             .map(|l| DeviceLink {
+                input: l.input.unwrap_or([0.; 3]),
                 parent: l.parent.map_or(-1, |i| i as i64),
                 slide: l.slide as i64,
                 coupled: l.coupled.map_or(-1, |i| i as i64),

@@ -76,7 +76,14 @@ def robot_import(url, state):
         state = call(url, "seek", rev=state["rev"], to=32)
         assert state["row"]["tick"] == 320
         state = call(url, "state")
-    print("URDF and OBJ/binary STL, missing meshes, path rejection and rollback OK")
+    upload([("invalid.xml", b'<mujoco><include file="../bad.xml"/></mujoco>')], bad=True)
+    state = upload([("gantry.xml", (EX/"gantry.xml").read_bytes())])
+    assert state["scene"]["mjcf"]["joints"]["swing"] == "arm"
+    op = dict(op="part", body="rail", part="carriage", value=dict(rgba=[1., 0., 0., 1.]))
+    state = call(url, "edit", rev=state["rev"], ops=[op])
+    state = call(url, "seek", rev=state["rev"], to=5)
+    assert state["row"]["tick"] > 0
+    print("MJCF and URDF import, editing, simulation, path rejection and rollback OK")
 
 
 def verify(binary):

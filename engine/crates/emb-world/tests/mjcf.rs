@@ -1,0 +1,54 @@
+use emb_world::{mjcf::from_upload, scene};
+use serde_json::Value;
+use std::collections::HashMap;
+
+#[test]
+fn pivot_frames_defaults_and_one_pass_welding() {
+    let text = from_upload(
+        include_str!("../../../../examples/gantry.xml"),
+        &HashMap::new(),
+    )
+    .unwrap();
+    let doc: Value = serde_json::from_str(&text).unwrap();
+    let bodies = doc["bodies"].as_array().unwrap();
+    assert_eq!(bodies.len(), 4);
+    assert!(bodies[1].get("inertial").is_none());
+    assert_eq!(bodies[2]["parts"].as_array().unwrap().len(), 3);
+    assert!((bodies[2]["inertial"]["mass"].as_f64().unwrap() - 0.9613273519984766).abs() < 1e-12);
+    assert_eq!(bodies[2]["parts"][0]["rgba"][0], 0.94);
+    assert_eq!(bodies[3]["parts"].as_array().unwrap().len(), 2);
+    let mut s = scene::compile(text.as_bytes()).unwrap();
+    assert_eq!(s.joints, ["rail", "arm", "wrist"]);
+    s.world.advance(&[0.1, -0.2, 0.3], 50).unwrap();
+    assert!(s
+        .world
+        .state
+        .v
+        .iter()
+        .all(|x| x.is_finite() && x.abs() > 1e-6));
+}
+#[test]
+fn explicit_attachments_and_name_roundtrip() {
+    let root = r#"<mujoco><worldbody><include file="arm.xml"/></worldbody></mujoco>"#;
+    let body=br#"<mujocoinclude><body name="arm.L"><joint name="joint.L" type="slide"/><geom name="arm.L" type="sphere" size=".1"/></body></mujocoinclude>"#;
+    assert!(from_upload(root, &HashMap::new()).is_err());
+    let mut files = HashMap::from([("arm.xml".to_owned(), body.as_slice())]);
+    let doc: Value = serde_json::from_str(&from_upload(root, &files).unwrap()).unwrap();
+    let name = doc["mjcf"]["joints"]["joint.L"].as_str().unwrap();
+    assert_eq!(doc["mjcf"]["original_names"][name], "arm.L");
+    assert_ne!(doc["bodies"][0]["parts"][0]["id"], name);
+    assert!(from_upload(&root.replace("arm.xml", "../arm.xml"), &files).is_err());
+    files.insert("arm.xml".into(), root.as_bytes());
+    assert!(from_upload(root, &files).is_err());
+}
+#[test]
+fn reject_unsupported_physics() {
+    for xml in [
+        r#"<mujoco><option integrator="RK4"/><worldbody/></mujoco>"#,
+        r#"<mujoco><worldbody><body><joint type="hinge" stiffness="1"/><geom size=".1"/></body></worldbody></mujoco>"#,
+        r#"<mujoco><worldbody><body><freejoint/><geom size=".1"/><body><joint/><geom size=".1"/></body></body></worldbody></mujoco>"#,
+        r#"<mujoco><worldbody><geom type="sphere" size=".1"/></worldbody><actuator><motor joint="missing"/></actuator></mujoco>"#,
+    ] {
+        assert!(from_upload(xml, &HashMap::new()).is_err(), "{xml}");
+    }
+}

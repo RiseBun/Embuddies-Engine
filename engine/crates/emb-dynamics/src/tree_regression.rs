@@ -64,6 +64,7 @@ mod tree_regression {
                             }
                         };
                         Link {
+                            input: None,
                             parent,
                             slide: i % 3 == 1,
                             offset: [0.1, -0.12, 0.07],

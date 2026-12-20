@@ -13,7 +13,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::
         return Err(HELP.into());
     }
     let (doc, report) =
-        emb_world::edit::edit(&fs::read_to_string(src)?, &fs::read_to_string(patch)?)?;
+        emb_world::edit::edit(&emb_world::mjcf::read_scene(src)?, &fs::read_to_string(patch)?)?;
     if let Some(path) = output {
         let tmp = path.with_extension(format!(
             "{}.{}.stage",

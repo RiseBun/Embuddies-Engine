@@ -243,6 +243,7 @@ impl Articulations {
                             }
                         };
                         Link {
+                            input: None,
                             parent,
                             slide,
                             offset,

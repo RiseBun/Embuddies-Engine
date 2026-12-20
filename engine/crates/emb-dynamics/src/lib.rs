@@ -3,8 +3,8 @@
 pub mod camera;
 mod collision;
 pub mod contact;
-pub mod inertia;
 pub mod convex;
+pub mod inertia;
 pub mod mimic;
 pub mod pick;
 pub mod session;
@@ -77,7 +77,9 @@ impl Model {
             let norm = dot(l.axis, l.axis).sqrt();
             let qnorm = l.rest.iter().map(|x| x * x).sum::<f64>().sqrt();
             let mut inertia = l.inertia.concat();
-            if !l.gravcomp.is_finite()
+            if l.input
+                .is_some_and(|a| a[1] >= a[2] || !a.iter().all(|x| x.is_finite()))
+                || !l.gravcomp.is_finite()
                 || !qnorm.is_finite()
                 || qnorm < 1e-10
                 || !inertia.iter().all(|x| x.is_finite())

@@ -10,7 +10,7 @@
 <span id="name"></span><span class="stretch"></span>
 <select id="samples" aria-label="示例场景" hidden>
 <option value="">内置场景</option><option value="stage">双轴检测台</option><option value="transfer">平行夹爪</option><option value="hinge">三关节机械臂</option><option value="linear">线性滑台</option></select>
-<input id="file" type="file" accept=".json,.urdf,.obj,.stl,application/json" multiple hidden><button hidden id="load" title="打开 Engine JSON，或同时选择 URDF 与它引用的 OBJ / STL 文件">打开场景 / URDF</button>
+<input id="file" type="file" accept=".json,.urdf,.xml,.mjcf,.obj,.stl,application/json" multiple hidden><button hidden id="load" title="打开 Engine JSON，或同时选择 MJCF 或 URDF 与它引用的 OBJ / STL 文件">打开场景 / MJCF / URDF</button>
 <button id="undo" disabled>↶ 撤销</button><button id="redo" disabled>↷ 重做</button>
 <button id="save">导出场景 ↓</button>
 </header>

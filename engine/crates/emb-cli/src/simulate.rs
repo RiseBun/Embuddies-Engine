@@ -45,7 +45,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::
     if !(1..=100000).contains(&stride) {
         return Err(HELP.into());
     }
-    let raw = fs::read(scene)?;
+    let raw = emb_world::mjcf::read_scene(scene)?.into_bytes();
     let mut t = scene::compile(&raw)?;
     let actions: Vec<Vec<f64>> = serde_json::from_slice(&fs::read(input)?)?;
     if actions.iter().any(|a| a.len() != t.joints.len()) {

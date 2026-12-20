@@ -22,10 +22,11 @@ fn robot_upload(raw: &[u8]) -> R<Value> {
     let rev = header["rev"].as_u64().ok_or("missing scene revision")?;
     let list = header["files"].as_array().ok_or("missing upload files")?;
     if !(1..=128).contains(&list.len()) {
-        return Err("select one URDF with up to 127 meshes".into());
+        return Err("select one URDF or MJCF with up to 127 meshes".into());
     }
     let mut data = &raw[offset + 1..];
     let mut xml = None;
+    let mut mjcf = false;
     let mut files = std::collections::HashMap::new();
     for item in list {
         let name = item["name"].as_str().ok_or("missing file name")?;
@@ -46,14 +47,19 @@ fn robot_upload(raw: &[u8]) -> R<Value> {
             .as_str()
         {
             "urdf" if xml.is_none() && n <= 1024 * 1024 => xml = Some(std::str::from_utf8(part)?),
-            "obj" | "stl" => {
+            "xml" | "mjcf" if xml.is_none() && n <= 1024 * 1024 => {
+                xml = Some(std::str::from_utf8(part)?);
+                mjcf = true;
+            }
+            "obj" | "stl" | "xml" => {
                 if files.insert(name.to_owned(), part).is_some() {
                     return Err("duplicate mesh name".into());
                 }
             }
             _ => {
                 return Err(
-                    "select one UTF-8 URDF (up to 1 MiB) with optional OBJ/STL files".into(),
+                    "select one UTF-8 URDF or MJCF (up to 1 MiB) with optional OBJ/STL files"
+                        .into(),
                 )
             }
         }
@@ -61,12 +67,19 @@ fn robot_upload(raw: &[u8]) -> R<Value> {
     if !data.is_empty() {
         return Err("unexpected trailing bytes".into());
     }
-    let scene = emb_world::urdf::from_upload(xml.ok_or("missing URDF")?, &files)?;
+    let text = xml.ok_or("missing model")?;
+    let scene = if mjcf {
+        emb_world::mjcf::from_upload(text, &files)?
+    } else {
+        emb_world::urdf::from_upload(text, &files)?
+    };
     let mut doc: Value = serde_json::from_str(&scene)?;
     if scene.len() > 15_900_000 {
         return Err("expanded robot exceeds scene budget".into());
     }
-    doc["name"] = doc["urdf"]["name"].clone();
+    if !mjcf {
+        doc["name"] = doc["urdf"]["name"].clone();
+    }
     Ok(serde_json::json!({"rev":rev,"scene":doc}))
 }
 

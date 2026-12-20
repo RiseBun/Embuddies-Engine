@@ -42,6 +42,7 @@ fn drop_and_slide() {
 }
 fn slide(axis: [f64; 3], offset: [f64; 3]) -> Link {
     Link {
+        input: None,
         parent: None,
         slide: true,
         axis,

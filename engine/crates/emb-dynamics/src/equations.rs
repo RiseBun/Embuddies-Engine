@@ -34,6 +34,8 @@ fn spin(axis: V, q: f64, v: V) -> V {
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(target_arch = "nvptx64", derive(Default))]
 pub struct Link {
+    /// Affine actuator gain and input limits. None retains the native position servo.
+    pub input: Option<[f64; 3]>,
     pub parent: Option<usize>,
     pub slide: bool,
     pub offset: V,
@@ -62,6 +64,29 @@ struct Frame {
     w: V,
     alpha: V,
     a: V,
+}
+impl Link {
+    fn drive(&self, u: f64, q: f64, v: f64) -> f64 {
+        if let Some([gain, lo, hi]) = self.input {
+            gain * bound(u, lo, hi) - self.kp * q - self.kd * v
+        } else {
+            self.kp * (bound(u, self.limits[0], self.limits[1]) - q) - self.kd * v
+        }
+    }
+    fn implicit_damping(&self, force: f64) -> f64 {
+        self.damping
+            + if self.input.is_none() && force.abs() < self.effort {
+                self.kd
+            } else {
+                0.
+            }
+    }
+    fn control_limits(&self) -> [f64; 2] {
+        match self.input {
+            Some([_, lo, hi]) if lo != -f64::MAX || hi != f64::MAX => [lo, hi],
+            _ => self.limits,
+        }
+    }
 }
 impl Frame {
     fn at(&self, d: V) -> V {
@@ -162,11 +187,10 @@ impl Equations<'_> {
         self.assemble(q, v, f, m, b);
         for (i, l) in self.links.iter().enumerate() {
             let v = v[i];
-            let target = bound(ctrl[l.coupled.unwrap_or(i)], l.limits[0], l.limits[1]);
-            let drive = l.kp * (target - q[i]) - l.kd * v + effort.map_or(0., |u| u[i]);
+            let drive =
+                l.drive(ctrl[l.coupled.unwrap_or(i)], q[i], v) + effort.map_or(0., |u| u[i]);
             b[i] += bound(drive, -l.effort, l.effort) - l.damping * v;
-            m[self.pattern.diagonal(i)] +=
-                h * (l.damping + if drive.abs() < l.effort { l.kd } else { 0. });
+            m[self.pattern.diagonal(i)] += h * l.implicit_damping(drive);
         }
         // Eliminate unit-ratio mimic coordinates using P^T M P and P^T b.
         // Keep a dummy diagonal for followers so the factor remains full size.
