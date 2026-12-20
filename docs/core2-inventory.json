@@ -958,7 +958,7 @@
    97,
    "mjc_SphereBox",
    "959ea2d98fd6955c793e4d5458da017ee8f7fb998157fca9c37f87b0d8195b54",
-   null
+   "Pair::hits"
   ],
   [
    "src/engine/engine_collision_box.c",
@@ -1210,7 +1210,7 @@
    1068,
    "mjc_PlaneConvex",
    "269c33b944b7d1f7d50e7ea3d7b39238ad94cb3b387c63ea1813bed6c479486c",
-   null
+   "Pair::hits (vertex subset)"
   ],
   [
    "src/engine/engine_collision_convex.c",
@@ -1980,7 +1980,7 @@
    2254,
    "mjc_ccd",
    "ecbba2bc23d2266b1b08c441db919a4d1b642543158b8a2ed0e629d2c7400c83",
-   null
+   "convex::collide (discrete single witness variant)"
   ],
   [
    "src/engine/engine_collision_primitive.c",
@@ -2001,21 +2001,21 @@
    64,
    "mjc_PlaneCapsule",
    "a15354871c71003e71e787b0095aff39fd2c98f0ec0c90a438f0e1b772ee1bff",
-   null
+   "Pair::hits"
   ],
   [
    "src/engine/engine_collision_primitive.c",
    95,
    "mjc_PlaneCylinder",
    "ed83f7b41b63fa7aff7bcd20c8ec6019bf645d656d01cbd103f7cebed3fd9afb",
-   null
+   "Pair::hits"
   ],
   [
    "src/engine/engine_collision_primitive.c",
    200,
    "mjc_PlaneBox",
    "d1e82d38ac953e744f82e7836fd30c1758da7969cea8d8459f052cf58b77f218",
-   null
+   "Pair::hits"
   ],
   [
    "src/engine/engine_collision_primitive.c",
@@ -2043,7 +2043,7 @@
    315,
    "mjc_SphereCapsule",
    "315f84306741000df13a58f8f3be02eec18f9c79e012d7f4968f45f53ef497ea",
-   null
+   "Pair::hits"
   ],
   [
    "src/engine/engine_collision_primitive.c",
@@ -2330,7 +2330,7 @@
    493,
    "mj_instantiateEquality",
    "b2f67709eb984327c42a75aa1844331fcfecdd1328fd3fcc51bba60063b895c6",
-   null
+   "Model::rules (body and scalar subset)"
   ],
   [
    "src/engine/engine_core_constraint.c",
@@ -2344,7 +2344,7 @@
    824,
    "mj_instantiateLimit",
    "e0105f6eacfe4573577da5eec4ac5e8cd924cc817f74ab315bac316ea7c0f9db",
-   null
+   "Model::rules (scalar subset)"
   ],
   [
    "src/engine/engine_core_constraint.c",
@@ -2533,7 +2533,7 @@
    985,
    "mj_transmission",
    "f311643f62bcf315e6f1dee57ae6b4792a40235f9dc60a6f5812e88f7ebcadf3",
-   null
+   "Model::drives (scalar joint subset)"
   ],
   [
    "src/engine/engine_core_smooth.c",
@@ -3051,7 +3051,7 @@
    277,
    "mj_fwdActuation",
    "6a35b625cf998a3dc100ddc8118ffce26c1b192f938f5eb56a4d4ae38fde6f2d",
-   null
+   "Model::drives (scalar joint subset)"
   ],
   [
    "src/engine/engine_forward.c",
@@ -4479,7 +4479,7 @@
    328,
    "mj_solPGS",
    "ca5a105f8258ae0b39edf86570d084bd50c882efaf9e1b93f0ee7ff23f5c602c",
-   null
+   "Model::contacts (pyramidal subset)"
   ],
   [
    "src/engine/engine_solver.c",
@@ -4577,7 +4577,7 @@
    1896,
    "mj_solCG",
    "f4103a1f2d8f6a93eb656bb514c3b1bb424ceea32a07d2bef0a9fb64fbedf198",
-   null
+   "System::primal (dense variant)"
   ],
   [
    "src/engine/engine_solver.c",
@@ -4591,7 +4591,7 @@
    1910,
    "mj_solNewton",
    "49af1127c74eced2b443d7d88ffb93d2bcd8c3d1ac2072def7f298fcd94e060e",
-   null
+   "System::primal (dense variant)"
   ],
   [
    "src/engine/engine_support.c",
@@ -25909,7 +25909,7 @@
   "mj_freeStack": null,
   "mj_fullM": null,
   "mj_fwdAcceleration": null,
-  "mj_fwdActuation": null,
+  "mj_fwdActuation": "Model::drives (scalar joint subset)",
   "mj_fwdConstraint": null,
   "mj_fwdPosition": null,
   "mj_fwdVelocity": null,
@@ -26000,7 +26000,7 @@
   "mj_step2": null,
   "mj_subtreeVel": null,
   "mj_tendon": null,
-  "mj_transmission": null,
+  "mj_transmission": "Model::drives (scalar joint subset)",
   "mj_version": null,
   "mj_versionString": null,
   "mj_warning": null,

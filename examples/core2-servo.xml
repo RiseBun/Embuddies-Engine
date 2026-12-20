@@ -1,0 +1,21 @@
+<mujoco model="coupled links">
+  <option timestep="0.002" integrator="implicitfast"/>
+  <worldbody>
+    <body pos="0 0 0.5">
+      <joint name="pitch" axis="0 1 0" damping=".1" armature=".01"/>
+      <inertial pos=".15 0 0" mass="1" diaginertia=".002 .01 .01"/>
+      <body pos=".3 0 0">
+        <joint name="extension" type="slide" axis="1 0 0" damping=".5"/>
+        <inertial pos=".08 0 0" mass=".35" diaginertia=".001 .003 .003"/>
+      </body>
+    </body>
+  </worldbody>
+  <actuator>
+    <position joint="pitch" kp="40" kv="3" ctrlrange="-.8 .8"/>
+    <velocity joint="extension" kv="5" forcerange="-4 4"/>
+  </actuator>
+  <sensor>
+    <jointpos joint="pitch"/>
+    <jointvel joint="extension"/>
+  </sensor>
+</mujoco>

@@ -3,7 +3,7 @@
 Target: MuJoCo 3.3.1, commit a209134315dda126a714529bfa80f7478902644d.
 See THIRD_PARTY.md and licenses/MuJoCo-3.3.1.txt. The safe Rust crate
 emb-core2 runs independently of the reference installation. Existing
-simulate, Studio and CUDA batch commands still use the prior engine.
+simulate, main 3D Studio and CUDA batch commands still use the prior engine.
 
 ## Reproduce from a clean full upstream checkout
 
@@ -45,7 +45,7 @@ inputs with absolute tolerance 1e-10. Neither covers the full model space.
 Run `emb core2 < examples/core2-step.jsonl` in a shell with input redirection.
 The example uses one vertical degree of freedom. Its two steps under gravity
 should give velocities -0.0981 and -0.1962 m/s. This entry point has no
-MuJoCo library dependency. Studio and batch still use the earlier engine.
+MuJoCo library dependency. The main 3D workspace and batch still use the earlier engine.
 
 Each step request supplies a compiled model and a sequence of generalized
 force vectors, one per step. Optional qpos/qvel default to qpos0 and zero.
@@ -64,16 +64,75 @@ ancestor-sparse reverse LDL factorization. The nonsymmetric implicit solve
 uses dense pivoted elimination and polarization of the velocity-quadratic
 bias instead of upstream derivative kernels. Modes 0/1/2/3 are Euler,
 RK4, implicit and implicitfast. Applied forces are constant within a step.
-Contact uses explicit pairs, zero margins, condim 1 or isotropic pyramidal
-3, soft constraints and a converged dual projected Gauss-Seidel solve.
+Contact uses explicit pairs with precombined properties and zero margins.
 No warm start. Solver failure leaves the input state unchanged.
 
-This is a subset of compiled arrays, not the full mjModel or mjData arena.
-Limits: 512 velocities, 10000 bodies, 1024 active constraint rows. No MJCF
-compiler in Core 2, automatic broad phase, other shapes, equality or limit
-constraints, actuator dynamics, tendons, flex, plugins or sensor pipeline.
-Do not feed arbitrary XML through model_fields and assume full simulation.
-It extracts only the fields used by the controlled comparisons.
+This is a subset of compiled arrays. Limits are 512 velocities, 10000 bodies
+and 1024 constraint rows.
+
+## Interaction preview
+
+Run `emb desktop --open` and select **Core 2** in the header. The
+loopback page at /core2 posts inline MJCF to the Rust stepper. Edit the
+control vector in actuator order, run and export the resulting JSON.
+This experiment is isolated from the main 3D scene. Sensor samples precede
+integration, and state samples follow it. Studio caps a request at 2048
+steps, 16 joints, 32 bodies including world, 32 actuators and 32 sensors.
+The examples/core2-servo.xml model is embedded in the binary.
+
+For the same operation on stdin, pass op=step, xml (a string instead of
+model), forces (one generalized force vector per step) and controls
+(one command vector per step). The standalone XML reader accepts explicit
+mass, diagonal inertia, body frames, scalar hinge/slide joints, stiffness,
+damping, armature, motor/position/velocity drives and jointpos/jointvel
+sensors. It rejects unsupported elements, including geometry and defaults.
+For contacts and equality constraints use the compiled model input below.
+There is no runtime Python dependency.
+
+### Compiled arrays
+
+scripts/compare_interactions.py documents exact field names and extracts
+only the supported parameters from controlled test models. Do not use it
+as a general MJCF converter. In addition to the original sphere paths:
+
+* Pair shape may encode a box, cylinder or capsule against a plane.
+  A sphere can also contact a box or capsule. For a hull provide vertices
+  local to B, its bounding radius and optionally other vertices local to
+  A for hull-hull contact. Plane-hull uses an exhaustive vertex scan.
+  Discrete GJK/EPA returns one witness pair using exhaustive simplex
+  projection and horizon expansion. Degeneracy or nonconvergence may
+  return an error. Arbitrary mesh topology and continuous collision
+  detection are not supported.
+* Rules describe scalar limits, quartic joint equalities, body connect
+  and weld constraints. Provide compiled inverse weights and anchors.
+  Solver choices are pgs (default), newton and cg. Set elliptic=true
+  with a primal solver for isotropic three-dimensional friction. The
+  primal solvers use dense Hessian or mass preconditioning, bracketed
+  line minimization and a residual test. These differ from the upstream
+  factor updates, line search and stopping policy. The CG recurrence
+  protects its denominator at the smallest positive normal f64.
+* Scalar drives use affine gain/bias triples, signed gear, optional
+  control/force/activation bounds, dynamics 0/1/2/3 for direct,
+  integrator, filter and filterexact, and optional early activation.
+  The optional act vector stores only stateful drives in order.
+
+Missing capabilities include automatic pair generation, full MJCF,
+tendons, muscles, flex, plugins, general sensor pipelines and CUDA
+stepping of these new arrays. Main Studio playback and CUDA batch
+continue to use the previous engine.
+
+### Regression
+
+    python scripts/compare_interactions.py target/release/emb --export interactions.gz
+    python scripts/replay_step.py target/release/emb interactions.gz
+    python scripts/audit_core2_studio.py target/release/emb
+
+The 112 cases compare initial acceleration, constraint and actuator
+forces, contact count, activation and state histories, plus sensor
+samples on the XML cases. The reference uses MuJoCo's Newton solver
+at tight tolerance as the common target for all solver variants.
+This tests outcome agreement rather than identical solver iterations.
+The original official XML audit below still covers rigid stages only.
 
 ## Differential validation
 

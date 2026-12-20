@@ -11,6 +11,17 @@ from mujoco.introspect import functions
 from core2_layout import PIN, ROOT, TYPES, structs
 
 PORTS = {
+    "mj_fwdActuation": "Model::drives (scalar joint subset)",
+    "mj_transmission": "Model::drives (scalar joint subset)",
+    "mj_instantiateEquality": "Model::rules (body and scalar subset)",
+    "mj_instantiateLimit": "Model::rules (scalar subset)",
+    "mj_solCG": "System::primal (dense variant)",
+    "mj_solNewton": "System::primal (dense variant)",
+    "mj_solPGS": "Model::contacts (pyramidal subset)",
+    "mjc_PlaneCapsule": "Pair::hits", "mjc_PlaneBox": "Pair::hits",
+    "mjc_PlaneCylinder": "Pair::hits", "mjc_SphereBox": "Pair::hits",
+    "mjc_SphereCapsule": "Pair::hits", "mjc_PlaneConvex": "Pair::hits (vertex subset)",
+    "mjc_ccd": "convex::collide (discrete single witness variant)",
     "mj_kinematics": "Model::frames (rigid subset)",
     "mj_comPos": "Model::frames (rigid subset)",
     "mj_crb": "Model::crb (dense output)",

@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Core 2 · 动力学实验</title><link rel="stylesheet" href="/core2.css">
+<header><strong>EMBUDDIES　 /　 CORE 2</strong><a href="/">返回 Studio</a></header>
+<main><section><h1>关节动力学实验</h1>
+<p>编辑 MJCF，输入各执行器的恒定控制量。支持显式惯量、铰链与滑动关节。每次运行从模型初始状态开始。</p>
+<label>模型 XML<textarea id="xml" spellcheck="false"></textarea></label>
+<div><label>控制向量 <input id="u" value="[0.4, 0.02]"></label>
+<label>步数 <input type="number" id="steps" min="1" max="2048" value="500"></label>
+<button id="run">运行仿真</button></div></section>
+<section><h2>轨迹　 /　 CPU</h2>
+<select aria-label="数据通道" id="channel"></select>
+<canvas width="960" height="500" id="chart"></canvas>
+<input id="cursor" aria-label="时间步" type="range" min="0" value="0">
+<output id="reading"></output><p id="status" role="status"></p>
+<button id="save" disabled>导出 JSON</button></section></main>
+<script src="/core2.js"></script></html>

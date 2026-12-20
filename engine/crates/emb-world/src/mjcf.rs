@@ -1605,3 +1605,6 @@ fn mesh_asset(a: &Attr, files: &mut Files<'_>, dir: &str) -> R<(String, Value)> 
         json!({"kind":"mesh","vertices":v,"faces":t,"mesh_inertia":mode}),
     ))
 }
+
+mod core2;
+pub use core2::compile_core2;

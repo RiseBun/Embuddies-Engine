@@ -162,6 +162,10 @@ fn request(stream: &TcpStream, host: &str, app: &Mutex<Studio>) -> R<(&'static s
                 "text/html; charset=utf-8",
                 index(),
             ),
+            "/core2"=>("text/html; charset=utf-8",include_bytes!("core2.html").to_vec()),
+            "/core2.xml"=>("application/xml",include_bytes!("../../../../../examples/core2-servo.xml").to_vec()),
+            "/core2.js"=>("text/javascript; charset=utf-8",include_bytes!("core2.js").to_vec()),
+            "/core2.css"=>("text/css; charset=utf-8",include_bytes!("core2.css").to_vec()),
             "/studio.js" => (
                 "text/javascript; charset=utf-8",
                 {
@@ -194,6 +198,9 @@ fn request(stream: &TcpStream, host: &str, app: &Mutex<Studio>) -> R<(&'static s
     } else {
         (path, serde_json::from_slice(&raw)?)
     };
+    if path == "/core2" {
+        return Ok(("application/json",serde_json::to_vec(&crate::core2::experiment(&data)?)?));
+    }
     let mut studio = app.lock().map_err(|_| "studio offline")?;
     if path == "/frame" {
         if data["rev"] != studio.rev {

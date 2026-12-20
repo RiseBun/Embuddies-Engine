@@ -81,6 +81,10 @@ pub struct Joint {
 #[serde(deny_unknown_fields)]
 pub struct Spec {
     #[serde(default)]
+    solver: solver::Solver,
+    #[serde(default)]
+    elliptic: bool,
+    #[serde(default)]
     disable_gravity: bool,
     bodies: Vec<Body>,
     joints: Vec<Joint>,
@@ -93,6 +97,10 @@ pub struct Spec {
     integrator: i32,
     #[serde(default)]
     pairs: Vec<contact::Pair>,
+    #[serde(default)]
+    drives: Vec<drive::Drive>,
+    #[serde(default)]
+    rules: Vec<contact::Rule>,
 }
 pub struct Model {
     m: Spec,
@@ -104,11 +112,16 @@ pub struct Model {
 }
 #[derive(Clone, Debug)]
 pub struct Data {
+    pub ctrl: Vec<f64>,
+    pub act: Vec<f64>,
     pub time: f64,
     pub q: Vec<f64>,
     pub v: Vec<f64>,
 }
 pub struct Forward {
+    pub actuator: Vec<f64>,
+    pub drive_force: Vec<f64>,
+    pub act_dot: Vec<f64>,
     pub xpos: Vec<V>,
     pub xquat: Vec<Q>,
     pub mass: Vec<Vec<f64>>,
@@ -150,6 +163,9 @@ impl Model {
             || m.armature.iter().chain(&m.damping).any(|x| *x < 0.)
         {
             return Err("invalid model dimensions or options");
+        }
+        if m.elliptic && m.solver == solver::Solver::Pgs {
+            return Err("elliptic contacts require primal solver");
         }
         let mut root = vec![0; b];
         let mut owner = vec![];
@@ -195,6 +211,12 @@ impl Model {
         if k != m.joints.len() {
             return Err("joint order or body");
         }
+        for x in &m.drives {
+            x.validate(&m)?
+        }
+        for x in &m.rules {
+            x.validate(&m)?
+        }
         for p in &m.pairs {
             p.validate(b)?
         }
@@ -210,6 +232,8 @@ impl Model {
     pub fn reset(&self) -> Data {
         Data {
             time: 0.,
+            ctrl: vec![0.; self.m.drives.len()],
+            act: vec![0.; self.na()],
             q: self.m.qpos0.clone(),
             v: vec![0.; self.coords.nv],
         }
@@ -415,8 +439,11 @@ impl Model {
                 passive[i] = -self.m.damping[i] * d.v[i] - self.m.joints[j].stiffness * dx[i]
             }
         }
-        let mut rhs: Vec<_> = (0..n).map(|i| applied[i] + passive[i] - bias[i]).collect();
-        let (contacts, constraint) = self.contacts(&f, &mass, &rhs, &d.v)?;
+        let drive = self.drives(d)?;
+        let mut rhs: Vec<_> = (0..n)
+            .map(|i| drive.force[i] + applied[i] + passive[i] - bias[i])
+            .collect();
+        let (contacts, constraint) = self.contacts(&f, &mass, &rhs, &d.v, &q)?;
         for i in 0..n {
             rhs[i] += constraint[i]
         }
@@ -424,7 +451,13 @@ impl Model {
         if advance && self.m.integrator != 1 {
             let h = self.m.dt;
             for i in 0..n {
-                lhs[i][i] += h * self.m.damping[i]
+                lhs[i][i] += h
+                    * (self.m.damping[i]
+                        - if self.m.integrator >= 2 {
+                            drive.derivative[i]
+                        } else {
+                            0.
+                        })
             }
             if self.m.integrator == 2 {
                 // Bias at fixed position is quadratic in velocity. Polarization
@@ -447,6 +480,9 @@ impl Model {
             ld::Factor::new(&self.parent, &lhs)?.solve(rhs)?
         };
         Ok(Forward {
+            actuator: drive.force,
+            drive_force: drive.scalar,
+            act_dot: drive.da,
             xpos: f.p,
             xquat: f.q,
             mass,
@@ -474,6 +510,9 @@ impl Model {
             mass,
             bias,
             passive: vec![],
+            actuator: vec![],
+            drive_force: vec![],
+            act_dot: vec![],
             acc: vec![],
             contacts: 0,
             constraint: vec![],
@@ -487,8 +526,11 @@ impl Model {
     pub fn step(&self, d: &mut Data, applied: &[f64]) -> R<()> {
         let h = self.m.dt;
         let mut next = d.clone();
-        let mut a = self.eval(d, applied, true)?.acc;
+        let initial = self.eval(d, applied, true)?;
+        let mut a = initial.acc;
+        let mut da = initial.act_dot;
         if self.m.integrator == 1 {
+            let mut sum_da = da.clone();
             let mut sum_v = d.v.clone();
             let mut sum_a = a.clone();
             let mut v = d.v.clone();
@@ -501,7 +543,15 @@ impl Model {
                 }
                 mid.v.clone_from(&v);
                 mid.time += t * h;
-                a = self.eval(&mid, applied, false)?.acc;
+                for (x, dx) in mid.act.iter_mut().zip(&da) {
+                    *x += t * h * dx
+                }
+                let stage = self.eval(&mid, applied, false)?;
+                a = stage.acc;
+                da = stage.act_dot;
+                for (s, r) in sum_da.iter_mut().zip(&da) {
+                    *s += w * r
+                }
                 for i in 0..a.len() {
                     sum_a[i] += w * a[i]
                 }
@@ -510,6 +560,7 @@ impl Model {
                 next.v[i] += h * (sum_a[i] / 6.);
                 v[i] = sum_v[i] / 6.
             }
+            da = sum_da.into_iter().map(|x| x / 6.).collect();
             self.coords.integrate_pos(&mut next.q, &v, h)?;
         } else {
             for (v, x) in next.v.iter_mut().zip(a) {
@@ -517,8 +568,16 @@ impl Model {
             }
             self.coords.integrate_pos(&mut next.q, &next.v, h)?
         }
+        self.advance_act(&mut next, &da);
         next.time += h;
-        if !next.time.is_finite() || next.q.iter().chain(&next.v).any(|x| !x.is_finite()) {
+        if !next.time.is_finite()
+            || next
+                .q
+                .iter()
+                .chain(&next.v)
+                .chain(&next.act)
+                .any(|x| !x.is_finite())
+        {
             return Err("nonfinite step");
         }
         *d = next;
@@ -557,7 +616,9 @@ fn solve(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> R<Vec<f64>> {
     Ok(b)
 }
 mod contact;
+mod drive;
 mod ld;
+mod solver;
 
 #[cfg(test)]
 mod tests {
@@ -575,6 +636,8 @@ mod tests {
         };
         Spec {
             disable_gravity: false,
+            solver: solver::Solver::Pgs,
+            elliptic: false,
             bodies: vec![body(0.), body(1.)],
             joints: vec![Joint {
                 body: 1,
@@ -591,6 +654,8 @@ mod tests {
             dt: 0.01,
             integrator: 0,
             pairs: vec![],
+            drives: vec![],
+            rules: vec![],
         }
     }
     #[test]

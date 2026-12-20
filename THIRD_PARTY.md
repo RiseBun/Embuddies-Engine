@@ -30,7 +30,15 @@ inertias, CRB, RNE, sparse factorization, passive joint forces, contact
 regularization, primitive collision and time stepping from the engine files
 below. Modified storage, implicit derivative and solver details are in docs/core2.md.
 
+Core 2 also adapts joint actuator dynamics, velocity derivatives,
+joint/limit/connect/weld rows, primitive contacts, discrete convex support
+and EPA witness reconstruction, Newton and CG solver equations from the
+listed sources. The Rust simplex projection, line search and storage differ.
+
 Upstream files and Git blob IDs:
+- src/engine/engine_collision_box.c d4e78f00f8b740f199909faa9c0c67cc4e5ae490
+- src/engine/engine_collision_convex.c 16b3b05c82c9df5ded08c21a5e7952eb6c8adc56
+- src/engine/engine_collision_gjk.c 3c2df6c3d6f327e7cf7f24dea09094679848c9c0
 - src/engine/engine_collision_primitive.c db6a6c14a0a86c0595e7f090859a1ee6bb3103ef
 - src/engine/engine_solver.c f23d8bf5ad4f05d7664cbf3d3a700065bd01419c
 - src/engine/engine_support.c 4f5d06af3a353b32c12f31cbf3cfbbd55d34255a
