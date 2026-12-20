@@ -30,7 +30,12 @@ struct View {
     at: usize,
 }
 impl View {
-    fn new(raw: String, driver: &Driver, ordinal: Option<i32>) -> R<Self> {
+    fn new(
+        raw: String,
+        driver: &Driver,
+        ordinal: Option<i32>,
+        previous: Option<&emb_cuda::physics::ContactBatch>,
+    ) -> R<Self> {
         let t = scene::compile(raw.as_bytes())?;
         let doc: Value = serde_json::from_str(&raw)?;
         let crate::simulate::Palette {
@@ -50,7 +55,10 @@ impl View {
         let start = t.world.clone();
         let row = Self::initial(&start);
         let solver = ordinal
-            .map(|id| emb_cuda::physics::ContactBatch::new(id, &[&start], 1))
+            .map(|id| match previous {
+                Some(batch) => batch.rebuild(&[&start], 1),
+                None => emb_cuda::physics::ContactBatch::new(id, &[&start], 1),
+            })
             .transpose()?;
         Ok(Self {
             solver,
@@ -295,7 +303,12 @@ impl Studio {
                     "/undo" => self.undo.last().ok_or("nothing to undo")?.clone(),
                     _ => self.redo.last().ok_or("nothing to redo")?.clone(),
                 };
-                let next = View::new(raw, &self.driver, self.view.ordinal)?;
+                let next = View::new(
+                    raw,
+                    &self.driver,
+                    self.view.ordinal,
+                    self.view.solver.as_ref(),
+                )?;
                 let prev = std::mem::replace(&mut self.view, next).raw;
                 if op == "/undo" {
                     self.undo.pop();
@@ -365,7 +378,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> R<()> {
     } else {
         Driver::Manual(n)
     };
-    let view = View::new(fs::read_to_string(file)?, &driver, ordinal)?;
+    let view = View::new(fs::read_to_string(file)?, &driver, ordinal, None)?;
     let gpu = match cuda {
         None => None,
         Some(s) if s == "auto" => match emb_cuda::CudaCamera::new(0) {
@@ -402,6 +415,7 @@ mod tests {
         let view = View::new(
             include_str!("../../../../examples/linear.json").into(),
             &driver,
+            None,
             None,
         )
         .unwrap();

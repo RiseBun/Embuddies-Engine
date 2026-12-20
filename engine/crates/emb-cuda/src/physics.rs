@@ -5,7 +5,7 @@ use std::{ffi::c_void, ptr::null_mut, sync::Arc};
 
 pub struct RawDevice {
     pub api: Arc<Api>,
-    context: Context,
+    context: Arc<Context>,
     pub module: Handle,
     function: Handle,
     gather_fn: Handle,
@@ -17,14 +17,15 @@ pub struct RawDevice {
     pub stride: u32,
 }
 // SAFETY: exclusively owned driver handles may transfer between threads.
-// All accesses push the retained context. Mutation requires exclusive ownership.
+// Rebuilt batches share only the immutable module and primary context.
+// All accesses push that context. Each batch owns separate buffers and
+// submits independent kernel arguments. The last owner unloads the module.
 unsafe impl Send for RawDevice {}
 impl RawDevice {
     pub fn enter(&self) -> ResultD<Guard> {
         self.context.enter()
     }
-    fn context(ordinal: i32, stride: u32, kernel: &std::ffi::CStr) -> ResultD<Self> {
-        let context = Context::new(ordinal, kernel)?;
+    fn context(context: Arc<Context>, stride: u32) -> ResultD<Self> {
         Ok(Self {
             api: context.api(),
             module: context.module(),
@@ -50,15 +51,23 @@ impl RawDevice {
         stride: u32,
         geometry: &[u64],
     ) -> ResultD<Self> {
-        let mut gpu = Self::context(
-            ordinal,
-            stride,
-            if stride == 0 {
-                c"advance"
-            } else {
-                c"advance_contact"
-            },
-        )?;
+        let kernel = if stride == 0 {
+            c"advance"
+        } else {
+            c"advance_contact"
+        };
+        let context = Arc::new(Context::new(ordinal, kernel)?);
+        unsafe { Self::allocate(context, models, width, stride, geometry) }
+    }
+    // Same contract as new. The supplied context must resolve the correct kernel.
+    unsafe fn allocate(
+        context: Arc<Context>,
+        models: &[DeviceLink],
+        width: usize,
+        stride: u32,
+        geometry: &[u64],
+    ) -> ResultD<Self> {
+        let mut gpu = Self::context(context, stride)?;
         let _guard = gpu.enter()?;
         let api = gpu.api.clone();
         unsafe {
@@ -321,6 +330,20 @@ pub struct ContactBatch {
 }
 impl ContactBatch {
     pub fn new(ordinal: i32, templates: &[&World], count: usize) -> ResultD<Self> {
+        Self::build(templates, count, || {
+            Ok(Arc::new(Context::new(ordinal, c"advance_contact")?))
+        })
+    }
+    /// Compile the replacement world into fresh buffers without reloading PTX.
+    /// Neither the current simulation nor its resident history is mutated.
+    pub fn rebuild(&self, templates: &[&World], count: usize) -> ResultD<Self> {
+        Self::build(templates, count, || Ok(self.device.context.clone()))
+    }
+    fn build(
+        templates: &[&World],
+        count: usize,
+        context: impl FnOnce() -> ResultD<Arc<Context>>,
+    ) -> ResultD<Self> {
         if !(1..=4096).contains(&count) || templates.is_empty() || templates.len() > count {
             return Err("expected 1..4096 worlds and at least one lane per template".into());
         }
@@ -356,8 +379,9 @@ impl ContactBatch {
         }
         // SAFETY: each link, row and geometry offset is derived from the same
         // validated lane. No raw storage is reachable through ContactBatch.
-        let device =
-            unsafe { RawDevice::new(ordinal, &models, home.len(), stride as u32, &geometry)? };
+        let device = unsafe {
+            RawDevice::allocate(context()?, &models, home.len(), stride as u32, &geometry)?
+        };
         let mut batch = Self {
             device,
             home,
