@@ -1,6 +1,10 @@
 //! Two-way rigid/robot impulses. Contact reactions use the articulated
 //! L^T D L factors from the current velocity update, including damping.
+#[cfg(not(target_arch = "nvptx64"))]
+mod motion;
 pub mod policy;
+#[cfg(not(target_arch = "nvptx64"))]
+pub use motion::Motion;
 #[cfg(not(target_arch = "nvptx64"))]
 pub mod tactile;
 use super::{

@@ -3,6 +3,9 @@ use crate::{collision::Shape, contact::World, *};
 pub mod orbit;
 mod rays;
 use rays::intersect;
+pub(crate) fn ray_distance(shape: &Shape, origin: V, dir: V) -> Option<f64> {
+    intersect(shape, origin, dir).map(|x| x.0)
+}
 pub mod gpu;
 mod index;
 mod paint;

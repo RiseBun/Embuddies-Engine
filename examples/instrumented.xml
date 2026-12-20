@@ -1,0 +1,61 @@
+<mujoco model="Instrumented gantry">
+  <compiler angle="degree"/>
+  <option magnetic=".1 -.43 .23" timestep="0.001"/>
+  <default>
+    <joint damping="0.12" armature="0.025"/>
+    <geom density="650" friction="0.6"/>
+    <default class="tool">
+      <geom material="amber" density="850"/>
+    </default>
+  </default>
+  <asset>
+    <material name="steel" rgba=".28 .40 .52 1"/>
+    <material name="amber" rgba=".94 .43 .08 1"/>
+  </asset>
+  <worldbody>
+    <geom name="floor" type="box" pos="0 0 -.035" size="1 1 .035" material="steel"/>
+    <body name="rail" pos="0 0 .92">
+      <joint name="travel" type="slide" axis="1 0 0" range="-.6 .6"/>
+      <geom type="box" name="carriage" size=".08 .065 .05" material="steel"/>
+      <body name="arm" pos=".04 0 -.11" childclass="tool">
+        <site name="base" pos=".1 .02 -.05" euler="13 7 -23"/>
+        <joint name="swing" axis="0 1 0" pos="-.04 0 .03" range="-110 110"/>
+        <geom type="capsule" name="strut" fromto="-.04 0 .03 -.04 0 -.33" size=".03"/>
+        <body name="wrist" pos="-.04 0 -.42" euler="0 0 25">
+          <site name="imu" pos=".03 0 -.10" euler="18 23 35"/>
+          <site name="beam" pos=".04 0 -.13" quat="0 1 0 0"/>
+          <joint name="yaw" axis="0 0 1" range="-170 170"/>
+          <geom name="housing" type="box" size=".065 .04 .032" material="steel"/>
+          <body name="probe" pos=".03 0 -.065">
+            <geom name="tip" type="sphere" size=".023"/>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+  <actuator>
+    <position joint="travel" kp="50" kv="9" ctrlrange="-.5 .5"/>
+    <motor joint="swing" gear="-1.5" ctrlrange="-1 1"/>
+    <velocity joint="yaw" kv=".16"/>
+  </actuator>
+  <sensor>
+    <clock name="time"/>
+    <jointpos name="slide" joint="travel"/>
+    <jointvel name="rate" joint="swing" cutoff=".1"/>
+    <gyro name="gyro" site="imu"/>
+    <velocimeter name="velocity" site="imu"/>
+    <magnetometer name="field" site="imu"/>
+    <rangefinder name="distance" site="beam"/>
+    <framepos name="point" objtype="site" objname="imu"/>
+    <framequat name="orientation" objtype="xbody" objname="arm"/>
+    <framexaxis name="x" objtype="site" objname="imu"/>
+    <frameyaxis name="y" objtype="site" objname="imu"/>
+    <framezaxis name="z" objtype="geom" objname="housing"/>
+    <framelinvel name="linear" objtype="site" objname="imu"/>
+    <frameangvel name="angular" objtype="site" objname="imu"/>
+    <framepos name="offset" objtype="xbody" objname="arm" reftype="geom" refname="carriage"/>
+    <framequat name="relative" objtype="site" objname="imu" reftype="site" refname="base"/>
+    <framelinvel name="relative_v" objtype="site" objname="imu" reftype="site" refname="base"/>
+    <frameangvel name="relative_w" objtype="site" objname="imu" reftype="site" refname="base"/>
+  </sensor>
+</mujoco>

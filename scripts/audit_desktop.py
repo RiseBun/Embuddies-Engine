@@ -83,6 +83,13 @@ def robot_import(url, state):
     state = call(url, "edit", rev=state["rev"], ops=[op])
     state = call(url, "seek", rev=state["rev"], to=5)
     assert state["row"]["tick"] > 0
+    state = upload([("instrumented.xml", (EX/"instrumented.xml").read_bytes())])
+    initial = state["row"]["sensors"]
+    assert len(initial) == 18 and initial["time"] == [0.]
+    state = call(url, "seek", rev=state["rev"], to=5)
+    assert state["row"]["sensors"]["time"][0] > 0
+    state = call(url, "seek", rev=state["rev"], to=0)
+    assert state["row"]["sensors"] == initial
     print("MJCF and URDF import, editing, simulation, path rejection and rollback OK")
 
 

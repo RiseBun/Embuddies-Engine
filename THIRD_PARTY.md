@@ -15,6 +15,7 @@ Upstream files and Git blob IDs:
 - src/engine/engine_core_smooth.c 0bb97dc7a3bed2f09a244f09225104f595212a0a
 - src/engine/engine_util_spatial.c dda47cf6dc63a61abbbf8b619faa9829804b2d84
 - src/engine/engine_core_constraint.c 47918d48713e8775aa4fd5f76abbf85e2da5f663
+- src/engine/engine_sensor.c 936dc0851103d15af7e3f465128498f9943b5759
 
 The standalone executable includes this notice and the upstream license.
 Use emb --licenses to print them. See licenses/MuJoCo-3.3.1.txt in source.

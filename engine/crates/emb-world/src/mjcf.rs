@@ -220,6 +220,7 @@ struct Compiler {
     serial: usize,
     mesh_bytes: usize,
     frames: Map<String, Frame>,
+    sensor_frames: Map<String, Value>,
 }
 fn overlay(a: &mut Attr, b: &Attr) {
     for keys in [
@@ -245,6 +246,7 @@ impl Compiler {
                 c.tag.as_str(),
                 "joint"
                     | "geom"
+                    | "site"
                     | "position"
                     | "motor"
                     | "velocity"
@@ -386,6 +388,9 @@ impl Compiler {
             let d = sub([u, v, w], [x, y, z]);
             h = norm(d);
             f = frame0.compose(Frame(add([x, y, z], d.map(|a| a / 2.)), align(d)?));
+        }
+        if let Some(name) = a.get("name") {
+            self.mount("geom", name, owner, f)?;
         }
         let color = match a.get("material") {
             Some(k) => *self
@@ -538,7 +543,17 @@ impl Compiler {
                 }
                 "body" => self.body(child, base, owner, frame0, moving, pieces)?,
                 "joint" | "freejoint" | "inertial" if n.tag == "body" => {}
-                "camera" | "light" | "site" => {
+                "site" => {
+                    let a = self.resolve(child, base)?;
+                    attrs(
+                        &a,
+                        "name class pos quat euler axisangle zaxis size type group rgba material",
+                    )?;
+                    if let Some(name) = a.get("name") {
+                        self.mount("site", name, owner, frame0.compose(frame(&a, self.angle)?))?;
+                    }
+                }
+                "camera" | "light" => {
                     self.warnings
                         .insert(format!("{} markers are not imported.", child.tag));
                 }
@@ -584,6 +599,7 @@ impl Compiler {
             }
         }
         if axes.is_empty() {
+            self.mount("xbody", &name, owner, f)?;
             if n.a.contains_key("gravcomp") {
                 return Err("fixed child gravcomp unsupported".into());
             }
@@ -637,6 +653,7 @@ impl Compiler {
         }
         let index = self.bodies.len();
         self.bodies.push(b);
+        self.mount("xbody", &name, index, Frame(shift.map(|x| -x), ID))?;
         self.frames
             .insert(name.clone(), Frame(shift.map(|x| -x), ID));
         let mut parts = vec![];
@@ -675,6 +692,7 @@ fn compile(xml: &str, read: &dyn Fn(&str) -> R<Vec<u8>>) -> R<String> {
         ..Default::default()
     };
     let mut dt = 0.002;
+    let mut magnetic = [0., -0.5, 0.];
     let mut gravity = [0., 0., -9.81];
     let mut ratio = 1.;
     let mut dir = "";
@@ -702,7 +720,7 @@ fn compile(xml: &str, read: &dyn Fn(&str) -> R<Vec<u8>>) -> R<String> {
             "option" => {
                 attrs(
                     &n.a,
-                    "timestep gravity integrator cone impratio iterations tolerance solver",
+                    "timestep magnetic gravity integrator cone impratio iterations tolerance solver",
                 )?;
                 if get(&n.a, "integrator", "Euler") != "Euler"
                     || get(&n.a, "cone", "pyramidal") != "pyramidal"
@@ -720,6 +738,7 @@ fn compile(xml: &str, read: &dyn Fn(&str) -> R<Vec<u8>>) -> R<String> {
                 }
                 dt = num(&n.a, "timestep", dt)?;
                 gravity = arr(&n.a, "gravity", gravity)?;
+                magnetic = arr(&n.a, "magnetic", magnetic)?;
                 ratio = num(&n.a, "impratio", ratio)?;
             }
             "worldbody" => {
@@ -728,7 +747,7 @@ fn compile(xml: &str, read: &dyn Fn(&str) -> R<Vec<u8>>) -> R<String> {
                 }
             }
             "default" => c.defaults(n, Map::new(), true)?,
-            "asset" | "actuator" | "equality" => {}
+            "asset" | "actuator" | "equality" | "sensor" => {}
             "visual" | "statistic" | "size" => {
                 c.warnings
                     .insert(format!("Native engine uses its own {} settings.", n.tag));
@@ -837,7 +856,15 @@ fn compile(xml: &str, read: &dyn Fn(&str) -> R<Vec<u8>>) -> R<String> {
             }
         }
     }
-    let mut doc = json!({"name":get(&root.a,"model","MJCF"),"dt":dt,"gravity":gravity,"bodies":c.bodies,
+    let sensors = c.sensors(&root)?;
+    let used: std::collections::HashSet<_> = sensors
+        .iter()
+        .flat_map(|s| [s["frame"].as_str(), s["reference"].as_str()])
+        .flatten()
+        .collect();
+    c.sensor_frames
+        .retain(|name, _| used.contains(name.as_str()));
+    let mut doc = json!({"magnetic":magnetic,"sensors":sensors,"sensor_frames":c.sensor_frames,"name":get(&root.a,"model","MJCF"),"dt":dt,"gravity":gravity,"bodies":c.bodies,
  "mjcf":{"joints":c.joints,"warnings":c.warnings},"rotation_integrator":"euler","friction_mix":"max",
  "contact_response":{"time_constant":0.02_f64.max(2.*dt),"damping_ratio":1.,"cone":"pyramid"},"impratio":ratio,
  "task":{"goal":c.goal,"horizon":100,"tolerance":0.01},"collision_proxies":proxies});
@@ -1027,6 +1054,16 @@ fn studio_ids(doc: &mut Value) -> R<()> {
             rename(k)?
         }
     }
+    for mount in doc["sensor_frames"].as_object_mut().unwrap().values_mut() {
+        if !mount["owner"].is_null() {
+            rename(&mut mount["owner"])?
+        }
+    }
+    for sensor in doc["sensors"].as_array_mut().unwrap() {
+        if let Some(k) = sensor.get_mut("joint") {
+            rename(k)?
+        }
+    }
     for e in doc["equalities"].as_array_mut().unwrap() {
         rename(&mut e["a"])?;
         if let Some(k) = e.get_mut("b") {
@@ -1039,4 +1076,67 @@ fn studio_ids(doc: &mut Value) -> R<()> {
     doc["mjcf"]["original_names"] = json!(sources);
     doc["collision_proxies"] = json!(proxies);
     Ok(())
+}
+
+impl Compiler {
+    fn mount(&mut self, kind: &str, name: &str, owner: usize, f: Frame) -> R<()> {
+        let parent = if owner == 0 {
+            Value::Null
+        } else {
+            self.bodies[owner]["id"].clone()
+        };
+        let key = format!("{kind}:{name}");
+        if self
+            .sensor_frames
+            .insert(key.clone(), json!({"owner":parent,"pos":f.0,"quat":f.1}))
+            .is_some()
+        {
+            return Err(format!("duplicate sensor mount {key}"));
+        }
+        Ok(())
+    }
+    fn sensors(&self, root: &Node) -> R<Vec<Value>> {
+        let mut out = vec![];
+        for group in root.kids.iter().filter(|n| n.tag == "sensor") {
+            for n in &group.kids {
+                let a = &n.a;
+                let tag = n.tag.as_str();
+                let name = a
+                    .get("name")
+                    .cloned()
+                    .unwrap_or_else(|| format!("{tag}_{}", out.len()));
+                let mut channel = json!({"name":name,"type":tag,"cutoff":num(a,"cutoff",0.)?});
+                if num(a, "noise", 0.)? != 0. {
+                    return Err("stochastic sensors unsupported".into());
+                }
+                match tag {
+                    "clock" => attrs(a, "name cutoff noise")?,
+                    "jointpos" | "jointvel" => {
+                        attrs(a, "name joint cutoff noise")?;
+                        channel["joint"] = json!(self
+                            .joints
+                            .get(req(a, "joint")?)
+                            .ok_or("unknown sensor joint")?);
+                    }
+                    "gyro" | "velocimeter" | "magnetometer" | "rangefinder" => {
+                        attrs(a, "name site cutoff noise")?;
+                        channel["frame"] = json!(format!("site:{}", req(a, "site")?));
+                    }
+                    "framepos" | "framequat" | "framexaxis" | "frameyaxis" | "framezaxis"
+                    | "framelinvel" | "frameangvel" => {
+                        attrs(a, "name objtype objname reftype refname cutoff noise")?;
+                        channel["frame"] =
+                            json!(format!("{}:{}", req(a, "objtype")?, req(a, "objname")?));
+                        if a.contains_key("refname") || a.contains_key("reftype") {
+                            channel["reference"] =
+                                json!(format!("{}:{}", req(a, "reftype")?, req(a, "refname")?));
+                        }
+                    }
+                    _ => return Err(format!("unsupported sensor {tag}")),
+                }
+                out.push(channel);
+            }
+        }
+        Ok(out)
+    }
 }

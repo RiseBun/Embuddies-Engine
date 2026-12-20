@@ -17,6 +17,7 @@ const ID: [f64; 4] = [1., 0., 0., 0.];
 const ZERO: V = [0.; 3];
 
 pub struct Scene {
+    pub sensors: crate::sensors::Bank,
     pub world: World,
     pub dt: f64,
     pub joints: Vec<String>,
@@ -540,6 +541,7 @@ pub fn compile(raw: &[u8]) -> R<Scene> {
         .with_max_friction(max_friction)
         .with_impedance_ratio(num(&doc, "impratio", 1.)?)?;
     Ok(Scene {
+        sensors: crate::sensors::Bank::compile(&doc, &joints, &free)?,
         world,
         dt,
         joints,

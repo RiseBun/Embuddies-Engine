@@ -64,7 +64,7 @@ feedback to the joint, independently of the mechanical joint limits.
   per lane for CUDA contact simulation. The joint-only CUDA path retains
   the standard-gravity restriction.
 - Unsupported areas include floating-base articulated children, muscle
-  actuators, tendon paths, flex models, custom plugins, sensor elements,
+  actuators, tendon paths, flex models, custom plugins, sensors outside the [native set](sensors.md),
   keyframes, mesh asset preprocessing options and MJCF camera semantics.
   The native camera and simulation stream can still collect RGB, optical
   depth, world normals, part identifiers, contacts and joint trajectories.

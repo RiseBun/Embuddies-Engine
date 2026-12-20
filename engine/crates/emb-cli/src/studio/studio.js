@@ -84,6 +84,9 @@ function refresh(full){
  el('undo').disabled=!S.undo;el('redo').disabled=!S.redo;
  el('time').max=S.length;el('time').value=S.at;
  el('index').textContent=S.at+' / '+S.length;
+ const readings=Object.entries(S.row.sensors||{});
+ el('sensorPanel').hidden=!readings.length;
+ el('sensorValues').textContent=readings.map(([key,v])=>key+'\n'+v.map(x=>Number(x).toFixed(5)).join('  ')).join('\n');
  el('metrics').textContent=S.physics.toUpperCase()+' · T '+(S.row.time||0).toFixed(3)+' s　·　'+S.row.ncon+' contacts　·　r'+S.rev;
  [...el('joints').querySelectorAll('input')].forEach((x,i)=>{if(x.disabled)x.value=S.row.qpos[i].toFixed(5)});
  if(tracking()&&S.joints.length){

@@ -60,7 +60,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::
         .transpose()?;
     let mut out = io::BufWriter::new(io::stdout().lock());
     let (q, v) = coordinates(&t.world);
-    let row = json!({"schema":"emb.simulate.v1","tick":0,"time":0.,"dt":t.dt,"stride":stride,"joints":t.joints,"free_bodies":t.free.iter().map(|x|&x.0).collect::<Vec<_>>(),"parts":t.labels,"qpos":q,"qvel":v,"initial_penetration":t.world.initial_penetration()});
+    let row = json!({"schema":"emb.simulate.v1","tick":0,"time":0.,"dt":t.dt,"stride":stride,"joints":t.joints,"free_bodies":t.free.iter().map(|x|&x.0).collect::<Vec<_>>(),"parts":t.labels,"qpos":q,"qvel":v,"sensors":t.sensors.sample(&t.world,t.dt),"initial_penetration":t.world.initial_penetration()});
     if let Some(s) = &mut sensors {
         s.write(&t.world, &row)?;
     }
@@ -70,7 +70,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::
         let (q, v) = coordinates(&t.world);
         let tick = t.world.state.tick;
         let row = json!({"action":u,"pin_error_m":t.world.pin_errors(),"equality_residuals":t.world.equality_residuals(),"tick":tick,"time":t.dt*tick as f64,"qpos":q,"qvel":v,"ncon":t.world.contacts.len(),
-  "part_force_N":hits.iter().map(|p|p.impulse.map(|x|x/(stride as f64*t.dt))).collect::<Vec<_>>(),
+  "sensors":t.sensors.sample(&t.world,t.dt),"part_force_N":hits.iter().map(|p|p.impulse.map(|x|x/(stride as f64*t.dt))).collect::<Vec<_>>(),
   "normal_load_N":hits.iter().map(|p|p.normal_impulse/(stride as f64*t.dt)).collect::<Vec<_>>(),
   "part_impulse":hits.iter().map(|p|p.impulse).collect::<Vec<_>>(),
   "part_steps":hits.iter().map(|p|p.active_steps).collect::<Vec<_>>(),

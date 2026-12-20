@@ -149,7 +149,8 @@ impl View {
         #[cfg(not(feature = "research"))]
         let _ = ids;
         let start = t.world.clone();
-        let row = Self::initial(&start);
+        let mut row = Self::initial(&start);
+        row["sensors"] = t.sensors.sample(&start, t.dt);
         let solver = ordinal
             .map(|id| match previous {
                 Some(batch) => batch.rebuild(&[&start], 1),
@@ -386,6 +387,7 @@ impl View {
         }
         self.dirty = false;
         self.at = to;
+        row["sensors"] = self.t.sensors.sample(&w, self.t.dt);
         self.t.world = w;
         self.row = row;
         Ok(())
