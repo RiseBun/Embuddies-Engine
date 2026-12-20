@@ -2,8 +2,7 @@
 
 Target: MuJoCo 3.3.1, commit a209134315dda126a714529bfa80f7478902644d.
 See THIRD_PARTY.md and licenses/MuJoCo-3.3.1.txt. The safe Rust crate
-emb-core2 runs independently of the reference installation. Existing
-simulate, main 3D Studio and CUDA batch commands still use the prior engine.
+emb-core2 runs independently of the reference installation. The desktop editor, simulate and legacy batch use the prior engine.
 
 ## Reproduce from a clean full upstream checkout
 
@@ -70,24 +69,35 @@ No warm start. Solver failure leaves the input state unchanged.
 This is a subset of compiled arrays. Limits are 512 velocities, 10000 bodies
 and 1024 constraint rows.
 
-## Interaction preview
+## Native 3D Studio and batch execution
 
-Run `emb desktop --open` and select **Core 2** in the header. The
-loopback page at /core2 posts inline MJCF to the Rust stepper. Edit the
-control vector in actuator order, run and export the resulting JSON.
-This experiment is isolated from the main 3D scene. Sensor samples precede
-integration, and state samples follow it. Studio caps a request at 2048
-steps, 16 joints, 32 bodies including world, 32 actuators and 32 sensors.
-The examples/core2-servo.xml model is embedded in the binary.
+Run `emb studio --core2 --open` or add `--cuda-physics 0` for CUDA.
+Orbit and zoom in WebGL2, edit MJCF and controls, compare lanes, scrub
+and export the trajectory. Physics runs in the binary. Browser graphics
+and CUDA physics are independent. Plain studio XML opens here when
+supported. The embedded example is examples/core2-servo.xml.
 
-For the same operation on stdin, pass op=step, xml (a string instead of
-model), forces (one generalized force vector per step) and controls
-(one command vector per step). The standalone XML reader accepts explicit
-mass, diagonal inertia, body frames, scalar hinge/slide joints, stiffness,
-damping, armature, motor/position/velocity drives and jointpos/jointvel
-sensors. It rejects unsupported elements, including geometry and defaults.
-For contacts and equality constraints use the compiled model input below.
-There is no runtime Python dependency.
+For JSON lines on `emb core2`, use op=rollout, backend=cpu or cuda,
+device=0, xml and lanes. Each lane supplies state [q..., v...] and
+commands, one [generalized forces..., controls...] per step. See
+scripts/compare_core2_batch.py for executable requests. CUDA assigns
+one thread per world and advances in batches of up to eight steps.
+Unsupported packed features return errors. No CPU retry occurs.
+
+Both targets compile shared Rust dynamics for 1-16 hinge/slide DOFs,
+32 bodies including world, 32 stateless drives, 16 fixed tendons and
+16 candidate rows (two per limited joint). Contact support is limited
+to zero-margin frictionless sphere-plane and sphere-sphere pairs with
+default solver parameters. Stateful drives, equality constraints,
+ball/free joints and the full compiled-array solver are outside this
+batch path.
+
+For single-world op=step pass xml, forces and controls in joint and
+actuator order. Native XML accepts explicit diagonal inertia or inertia
+from a single supported solid primitive, fixed tendons, scalar limits,
+joint position and velocity sensors and a subset of drives. Geometry
+can be visual only. The compiler filters welded and parent pairs for
+supported contacts. Use compiled input for general constraints.
 
 ### Compiled arrays
 
@@ -116,10 +126,24 @@ as a general MJCF converter. In addition to the original sphere paths:
   integrator, filter and filterexact, and optional early activation.
   The optional act vector stores only stateful drives in order.
 
-Missing capabilities include automatic pair generation, full MJCF,
-tendons, muscles, flex, plugins, general sensor pipelines and CUDA
-stepping of these new arrays. Main Studio playback and CUDA batch
-continue to use the previous engine.
+Newton still assembles a dense Hessian. The Rust solver finds nonzero
+blocks and factors them with sparse reverse Cholesky. This does not
+implement upstream constraint islands or factor updates. Outstanding
+work includes defaults, includes, assets, multi-geom inertia, general
+manifolds, muscles, flex, plugins and sensor pipelines.
+
+Direct raw XML audit (scripts/audit_core2_models.py, 64 steps) on the
+pinned model directory: 55 unsupported, 5 static, zero dynamic passes.
+The test directory separately has 1 pass, 132 unsupported, 36 static,
+9 reference rejections. See core2-direct-*.json for per-file reasons.
+Compiled stages and generated regression cases do not count as raw
+model passes.
+
+```
+python scripts/compare_core2_batch.py emb batch.gz --export
+python scripts/compare_core2_batch.py emb batch.gz --cuda
+python scripts/audit_core2_studio.py emb --cuda
+```
 
 ### Regression
 

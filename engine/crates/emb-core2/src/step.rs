@@ -1,61 +1,12 @@
 // Copyright 2021 DeepMind Technologies Limited, Apache-2.0.
 // Modified Rust port of MuJoCo 3.3.1 engine_core_smooth.c and engine_forward.c.
 // Dense storage and owned arrays; indices follow the compiled model.
-use crate::support::{mul, normalize, Joints};
+use crate::support::{normalize, Joints};
 use serde::Deserialize;
 use std::array::from_fn;
 type R<T> = Result<T, &'static str>;
-type V = [f64; 3];
-type Q = [f64; 4];
-type S = [f64; 6];
-type I = [S; 6];
-fn dot(a: &[f64], b: &[f64]) -> f64 {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
-}
-fn add<const N: usize>(a: [f64; N], b: [f64; N]) -> [f64; N] {
-    from_fn(|i| a[i] + b[i])
-}
-fn scale<const N: usize>(a: [f64; N], k: f64) -> [f64; N] {
-    a.map(|x| x * k)
-}
-fn sub(a: V, b: V) -> V {
-    add(a, scale(b, -1.))
-}
-fn cross([x, y, z]: V, [a, b, c]: V) -> V {
-    [y * c - z * b, z * a - x * c, x * b - y * a]
-}
-fn unit<const N: usize>(i: usize) -> [f64; N] {
-    from_fn(|j| if i == j { 1. } else { 0. })
-}
-fn rot([w, x, y, z]: Q, v: V) -> V {
-    let u = [x, y, z];
-    let t = scale(cross(u, v), 2.);
-    add(v, add(scale(t, w), cross(u, t)))
-}
-fn pair(a: V, b: V) -> S {
-    [a[0], a[1], a[2], b[0], b[1], b[2]]
-}
-fn ang(s: S) -> V {
-    [s[0], s[1], s[2]]
-}
-fn lin(s: S) -> V {
-    [s[3], s[4], s[5]]
-}
-fn motion(a: S, b: S) -> S {
-    pair(
-        cross(ang(a), ang(b)),
-        add(cross(ang(a), lin(b)), cross(lin(a), ang(b))),
-    )
-}
-fn force(a: S, b: S) -> S {
-    pair(
-        add(cross(ang(a), ang(b)), cross(lin(a), lin(b))),
-        cross(ang(a), lin(b)),
-    )
-}
-fn mv(m: &I, v: S) -> S {
-    m.map(|row| dot(&row, &v))
-}
+include!("step/spatial.rs");
+pub mod packed;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Body {
@@ -79,7 +30,19 @@ pub struct Joint {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct FixedTendon {
+    coef: Vec<f64>,
+    range: [f64; 2],
+    k: f64,
+    d: f64,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Spec {
+    #[serde(default)]
+    tendons: Vec<FixedTendon>,
+    #[serde(default)]
+    home_weights: bool,
     #[serde(default)]
     solver: solver::Solver,
     #[serde(default)]
@@ -211,6 +174,16 @@ impl Model {
         if k != m.joints.len() {
             return Err("joint order or body");
         }
+        for t in &m.tendons {
+            if t.coef.len() != n
+                || m.joints.iter().any(|j| j.kind < 2)
+                || t.range[0] > t.range[1]
+                || t.k < 0.
+                || t.d < 0.
+            {
+                return Err("invalid fixed tendon");
+            }
+        }
         for x in &m.drives {
             x.validate(&m)?
         }
@@ -220,14 +193,50 @@ impl Model {
         for p in &m.pairs {
             p.validate(b)?
         }
-        Ok(Self {
+        let mut result = Self {
             m,
             coords,
             root,
             owner,
             parent,
             last,
-        })
+        };
+        if result.m.home_weights && (!result.m.pairs.is_empty() || !result.m.rules.is_empty()) {
+            let f = result.frames(&result.m.qpos0);
+            let ld = ld::Factor::new(&result.parent, &result.crb(&f))?;
+            for rule in &mut result.m.rules {
+                if let Some(j) = rule.limit_joint() {
+                    let idx = result.coords.entries[j].1;
+                    let mut row = vec![0.; n];
+                    row[idx] = 1.;
+                    rule.set_weight(ld.solve(row)?[idx]);
+                }
+            }
+            for i in 1..b {
+                let body = &result.m.bodies[i];
+                let point = add(f.p[i], rot(f.q[i], body.ipos));
+                let jac = result.jac(&f, i, point);
+                let mut weight = 0.;
+                for k in 0..3 {
+                    let row: Vec<_> = jac.iter().map(|a| a[k]).collect();
+                    weight += dot(&row, &ld.solve(row.clone())?) / 3.
+                }
+                if body.parent == 0
+                    && result
+                        .m
+                        .joints
+                        .iter()
+                        .filter(|j| j.body == i)
+                        .all(|j| j.kind == 2)
+                    && !result.m.bodies.iter().any(|x| x.parent == i)
+                    && result.last[i].is_some()
+                {
+                    weight = 1. / body.mass
+                }
+                result.m.bodies[i].invweight = weight;
+            }
+        }
+        Ok(result)
     }
     pub fn reset(&self) -> Data {
         Data {
@@ -237,6 +246,12 @@ impl Model {
             q: self.m.qpos0.clone(),
             v: vec![0.; self.coords.nv],
         }
+    }
+    pub fn body_poses(&self, q: &[f64]) -> R<Vec<(V, Q)>> {
+        let mut q = q.to_vec();
+        self.coords.normalize_quat(&mut q)?;
+        let f = self.frames(&q);
+        Ok(f.p.into_iter().zip(f.q).collect())
     }
     fn frames(&self, q: &[f64]) -> Frames {
         let m = &self.m;
@@ -301,16 +316,7 @@ impl Model {
         for (i, x) in m.bodies.iter().enumerate().skip(1) {
             let r = sub(centers[i], f.com[self.root[i]]);
             let u = mul(f.q[i], x.iquat);
-            f.inertia[i] = from_fn(|k| {
-                let v = unit(k);
-                let mut t = [0.; 3];
-                for a in 0..3 {
-                    let axis = rot(u, unit(a));
-                    t = add(t, scale(axis, x.inertia[a] * dot(&axis, &ang(v))))
-                }
-                let force = scale(add(lin(v), cross(ang(v), r)), x.mass);
-                pair(add(t, cross(r, force)), force)
-            });
+            f.inertia[i] = inertia_at(x.inertia, x.mass, r, u);
         }
         for (k, j) in m.joints.iter().enumerate() {
             let (_, s, l, spin) = self.coords.entries[k];
@@ -439,6 +445,13 @@ impl Model {
                 passive[i] = -self.m.damping[i] * d.v[i] - self.m.joints[j].stiffness * dx[i]
             }
         }
+        for t in &self.m.tendons {
+            let x = dot(&t.coef, &q);
+            let f = t.k * (x.clamp(t.range[0], t.range[1]) - x) - t.d * dot(&t.coef, &d.v);
+            for i in 0..n {
+                passive[i] += f * t.coef[i]
+            }
+        }
         let drive = self.drives(d)?;
         let mut rhs: Vec<_> = (0..n)
             .map(|i| drive.force[i] + applied[i] + passive[i] - bias[i])
@@ -458,6 +471,21 @@ impl Model {
                         } else {
                             0.
                         })
+            }
+            if self.m.integrator >= 2 {
+                for t in &self.m.tendons {
+                    for i in 0..n {
+                        let mut j = Some(i);
+                        while let Some(k) = j {
+                            let a = h * t.d * t.coef[i] * t.coef[k];
+                            lhs[i][k] += a;
+                            if k != i {
+                                lhs[k][i] += a
+                            }
+                            j = self.parent[k]
+                        }
+                    }
+                }
             }
             if self.m.integrator == 2 {
                 // Bias at fixed position is quadratic in velocity. Polarization
@@ -615,6 +643,7 @@ fn solve(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> R<Vec<f64>> {
     }
     Ok(b)
 }
+mod cholesky;
 mod contact;
 mod drive;
 mod ld;
@@ -636,6 +665,8 @@ mod tests {
         };
         Spec {
             disable_gravity: false,
+            home_weights: false,
+            tendons: vec![],
             solver: solver::Solver::Pgs,
             elliptic: false,
             bodies: vec![body(0.), body(1.)],

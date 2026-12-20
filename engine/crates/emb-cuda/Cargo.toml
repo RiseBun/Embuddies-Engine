@@ -4,6 +4,7 @@ version.workspace=true
 edition.workspace=true
 license.workspace=true
 [dependencies]
+emb-core2={path="../emb-core2"}
 emb-agent={optional=true,path="../emb-agent",default-features=false}
 libloading="0.8"
 emb-dynamics={path="../emb-dynamics"}

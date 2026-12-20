@@ -93,7 +93,7 @@ fn index() -> Vec<u8> {
 fn index() -> Vec<u8> {
     include_bytes!("index.html").to_vec()
 }
-fn request(stream: &TcpStream, host: &str, app: &Mutex<Studio>) -> R<(&'static str, Vec<u8>)> {
+fn request(stream: &TcpStream, host: &str, app: &App) -> R<(&'static str, Vec<u8>)> {
     let mut r = BufReader::new(stream);
     let mut header = r.by_ref().take(8192);
     let mut line = String::new();
@@ -158,12 +158,15 @@ fn request(stream: &TcpStream, host: &str, app: &Mutex<Studio>) -> R<(&'static s
     }
     if method == "GET" {
         return Ok(match path {
+            "/" if app.legacy.is_none()=>("text/html; charset=utf-8",include_bytes!("core2.html").to_vec()),
+            "/core2-view.js"=>("text/javascript; charset=utf-8",include_bytes!("core2-view.js").to_vec()),
+            "/core2/config"=>("application/json",serde_json::to_vec(&app.config)?),
             "/" => (
                 "text/html; charset=utf-8",
                 index(),
             ),
             "/core2"=>("text/html; charset=utf-8",include_bytes!("core2.html").to_vec()),
-            "/core2.xml"=>("application/xml",include_bytes!("../../../../../examples/core2-servo.xml").to_vec()),
+            "/core2.xml"=>("application/xml",app.xml.as_bytes().to_vec()),
             "/core2.js"=>("text/javascript; charset=utf-8",include_bytes!("core2.js").to_vec()),
             "/core2.css"=>("text/css; charset=utf-8",include_bytes!("core2.css").to_vec()),
             "/studio.js" => (
@@ -199,9 +202,17 @@ fn request(stream: &TcpStream, host: &str, app: &Mutex<Studio>) -> R<(&'static s
         (path, serde_json::from_slice(&raw)?)
     };
     if path == "/core2" {
-        return Ok(("application/json",serde_json::to_vec(&crate::core2::experiment(&data)?)?));
+        return Ok((
+            "application/json",
+            serde_json::to_vec(&crate::core2::experiment(&data)?)?,
+        ));
     }
-    let mut studio = app.lock().map_err(|_| "studio offline")?;
+    let mut studio = app
+        .legacy
+        .as_ref()
+        .ok_or("Core 2 only")?
+        .lock()
+        .map_err(|_| "studio offline")?;
     if path == "/frame" {
         if data["rev"] != studio.rev {
             return Err("stale frame".into());
@@ -224,7 +235,7 @@ fn request(stream: &TcpStream, host: &str, app: &Mutex<Studio>) -> R<(&'static s
         serde_json::to_vec(&studio.action(path, &data)?)?,
     ))
 }
-fn handle(mut socket: TcpStream, host: &str, app: &Mutex<Studio>) -> R<()> {
+fn handle(mut socket: TcpStream, host: &str, app: &App) -> R<()> {
     socket.set_read_timeout(Some(Duration::from_secs(5)))?;
     socket.set_write_timeout(Some(Duration::from_secs(10)))?;
     let (status, mime, body) = match request(&socket, host, app) {
@@ -239,7 +250,41 @@ fn handle(mut socket: TcpStream, host: &str, app: &Mutex<Studio>) -> R<()> {
     socket.write_all(&body)?;
     Ok(())
 }
+struct App {
+    legacy: Option<Mutex<Studio>>,
+    xml: String,
+    config: Value,
+}
 pub(super) fn serve(port: u16, open: bool, app: Studio) -> R<()> {
+    host(
+        port,
+        open,
+        App {
+            legacy: Some(Mutex::new(app)),
+            xml: include_str!("../../../../../examples/core2-servo.xml").into(),
+            config: serde_json::json!({"legacy":true,"controls":2}),
+        },
+    )
+}
+pub(super) fn native(port: u16, open: bool, xml: String, gpu: Option<i32>) -> R<()> {
+    let compiled = emb_world::mjcf::compile_core2(&xml)?;
+    let controls = compiled["model"]["drives"]
+        .as_array()
+        .ok_or("missing drives")?
+        .len();
+    let m = emb_core2::step::Model::new(serde_json::from_value(compiled["model"].clone())?)?;
+    m.pack()?;
+    host(
+        port,
+        open,
+        App {
+            legacy: None,
+            xml,
+            config: serde_json::json!({"legacy":false,"device":gpu,"controls":controls}),
+        },
+    )
+}
+fn host(port: u16, open: bool, app: App) -> R<()> {
     let listener = TcpListener::bind(("127.0.0.1", port))?;
     let addr = listener.local_addr()?;
     println!("http://{addr}/");
@@ -263,7 +308,7 @@ pub(super) fn serve(port: u16, open: bool, app: Studio) -> R<()> {
             eprintln!("Browser launch failed: {error}. Open the address above.");
         }
     }
-    let state = Arc::new(Mutex::new(app));
+    let state = Arc::new(app);
     let active = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };

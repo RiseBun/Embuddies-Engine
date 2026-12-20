@@ -5,12 +5,12 @@ use super::*;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Drive {
-    joint: usize,
-    gear: f64,
-    gain: V,
-    bias: V,
-    control: Option<[f64; 2]>,
-    force: Option<[f64; 2]>,
+    pub(super) joint: usize,
+    pub(super) gear: f64,
+    pub(super) gain: V,
+    pub(super) bias: V,
+    pub(super) control: Option<[f64; 2]>,
+    pub(super) force: Option<[f64; 2]>,
     #[serde(default)]
     dynamics: u8,
     tau: Option<f64>,

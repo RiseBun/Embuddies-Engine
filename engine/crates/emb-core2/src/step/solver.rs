@@ -1,6 +1,6 @@
 // Copyright 2021 DeepMind Technologies Limited, Apache-2.0.
 // Modified from engine_solver.c and engine_core_constraint.c, MuJoCo 3.3.1.
-// Dense Newton/Polak-Ribiere CG. Monotone line derivative bracketing.
+// Sparse Newton solve and Polak-Ribiere CG. Monotone line derivative bracketing.
 use super::*;
 #[derive(Deserialize, Default, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -112,7 +112,7 @@ impl System<'_> {
                 return Ok(constraint);
             }
             let pre = if let Some(h) = h {
-                solve(h, g.clone())?
+                cholesky::solve(&h, &g)?
             } else {
                 factor.solve(g.clone())?
             };

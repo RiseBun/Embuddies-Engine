@@ -3,9 +3,12 @@
   <worldbody>
     <body pos="0 0 0.5">
       <joint name="pitch" axis="0 1 0" damping=".1" armature=".01"/>
+      <geom type="box" pos=".15 0 0" size=".15 .042 .036" rgba=".5 .63 .76 1" contype="0" conaffinity="0"/>
+      <geom type="cylinder" size=".058 .055" euler="90 0 0" rgba=".16 .27 .38 1" contype="0" conaffinity="0"/>
       <inertial pos=".15 0 0" mass="1" diaginertia=".002 .01 .01"/>
       <body pos=".3 0 0">
         <joint name="extension" type="slide" axis="1 0 0" damping=".5"/>
+        <geom type="capsule" pos=".08 0 0" size=".028 .08" euler="0 90 0" rgba=".12 .75 .61 1" contype="0" conaffinity="0"/>
         <inertial pos=".08 0 0" mass=".35" diaginertia=".001 .003 .003"/>
       </body>
     </body>

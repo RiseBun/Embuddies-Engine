@@ -35,7 +35,16 @@ joint/limit/connect/weld rows, primitive contacts, discrete convex support
 and EPA witness reconstruction, Newton and CG solver equations from the
 listed sources. The Rust simplex projection, line search and storage differ.
 
+The Core 2 packed Rust CPU/PTX path adapts the same spatial algebra,
+joint transmissions, integration and constraint formulas for fixed-capacity
+worlds. The sparse Newton factor and graph decomposition adapt the reverse
+factorization and connected component algorithms below. Solid inertia and
+volume use the upstream primitive definitions.
+
 Upstream files and Git blob IDs:
+- src/user/user_objects.cc d609621c8fed56d8fae5d2d27a752bf434e6b83b
+- src/engine/engine_island.c 9a8be763420e62192793131d33bcd22f69019587
+- src/engine/engine_util_solve.c 11889667058403de0035a88856f0f35193a3a7f1
 - src/engine/engine_collision_box.c d4e78f00f8b740f199909faa9c0c67cc4e5ae490
 - src/engine/engine_collision_convex.c 16b3b05c82c9df5ded08c21a5e7952eb6c8adc56
 - src/engine/engine_collision_gjk.c 3c2df6c3d6f327e7cf7f24dea09094679848c9c0

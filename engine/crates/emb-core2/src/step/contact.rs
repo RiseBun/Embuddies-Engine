@@ -21,6 +21,24 @@ pub(super) struct Pair {
     solimp: [f64; 5],
 }
 impl Pair {
+    pub(super) fn primitive(&self) -> R<(usize, usize, V, V, V, f64, f64)> {
+        if self.shape.is_some()
+            || self.friction.is_some()
+            || self.solref != [0.02, 1.]
+            || self.solimp != [0.9, 0.95, 0.001, 0.5, 2.]
+        {
+            return Err("packed contacts require frictionless sphere/plane primitives with default solver parameters");
+        }
+        Ok((
+            self.a,
+            self.b,
+            self.pa,
+            self.pb,
+            self.normal.unwrap_or([0.; 3]),
+            self.ra,
+            self.rb,
+        ))
+    }
     pub(super) fn validate(&self, n: usize) -> R<()> {
         if self.a >= n
             || self.b >= n
@@ -450,6 +468,32 @@ fn gains(imp: [f64; 5], r: [f64; 2], dist: f64, dt: f64) -> (f64, f64, f64) {
     (k * d, b, (1. - d) / d)
 }
 impl Rule {
+    pub(super) fn limit_joint(&self) -> Option<usize> {
+        if let Kind::Limit { joint, .. } = self.kind {
+            Some(joint)
+        } else {
+            None
+        }
+    }
+    pub(super) fn set_weight(&mut self, x: f64) {
+        if let Kind::Limit { ref mut weight, .. } = self.kind {
+            *weight = x
+        }
+    }
+    pub(super) fn packed_limit(&self) -> R<(usize, [f64; 2], f64, f64)> {
+        if let Kind::Limit {
+            joint,
+            range,
+            margin,
+            weight,
+        } = self.kind
+        {
+            if self.solref == [0.02, 1.] && self.solimp == [0.9, 0.95, 0.001, 0.5, 2.] {
+                return Ok((joint, range, margin, weight));
+            }
+        }
+        Err("packed rules require scalar limits and default impedance")
+    }
     pub(super) fn validate(&self, m: &Spec) -> R<()> {
         let scalar = |i: usize| m.joints.get(i).is_some_and(|x| x.kind >= 2);
         let bodies = |a, b| a != b && a < m.bodies.len() && b < m.bodies.len();

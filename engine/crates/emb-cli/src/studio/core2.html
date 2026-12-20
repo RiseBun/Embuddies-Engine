@@ -1,17 +1,23 @@
 <!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Core 2 · 动力学实验</title><link rel="stylesheet" href="/core2.css">
-<header><strong>EMBUDDIES　 /　 CORE 2</strong><a href="/">返回 Studio</a></header>
-<main><section><h1>关节动力学实验</h1>
-<p>编辑 MJCF，输入各执行器的恒定控制量。支持显式惯量、铰链与滑动关节。每次运行从模型初始状态开始。</p>
+<title>Embuddies · Core 2 Studio</title><link rel="stylesheet" href="/core2.css">
+<header><strong>EMBUDDIES　 /　 CORE 2　 ·　 3D STUDIO</strong><a id="legacy" href="/" hidden>返回工作区</a><output id="engine">—</output></header>
+<main><section class="settings"><h1>关节动力学</h1>
+<p>支持铰链、滑动关节与基础实体和无摩擦球体接触。无几何体时显示等效惯量盒。</p>
 <label>模型 XML<textarea id="xml" spellcheck="false"></textarea></label>
-<div><label>控制向量 <input id="u" value="[0.4, 0.02]"></label>
-<label>步数 <input type="number" id="steps" min="1" max="2048" value="500"></label>
-<button id="run">运行仿真</button></div></section>
-<section><h2>轨迹　 /　 CPU</h2>
-<select aria-label="数据通道" id="channel"></select>
-<canvas width="960" height="500" id="chart"></canvas>
-<input id="cursor" aria-label="时间步" type="range" min="0" value="0">
-<output id="reading"></output><p id="status" role="status"></p>
-<button id="save" disabled>导出 JSON</button></section></main>
-<script src="/core2.js"></script></html>
+<div><label>计算后端<select id="backend"><option value="cpu">Rust CPU</option><option value="cuda">Rust CUDA</option></select></label>
+<label>控制向量<input id="u" value="[0.4, 0.02]"></label>
+<label>步数<input type="number" id="steps" min="1" max="2048" value="500"></label>
+<label>并行世界数<input type="number" id="worlds" min="1" max="1024" value="1"></label>
+<label>控制扰动 ± %<input type="number" id="spread" min="0" max="100" value="10"></label>
+<label>查看世界编号<input type="number" id="lane" min="0" value="0"></label></div>
+<p>各世界等距缩放控制量，编号从 0 开始。修改参数后重新运行。</p>
+<div><button id="run">运行仿真</button><button id="save" disabled>导出 JSON</button></div>
+<p id="status" role="status"></p></section>
+<section class="view"><div><b>三维回放</b><small>拖动旋转　滚轮缩放</small></div>
+<canvas id="scene"></canvas>
+<div><button id="play" disabled>播放</button><input id="cursor" aria-label="时间步" type="range" min="0" value="0"></div>
+<div><select aria-label="数据通道" id="channel"></select><output id="reading"></output></div>
+<canvas width="960" height="250" id="chart"></canvas>
+</section></main>
+<script src="/core2-view.js"></script><script src="/core2.js"></script></html>

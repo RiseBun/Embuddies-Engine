@@ -1,0 +1,242 @@
+{
+  "adhesion/active_adhesion.xml": [
+    "unsupported",
+    "unsupported MJCF attribute viscosity"
+  ],
+  "balloons/balloons.xml": [
+    "unsupported",
+    "unsupported MJCF attribute density"
+  ],
+  "car/car.xml": [
+    "unsupported",
+    "unsupported MJCF attribute autolimits"
+  ],
+  "cards/cards.xml": [
+    "unsupported",
+    "unsupported MJCF attribute assetdir"
+  ],
+  "cube/cube_3x3x3.xml": [
+    "unsupported",
+    "unsupported MJCF attribute autolimits"
+  ],
+  "flex/bunny.xml": [
+    "unsupported",
+    "Core 2 inline XML cannot read external files"
+  ],
+  "flex/bunny_with_uv.xml": [
+    "unsupported",
+    "Core 2 inline XML cannot read external files"
+  ],
+  "flex/floppy.xml": [
+    "unsupported",
+    "velocity capacity"
+  ],
+  "flex/gripper.xml": [
+    "unsupported",
+    "velocity capacity"
+  ],
+  "flex/gripper_trilinear.xml": [
+    "unsupported",
+    "Core 2 inline XML cannot read external files"
+  ],
+  "flex/jelly.xml": [
+    "unsupported",
+    "velocity capacity"
+  ],
+  "flex/press.xml": [
+    "unsupported",
+    "Core 2 inline XML cannot read external files"
+  ],
+  "flex/pulley.xml": [
+    "unsupported",
+    "Core 2 inline XML cannot read external files"
+  ],
+  "flex/scene.xml": [
+    "static",
+    "zero DOFs"
+  ],
+  "flex/softbox.xml": [
+    "unsupported",
+    "Core 2 inline XML cannot read external files"
+  ],
+  "flex/sphere_full.xml": [
+    "unsupported",
+    "velocity capacity"
+  ],
+  "flex/sphere_radial.xml": [
+    "unsupported",
+    "Core 2 inline XML cannot read external files"
+  ],
+  "flex/sphere_trilinear.xml": [
+    "unsupported",
+    "Core 2 inline XML cannot read external files"
+  ],
+  "flex/trampoline.xml": [
+    "unsupported",
+    "velocity capacity"
+  ],
+  "flex/trilinear.xml": [
+    "unsupported",
+    "Core 2 inline XML cannot read external files"
+  ],
+  "hammock/hammock.xml": [
+    "unsupported",
+    "unsupported MJCF attribute iterations"
+  ],
+  "humanoid/100_humanoids.xml": [
+    "unsupported",
+    "velocity capacity"
+  ],
+  "humanoid/22_humanoids.xml": [
+    "unsupported",
+    "velocity capacity"
+  ],
+  "humanoid/humanoid.xml": [
+    "unsupported",
+    "unsupported Core 2 section visual"
+  ],
+  "humanoid/humanoid100.xml": [
+    "unsupported",
+    "velocity capacity"
+  ],
+  "mug/mug.xml": [
+    "unsupported",
+    "unsupported Core 2 section visual"
+  ],
+  "plugin/actuator/pid.xml": [
+    "unsupported",
+    "unsupported Core 2 section size"
+  ],
+  "plugin/elasticity/belt.xml": [
+    "unsupported",
+    "Core 2 inline XML cannot read external files"
+  ],
+  "plugin/elasticity/cable.xml": [
+    "unsupported",
+    "Core 2 inline XML cannot read external files"
+  ],
+  "plugin/elasticity/coil.xml": [
+    "unsupported",
+    "Core 2 inline XML cannot read external files"
+  ],
+  "plugin/elasticity/flag_flex.xml": [
+    "unsupported",
+    "velocity capacity"
+  ],
+  "plugin/elasticity/mannequin.xml": [
+    "unsupported",
+    "unsupported Core 2 section visual"
+  ],
+  "plugin/elasticity/pancake_flex.xml": [
+    "unsupported",
+    "Core 2 inline XML cannot read external files"
+  ],
+  "plugin/elasticity/plate_flex.xml": [
+    "unsupported",
+    "velocity capacity"
+  ],
+  "plugin/elasticity/poncho_flex.xml": [
+    "unsupported",
+    "velocity capacity"
+  ],
+  "plugin/elasticity/scene.xml": [
+    "static",
+    "zero DOFs"
+  ],
+  "plugin/sdf/bowl.xml": [
+    "unsupported",
+    "Core 2 inline XML cannot read external files"
+  ],
+  "plugin/sdf/cow.xml": [
+    "unsupported",
+    "Core 2 inline XML cannot read external files"
+  ],
+  "plugin/sdf/gear.xml": [
+    "unsupported",
+    "Core 2 inline XML cannot read external files"
+  ],
+  "plugin/sdf/mug.xml": [
+    "unsupported",
+    "Core 2 inline XML cannot read external files"
+  ],
+  "plugin/sdf/nutbolt.xml": [
+    "unsupported",
+    "Core 2 inline XML cannot read external files"
+  ],
+  "plugin/sdf/primitives.xml": [
+    "unsupported",
+    "Core 2 inline XML cannot read external files"
+  ],
+  "plugin/sdf/scene.xml": [
+    "static",
+    "zero DOFs"
+  ],
+  "plugin/sdf/torus.xml": [
+    "unsupported",
+    "Core 2 inline XML cannot read external files"
+  ],
+  "plugin/sensor/touch_grid.xml": [
+    "unsupported",
+    "unsupported MJCF attribute autolimits"
+  ],
+  "replicate/bowl.xml": [
+    "unsupported",
+    "unsupported Core 2 section statistic"
+  ],
+  "replicate/bunnies.xml": [
+    "unsupported",
+    "velocity capacity"
+  ],
+  "replicate/container.xml": [
+    "static",
+    "zero DOFs"
+  ],
+  "replicate/cylinder.xml": [
+    "unsupported",
+    "unsupported Core 2 section statistic"
+  ],
+  "replicate/helix.xml": [
+    "unsupported",
+    "unsupported Core 2 section statistic"
+  ],
+  "replicate/leaves.xml": [
+    "unsupported",
+    "velocity capacity"
+  ],
+  "replicate/newton_cradle.xml": [
+    "unsupported",
+    "unsupported Core 2 section visual"
+  ],
+  "replicate/particle.xml": [
+    "unsupported",
+    "velocity capacity"
+  ],
+  "replicate/particle_free.xml": [
+    "unsupported",
+    "Core 2 inline XML cannot read external files"
+  ],
+  "replicate/particle_free2d.xml": [
+    "unsupported",
+    "velocity capacity"
+  ],
+  "replicate/scene.xml": [
+    "static",
+    "zero DOFs"
+  ],
+  "replicate/stonehenge.xml": [
+    "unsupported",
+    "unsupported Core 2 section statistic"
+  ],
+  "replicate/tendon.xml": [
+    "unsupported",
+    "unsupported MJCF attribute solver"
+  ],
+  "slider_crank/slider_crank.xml": [
+    "unsupported",
+    "unsupported Core 2 section visual"
+  ],
+  "tendon_arm/arm26.xml": [
+    "unsupported",
+    "unsupported MJCF attribute iterations"
+  ]
+}

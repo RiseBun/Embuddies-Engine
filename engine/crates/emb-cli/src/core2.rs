@@ -6,8 +6,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         let mut x: Value = serde_json::from_str(&line?)?;
         let mut sensors: Vec<(String, usize)> = vec![];
         if let Some(xml) = x.get("xml") {
-            if x.get("model").is_some() || x["op"] != "step" {
-                return Err("use XML only with step and without model".into());
+            if x.get("model").is_some() || !matches!(x["op"].as_str(), Some("step" | "rollout")) {
+                return Err("use XML only with step or rollout and without model".into());
             }
             let mut compiled =
                 emb_world::mjcf::compile_core2(xml.as_str().ok_or("expected XML string")?)?;
@@ -15,6 +15,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             x["model"] = compiled["model"].take();
         }
         let result = match x["op"].as_str() {
+            Some("rollout") => rollout(&x)?,
             Some("step" | "smooth") => {
                 use emb_core2::step::Model;
                 let m = Model::new(serde_json::from_value(x["model"].clone())?)?;
@@ -131,20 +132,127 @@ pub(super) fn experiment(data: &Value) -> Result<Value, Box<dyn std::error::Erro
         return Err("Studio experiment exceeds limits".into());
     }
     let sensors: Vec<(String, usize)> = serde_json::from_value(compiled["sensors"].take())?;
+    let visuals = compiled["visuals"].take();
+    let bodies = compiled["model"]["bodies"].clone();
+    let dt = compiled["model"]["dt"].as_f64().ok_or("missing dt")?;
     let m = emb_core2::step::Model::new(serde_json::from_value(compiled["model"].take())?)?;
-    let mut d = m.reset();
-    d.ctrl = serde_json::from_value(data["control"].clone())?;
-    let force = vec![0.; d.v.len()];
+    let d = m.reset();
+    let n = d.q.len();
+    let u = d.ctrl.len();
+    let control: Vec<f64> = serde_json::from_value(data["control"].clone())?;
+    if control.len() != u {
+        return Err("control count must equal actuator count".into());
+    }
+    let worlds: usize = match data.get("worlds") {
+        None => 1,
+        Some(x) => serde_json::from_value(x.clone())?,
+    };
+    if !(1..=1024).contains(&worlds) || worlds * steps * (n + u + 1) > 1_000_000 {
+        return Err("Studio batch exceeds limits".into());
+    }
+    let lane: usize = match data.get("lane") {
+        None => 0,
+        Some(x) => serde_json::from_value(x.clone())?,
+    };
+    if lane >= worlds {
+        return Err("invalid selected lane".into());
+    }
+    let device = match data.get("backend").and_then(Value::as_str).unwrap_or("cpu") {
+        "cpu" => None,
+        "cuda" => Some(
+            data.get("device")
+                .map(|d| serde_json::from_value(d.clone()))
+                .transpose()?
+                .unwrap_or(0i32),
+        ),
+        _ => return Err("unknown Core 2 backend".into()),
+    };
+    let mut initial = d.q.clone();
+    initial.extend(&d.v);
+    let spread = data.get("spread").and_then(Value::as_f64).unwrap_or(0.);
+    let mut commands = vec![];
+    for i in 0..worlds {
+        let factor = if worlds == 1 {
+            1.
+        } else {
+            1. + spread * (2. * i as f64 / (worlds - 1) as f64 - 1.)
+        };
+        commands.extend(std::iter::repeat_n(0., n));
+        commands.extend(control.iter().map(|x| factor * x));
+    }
+    let (buffer, name) = emb_cuda::core2::rollout(
+        &m.pack()?,
+        &initial.repeat(worlds),
+        &commands.repeat(steps),
+        worlds,
+        device,
+    )?;
+    let frame = |t: usize, w: usize| {
+        let j = (t * worlds + w) * 2 * n;
+        &buffer[j..j + 2 * n]
+    };
     let mut states = vec![];
     let mut readings = vec![];
-    for _ in 0..steps {
+    let mut poses = vec![];
+    for i in 0..steps {
+        let before = frame(i, lane);
+        let after = frame(i + 1, lane);
         let values: Vec<_> = sensors
             .iter()
-            .map(|(tag, i)| if tag == "jointpos" { d.q[*i] } else { d.v[*i] })
+            .map(|(tag, j)| before[if tag == "jointpos" { *j } else { n + *j }])
             .collect();
-        readings.push(json!([d.time, values]));
-        m.step(&mut d, &force)?;
-        states.push(json!([d.time, d.q, d.v]));
+        readings.push(json!([i as f64 * dt, values]));
+        states.push(json!([(i + 1) as f64 * dt, &after[..n], &after[n..]]));
+        poses.push(m.body_poses(&after[..n])?);
     }
-    Ok(json!({"states":states,"sensors":readings,"channels":sensors}))
+    let ends: Vec<_> = (0..worlds).map(|i| frame(steps, i)).collect();
+    Ok(
+        json!({"engine":"core2","backend":if device.is_some(){"cuda"}else{"cpu"},"device":name,"worlds":worlds,"lane":lane,"final_states":ends,"states":states,"sensors":readings,"channels":sensors,"bodies":bodies,"poses":poses,"visuals":visuals}),
+    )
+}
+fn rollout(x: &Value) -> Result<Value, Box<dyn std::error::Error>> {
+    let model = emb_core2::step::Model::new(serde_json::from_value(x["model"].clone())?)?;
+    let packed = model.pack()?;
+    let (n, u) = packed.dims();
+    let device = match x["backend"].as_str() {
+        Some("cuda") => Some(serde_json::from_value(x["device"].clone())?),
+        Some("cpu") => None,
+        _ => return Err("specify cpu or cuda backend".into()),
+    };
+    let lanes = x["lanes"].as_array().ok_or("expected lanes")?;
+    let worlds = lanes.len();
+    if !(1..=4096).contains(&worlds) {
+        return Err("invalid lane count".into());
+    }
+    let steps = lanes[0]["commands"]
+        .as_array()
+        .ok_or("missing commands")?
+        .len();
+    if !(1..=16384).contains(&steps) || steps * worlds * (2 * n).max(n + u) > 2_000_000 {
+        return Err("invalid JSON batch size".into());
+    }
+    let mut initial = vec![];
+    let mut commands = vec![0.; steps * worlds * (n + u)];
+    for (i, lane) in lanes.iter().enumerate() {
+        let state: Vec<f64> = serde_json::from_value(lane["state"].clone())?;
+        if state.len() != 2 * n {
+            return Err("expected q followed by v".into());
+        }
+        initial.extend(state);
+        let actions: Vec<Vec<f64>> = serde_json::from_value(lane["commands"].clone())?;
+        if actions.len() != steps {
+            return Err("unequal step count".into());
+        }
+        for (k, row) in actions.iter().enumerate() {
+            if row.len() != n + u {
+                return Err("expected forces followed by controls".into());
+            }
+            let j = (k * worlds + i) * (n + u);
+            commands[j..j + n + u].copy_from_slice(row)
+        }
+    }
+    let (out, name) = emb_cuda::core2::rollout(&packed, &initial, &commands, worlds, device)?;
+    Ok(
+        json!({"engine":"core2","backend":x["backend"],"device":name,"worlds":worlds,"steps":steps,"shape":[steps+1,worlds,2*n],"trajectory":out}),
+    )
 }

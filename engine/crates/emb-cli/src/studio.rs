@@ -20,10 +20,10 @@ mod lab;
 mod server;
 type R<T> = Result<T, Box<dyn std::error::Error>>;
 #[cfg(not(feature = "research"))]
-const HELP:&str="emb studio SCENE.json [--port 8121] [--cuda auto|N] [--cuda-physics N] [--open] [--actions FILE --stride N]";
+const HELP:&str="emb studio --core2 [--cuda-physics N] [--open]\nemb studio SCENE.json [--port 8121] [--cuda auto|N] [--cuda-physics N] [--open] [--actions FILE --stride N]";
 #[cfg(feature = "research")]
 const HELP: &str =
-    "emb studio SCENE.json [--port 8121] [--cuda auto|N] [--cuda-physics N] [--open] [--actions FILE --stride N | --imitation DIR | --policy DIR]";
+    "emb studio --core2 [--cuda-physics N] [--open]\nemb studio SCENE.json [--port 8121] [--cuda auto|N] [--cuda-physics N] [--open] [--actions FILE --stride N | --imitation DIR | --policy DIR]";
 fn builtin(id: &str) -> R<&'static str> {
     match id {
         "stage" => Ok(include_str!("../../../../examples/inspection-stage.json")),
@@ -598,6 +598,38 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> R<()> {
     let n = stride.unwrap_or(10);
     if !(1..=100000).contains(&n) {
         return Err("invalid stride".into());
+    }
+    // Direct Core 2 session. No legacy scene or contact context is created.
+    if file == "--core2" {
+        if actions.is_some() || stride.is_some() || cuda.is_some() {
+            return Err("Core 2 accepts --cuda-physics, --open and --port".into());
+        }
+        #[cfg(feature = "research")]
+        if model.is_some() || policy.is_some() {
+            return Err("unsupported Core 2 policy".into());
+        }
+        return server::native(
+            port,
+            open,
+            include_str!("../../../../examples/core2-servo.xml").into(),
+            ordinal,
+        );
+    }
+    let path = std::path::Path::new(&file);
+    let direct = actions.is_none()
+        && stride.is_none()
+        && cuda.is_none()
+        && path
+            .extension()
+            .and_then(|x| x.to_str())
+            .is_some_and(|x| matches!(x, "xml" | "mjcf"));
+    #[cfg(feature = "research")]
+    let direct = direct && model.is_none() && policy.is_none();
+    if direct && fs::metadata(path)?.len() <= 4 * 1024 * 1024 {
+        let xml = fs::read_to_string(path)?;
+        if emb_world::mjcf::compile_core2(&xml).is_ok() {
+            return server::native(port, open, xml, ordinal);
+        }
     }
     let raw = emb_world::mjcf::read_scene(file)?;
     let playback = || -> R<Driver> {

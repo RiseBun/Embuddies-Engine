@@ -2,6 +2,7 @@ use std::{env, fs, path::PathBuf, process::Command};
 
 fn main() {
     println!("cargo:rerun-if-env-changed=EMB_CUDA_BUILD");
+    println!("cargo:rerun-if-changed=../emb-core2/src/step");
     let dir = PathBuf::from("../emb-dynamics/src");
     for file in [
         "device.rs",
@@ -38,13 +39,19 @@ fn main() {
     ] {
         println!("cargo:rerun-if-changed={}", dir.join(file).display());
     }
-    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("device.ptx");
+    println!("cargo:rerun-if-changed=src/core2_device.rs");
+    println!("cargo:rerun-if-changed=src/device_math.rs");
+    compile(PathBuf::from("src/core2_device.rs"), "core2.ptx", true);
+    compile(dir.join("device.rs"), "device.ptx", false);
+}
+fn compile(input: PathBuf, filename: &str, core2: bool) {
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join(filename);
     if env::var("EMB_CUDA_BUILD").as_deref() != Ok("1") {
         fs::write(out, "").unwrap();
         return;
     }
     // Only the standalone no_std device crate uses the experimental PTX ABI.
-    let training = env::var_os("CARGO_FEATURE_RESEARCH").is_some();
+    let training = !core2 && env::var_os("CARGO_FEATURE_RESEARCH").is_some();
     let status = Command::new(env::var_os("RUSTC").unwrap())
         .env("RUSTC_BOOTSTRAP", "emb_device")
         .args([
@@ -66,7 +73,7 @@ fn main() {
         } else {
             &[]
         })
-        .arg(dir.join("device.rs"))
+        .arg(input)
         .status()
         .expect("compile Rust CUDA kernel");
     assert!(
@@ -88,6 +95,12 @@ fn main() {
             "unhandled PTX dependency: {decl}"
         );
         ptx.replace_range(start..=end, &format!("{decl} {{ trap; ret; }}"));
+    }
+    assert_eq!(ptx.contains(".entry core2_rollout("), core2);
+    if core2 {
+        assert!(!ptx.contains(".entry advance_contact("));
+        fs::write(out, ptx).unwrap();
+        return;
     }
     assert!(ptx.contains(".entry gather_joints("));
     assert!(ptx.contains(".entry gather_tactile("));

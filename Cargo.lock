@@ -126,6 +126,7 @@ name = "emb-cuda"
 version = "0.3.0"
 dependencies = [
  "emb-agent",
+ "emb-core2",
  "emb-dynamics",
  "libloading",
 ]

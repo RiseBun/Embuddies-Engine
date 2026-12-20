@@ -1,4 +1,5 @@
 //! Native CUDA context and camera. No interpreter, CUDA SDK or simulator at runtime.
+pub mod core2;
 #[cfg(feature = "research")]
 pub mod learner;
 pub mod physics;
@@ -9,6 +10,7 @@ use std::{
     ptr::{null, null_mut},
     sync::Arc,
 };
+const CORE2_PTX: &str = include_str!(concat!(env!("OUT_DIR"), "/core2.ptx"));
 const PTX: &str = include_str!(concat!(env!("OUT_DIR"), "/device.ptx"));
 pub const COMPILED: bool = !PTX.is_empty();
 type Handle = *mut c_void;
@@ -119,7 +121,12 @@ impl Context {
                 buffers: [0; 12],
             };
             let _guard = gpu.enter()?;
-            let code = CString::new(PTX).map_err(|e| e.to_string())?;
+            let code = CString::new(if kernel == c"core2_rollout" {
+                CORE2_PTX
+            } else {
+                PTX
+            })
+            .map_err(|e| e.to_string())?;
             api.check(
                 (api.cuModuleLoadData)(&mut gpu.module, code.as_ptr().cast()),
                 "load Rust PTX",
