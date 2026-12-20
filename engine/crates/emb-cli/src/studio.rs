@@ -1,14 +1,27 @@
 //! Loopback editor and deterministic playback hosted by the native CLI.
+#[cfg(feature = "research")]
 use crate::generate::imitate::Model;
+#[cfg(feature = "research")]
 use emb_agent::ppo::Policy;
 use emb_dynamics::camera::{orbit::Orbit, Image};
+#[cfg(feature = "research")]
 use emb_runtime::training::{Layout, TrackingControl, HORIZON, STRIDE};
 use emb_world::{edit, native::coordinates, scene, visual};
 use serde_json::{json, Value};
-use std::{ffi::OsString, fs, path::PathBuf};
+#[cfg(feature = "research")]
+use std::path::PathBuf;
+use std::{ffi::OsString, fs};
+#[cfg(not(feature = "research"))]
+const STRIDE: usize = 10;
+#[cfg(not(feature = "research"))]
+const HORIZON: usize = 32;
+#[cfg(feature = "research")]
 mod lab;
 mod server;
 type R<T> = Result<T, Box<dyn std::error::Error>>;
+#[cfg(not(feature = "research"))]
+const HELP:&str="emb studio SCENE.json [--port 8121] [--cuda auto|N] [--cuda-physics N] [--open] [--actions FILE --stride N]";
+#[cfg(feature = "research")]
 const HELP: &str =
     "emb studio SCENE.json [--port 8121] [--cuda auto|N] [--cuda-physics N] [--open] [--actions FILE --stride N | --imitation DIR | --policy DIR]";
 fn builtin(id: &str) -> R<&'static str> {
@@ -24,7 +37,9 @@ enum Driver {
     Desktop,
     Manual(usize),
     Replay(Vec<Vec<f64>>, usize),
+    #[cfg(feature = "research")]
     Learned(Model),
+    #[cfg(feature = "research")]
     Policy(Policy, Value),
 }
 struct View {
@@ -37,6 +52,7 @@ struct View {
     skin: Option<visual::Visuals>,
     rgb: Vec<[f64; 3]>,
     finish: Vec<[f64; 2]>,
+    #[cfg(feature = "research")]
     ids: Vec<usize>,
     start: emb_dynamics::contact::World,
     row: Value,
@@ -99,7 +115,7 @@ impl View {
             finishes: finish,
             visuals: skin,
         } = crate::simulate::palette(&doc, &t, true, true)?;
-        let ids = match driver {
+        let ids: Vec<usize> = match driver {
             Driver::Desktop => {
                 if let Some(goal) = doc["task"].get("goal") {
                     if !t
@@ -111,6 +127,7 @@ impl View {
                 }
                 vec![]
             }
+            #[cfg(feature = "research")]
             Driver::Policy(p, expected) => {
                 let layout = Layout::read(&t)?;
                 if crate::ppo::contract(&layout) != *expected {
@@ -120,6 +137,7 @@ impl View {
                 TrackingControl::new(&layout, &target, p)?;
                 vec![]
             }
+            #[cfg(feature = "research")]
             Driver::Learned(m) => m.bind(&t, &doc)?,
             Driver::Replay(rows, _)
                 if rows.is_empty() || rows.iter().any(|r| !t.world.valid_target(r)) =>
@@ -128,6 +146,8 @@ impl View {
             }
             _ => vec![],
         };
+        #[cfg(not(feature = "research"))]
+        let _ = ids;
         let start = t.world.clone();
         let row = Self::initial(&start);
         let solver = ordinal
@@ -146,6 +166,7 @@ impl View {
             skin,
             rgb,
             finish,
+            #[cfg(feature = "research")]
             ids,
             start,
             row,
@@ -251,8 +272,11 @@ impl View {
     }
     fn goto(&mut self, to: usize, driver: &Driver, manual: Option<Vec<f64>>) -> R<()> {
         let stride = match driver {
+            #[cfg(feature = "research")]
             Driver::Learned(m) => m.stride,
-            Driver::Policy(..) | Driver::Desktop => STRIDE,
+            Driver::Desktop => STRIDE,
+            #[cfg(feature = "research")]
+            Driver::Policy(..) => STRIDE,
             Driver::Manual(n) | Driver::Replay(_, n) => *n,
         };
         let desktop = if matches!(driver, Driver::Desktop) {
@@ -268,6 +292,7 @@ impl View {
         } else {
             vec![]
         };
+        #[cfg(feature = "research")]
         let control = if let Driver::Policy(p, _) = driver {
             if to > HORIZON {
                 return Err("end of policy rollout".into());
@@ -312,9 +337,11 @@ impl View {
         }
         for i in from..to {
             let u = match driver {
+                #[cfg(feature = "research")]
                 Driver::Policy(..) => control.as_ref().ok_or("policy not bound")?.action(&w)?,
                 Driver::Desktop => desktop.clone(),
                 Driver::Replay(rows, _) => rows.get(i).ok_or("end of recording")?.clone(),
+                #[cfg(feature = "research")]
                 Driver::Learned(m) => m.act(i, &row, &self.ids)?,
                 Driver::Manual(_) => manual
                     .as_ref()
@@ -366,6 +393,7 @@ impl View {
 }
 struct Studio {
     desktop_mode: bool,
+    #[cfg(feature = "research")]
     lab: lab::Lab,
     gpu: Option<emb_cuda::CudaCamera>,
     view: View,
@@ -381,13 +409,19 @@ impl Studio {
             Driver::Desktop => ("servo", HORIZON),
             Driver::Manual(_) => ("manual", v.history.len()),
             Driver::Replay(rows, _) => ("actions", rows.len()),
+            #[cfg(feature = "research")]
             Driver::Learned(m) => ("imitation", m.phases.len()),
+            #[cfg(feature = "research")]
             Driver::Policy(p, _) => (if p.residual() { "residual" } else { "ppo" }, HORIZON),
         };
         let mut state = json!({"physics":if v.solver.is_some(){"cuda"}else{"cpu"},"physics_device":v.ordinal,"rev":self.rev,"at":v.at,"length":len,"driver":driver,"row":v.row,"undo":self.undo.len(),"redo":self.redo.len(),"joints":v.t.joints});
         state["desktop"] = json!(self.desktop_mode);
+        state["tracking"] = json!(matches!(driver, "servo" | "residual" | "ppo"));
         if full {
-            state["scene_sha256"] = json!(crate::ppo::digest(v.raw.as_bytes()));
+            #[cfg(feature = "research")]
+            {
+                state["scene_sha256"] = json!(crate::ppo::digest(v.raw.as_bytes()));
+            }
             state["scene"] = v.doc.clone();
             if let Some((name, uploads, bytes)) = self.gpu.as_ref().and_then(|d| d.stats().ok()) {
                 state["cuda"] = json!({"device":name,"uploads":uploads,"allocated_bytes":bytes});
@@ -399,6 +433,7 @@ impl Studio {
         if op == "/state" {
             return Ok(self.state(true));
         }
+        #[cfg(feature = "research")]
         if matches!(op, "/lab" | "/checkpoint" | "/cancel") {
             return self.lab_request(op, v);
         }
@@ -406,7 +441,22 @@ impl Studio {
             return Err("stale state, reload".into());
         }
         match op {
+            #[cfg(feature = "research")]
             "/train" | "/control" => return self.lab_request(op, v),
+            "/inspect" => {
+                let name = v["body"].as_str().ok_or("expected body")?;
+                let b = self.view.doc["bodies"]
+                    .as_array()
+                    .ok_or("expected bodies")?
+                    .iter()
+                    .find(|b| b["id"] == name)
+                    .ok_or("unknown body")?;
+                let (m, c, t) =
+                    scene::properties(b, b["parts"].as_array().ok_or("expected parts")?)?;
+                return Ok(
+                    json!({"mass":m,"com":c,"inertia":t,"measured":b.get("inertial").is_some()}),
+                );
+            }
             "/fit" => return self.view.fit(v),
             "/pick" => return self.view.pick(v),
             "/seek" => {
@@ -496,7 +546,9 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> R<()> {
     let mut port = 8121u16;
     let mut stride = None;
     let mut actions = None;
+    #[cfg(feature = "research")]
     let mut model = None;
+    #[cfg(feature = "research")]
     let mut policy = None;
     let mut cuda = None;
     let mut ordinal = None;
@@ -515,11 +567,14 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> R<()> {
             "--port" => port = v.to_str().ok_or(HELP)?.parse()?,
             "--stride" => stride = Some(v.to_str().ok_or(HELP)?.parse::<usize>()?),
             "--actions" => actions = Some(v),
+            #[cfg(feature = "research")]
             "--policy" if policy.is_none() => policy = Some(PathBuf::from(v)),
+            #[cfg(feature = "research")]
             "--imitation" => model = Some(PathBuf::from(v)),
             _ => return Err(HELP.into()),
         }
     }
+    #[cfg(feature = "research")]
     if (model.is_some() || policy.is_some())
         && (actions.is_some() || stride.is_some() || (model.is_some() && policy.is_some()))
     {
@@ -530,16 +585,24 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> R<()> {
         return Err("invalid stride".into());
     }
     let raw = fs::read_to_string(file)?;
+    let playback = || -> R<Driver> {
+        Ok(if let Some(path) = actions {
+            Driver::Replay(serde_json::from_slice(&fs::read(path)?)?, n)
+        } else {
+            Driver::Manual(n)
+        })
+    };
+    #[cfg(not(feature = "research"))]
+    let driver = playback()?;
+    #[cfg(feature = "research")]
     let driver = if let Some(dir) = policy {
         let (p, contract, _) =
             crate::ppo::checkpoint(&dir, &Layout::read(&scene::compile(raw.as_bytes())?)?)?;
         Driver::Policy(p, contract)
     } else if let Some(p) = model {
         Driver::Learned(Model::load(&p)?)
-    } else if let Some(path) = actions {
-        Driver::Replay(serde_json::from_slice(&fs::read(path)?)?, n)
     } else {
-        Driver::Manual(n)
+        playback()?
     };
     launch(raw, driver, port, open, cuda, ordinal)
 }
@@ -577,6 +640,7 @@ fn launch(
             undo: vec![],
             redo: vec![],
             rev: 0,
+            #[cfg(feature = "research")]
             lab: lab::Lab::default(),
         },
     )
@@ -602,6 +666,7 @@ mod tests {
             undo: vec![],
             redo: vec![],
             rev: 0,
+            #[cfg(feature = "research")]
             lab: lab::Lab::default(),
         }
     }

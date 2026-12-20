@@ -99,6 +99,9 @@ def verify(binary, root):
         call(url, "seek", rev=3, to=0)
         assert call(url, "seek", rev=4, to=2)["row"] == s["row"]
 
+    if "--core" in sys.argv:
+        print("Engine-only CUDA batch, contact and playback passed")
+        return
     for label, flags in (("cpu", ["--workers", "4"]), ("cuda", cuda)):
         r = json.loads(cli("ppo", linear, linear, label, "--worlds", "32", "--updates", "3", "--seed", "7", *flags))
         assert math.isfinite(r["after"]["mae"])

@@ -1,5 +1,6 @@
 """Exercise Studio from a directory with just the native executable."""
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,22 @@ import shutil
 import subprocess as sp
 import tempfile
 from audit_studio_cli import call, EX
+
+
+@contextmanager
+def desktop(exe):
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / exe.name
+        shutil.copy2(exe, path)
+        p = sp.Popen([path, "desktop", "--port", "0"], cwd=folder,
+                     env=dict(os.environ, PATH=""), stdout=sp.PIPE, text=True)
+        try:
+            url = p.stdout.readline().strip()
+            assert url.startswith("http://127.0.0.1:")
+            yield url
+        finally:
+            p.terminate()
+            p.wait(timeout=10)
 
 
 def robot_import(url, state):

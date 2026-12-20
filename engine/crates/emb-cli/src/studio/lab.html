@@ -1,0 +1,13 @@
+<details id="lab" hidden><summary>并行训练 · PPO</summary>
+<small>关节跟踪 · 残差控制<br>从场景初态采样训练目标，当前目标用于回放。</small>
+<label>设备<select id="device"><option value="cpu">CPU</option><option value="cuda">CUDA</option></select></label>
+<label>并行世界<input type="number" id="worlds" min="2" max="64" value="8"></label>
+<label>更新轮数<input type="number" id="updates" min="1" max="500" value="12"></label>
+<label>随机种子<input type="number" id="seed" min="0" max="4294967295" value="7"></label>
+<button id="train">开始训练</button><button id="cancel" hidden>停止训练</button>
+<progress id="progress" hidden></progress><small id="labStatus" role="status"></small>
+<small id="scores"></small>
+<button id="policy" hidden>使用策略并复位</button><button id="servo" hidden>切回伺服并复位</button>
+<button id="download" hidden>导出策略</button><button id="importPolicy">导入策略</button>
+<input hidden type="file" id="weights" accept=".json">
+</details>

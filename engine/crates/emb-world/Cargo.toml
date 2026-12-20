@@ -11,9 +11,9 @@ sha2="0.10"
 emb-physics={path="../emb-physics",optional=true}
 emb-core={path="../emb-core"}
 
-emb-agent={path="../emb-agent",default-features=false}
+emb-agent={optional=true,path="../emb-agent",default-features=false}
 roxmltree = "0.20"
 
 [features]
 default = ["reference"]
-reference = ["dep:emb-physics", "emb-agent/reference"]
+reference = ["dep:emb-physics", "dep:emb-agent", "emb-agent/reference"]

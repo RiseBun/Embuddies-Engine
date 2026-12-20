@@ -1,8 +1,10 @@
 mod batch;
 mod capture;
 mod edit;
+#[cfg(feature = "research")]
 mod generate;
 mod mesh;
+#[cfg(feature = "research")]
 mod ppo;
 mod simulate;
 mod studio;
@@ -18,7 +20,9 @@ fn main() {
             return;
         }
         Some("-h" | "--help") => {
-            println!("Embuddies Engine / Native Rust\nRun with no arguments to open the built-in Studio.\nemb desktop [--open] [--port N] [--cuda auto|N] [--cuda-physics N]\nemb studio SCENE.json [--open] [--policy DIR | --actions FILE | --imitation DIR]\nCommands: simulate batch capture edit urdf urdf-normalize mesh mass episodes imitate ppo rollout assess");
+            println!("Embuddies Engine / Native Rust\nRun with no arguments to open the built-in Studio.\nemb desktop [--open] [--port N] [--cuda auto|N] [--cuda-physics N]\nemb studio SCENE.json [--open] [--actions FILE]\nCommands: simulate batch capture edit urdf urdf-normalize mesh mass");
+            #[cfg(feature = "research")]
+            println!("Research: episodes imitate ppo rollout assess (studio --policy DIR or --imitation DIR)");
             return;
         }
         Some("desktop") | None => {
@@ -39,6 +43,7 @@ fn main() {
         }
         _ => {}
     }
+    #[cfg(feature = "research")]
     if std::env::args_os().nth(1).is_some_and(|s| s == "assess") {
         if let Err(e) = ppo::assess(std::env::args_os().skip(2)) {
             eprintln!("emb assess: {e}");
@@ -60,6 +65,7 @@ fn main() {
         }
         return;
     }
+    #[cfg(feature = "research")]
     if std::env::args_os().nth(1).is_some_and(|s| s == "imitate") {
         if let Err(e) = generate::imitate::train(std::env::args_os().skip(2)) {
             eprintln!("emb imitate: {e}");
@@ -67,6 +73,7 @@ fn main() {
         }
         return;
     }
+    #[cfg(feature = "research")]
     if std::env::args_os().nth(1).is_some_and(|s| s == "episodes") {
         if let Err(e) = generate::run(std::env::args_os().skip(2)) {
             eprintln!("emb episodes: {e}");
@@ -106,6 +113,7 @@ fn main() {
         }
         return;
     }
+    #[cfg(feature = "research")]
     if let Some(op) = std::env::args_os()
         .nth(1)
         .filter(|s| s == "ppo" || s == "rollout")

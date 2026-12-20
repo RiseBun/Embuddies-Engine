@@ -9,8 +9,11 @@ pub struct RawDevice {
     pub module: Handle,
     function: Handle,
     gather_fn: Handle,
+    #[cfg(feature = "research")]
     pub(crate) actor_fn: Handle,
+    #[cfg(feature = "research")]
     pub(crate) actor_capacity: [usize; 5],
+    #[cfg(feature = "research")]
     pub(crate) learner: std::sync::Weak<()>,
     pub name: String,
     pub buffers: [Pointer; 12],
@@ -33,8 +36,11 @@ impl RawDevice {
             name: context.name().into(),
             context,
             gather_fn: null_mut(),
+            #[cfg(feature = "research")]
             actor_fn: null_mut(),
+            #[cfg(feature = "research")]
             actor_capacity: [0; 5],
+            #[cfg(feature = "research")]
             learner: std::sync::Weak::new(),
             buffers: [0; 12],
             stride,
@@ -487,6 +493,7 @@ impl ContactBatch {
     }
 }
 
+#[cfg(feature = "research")]
 impl emb_agent::tracking::Batch for ContactBatch {
     fn shape(&self) -> (usize, usize) {
         self.shape()

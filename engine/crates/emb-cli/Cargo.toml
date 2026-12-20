@@ -5,8 +5,8 @@ edition.workspace=true
 license.workspace=true
 [dependencies]
 emb-cuda={path="../emb-cuda"}
-emb-runtime={path="../emb-runtime",default-features=false}
-emb-agent={path="../emb-agent",default-features=false}
+emb-runtime={optional=true,path="../emb-runtime",default-features=false}
+emb-agent={optional=true,path="../emb-agent",default-features=false}
 sha2="0.10"
 emb-world={path="../emb-world",default-features=false}
 emb-dynamics={path="../emb-dynamics"}
@@ -15,3 +15,15 @@ serde_json="1"
 [[bin]]
 name="emb"
 path="src/main.rs"
+
+[features]
+default=[]
+research=["dep:emb-agent","dep:emb-runtime","emb-cuda/research"]
+
+[[test]]
+name="episodes"
+required-features=["research"]
+
+[[test]]
+name="imitation"
+required-features=["research"]

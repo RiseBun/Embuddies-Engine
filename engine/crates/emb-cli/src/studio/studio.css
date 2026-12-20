@@ -48,8 +48,3 @@ footer button{font:600 11px Consolas,monospace;color:var(--accent);padding:2px 6
 @media(max-width:920px){main{grid-template-columns:158px minmax(0,1fr) 210px}#legend,nav label,#name{display:none}nav{gap:3px}nav>*{max-width:110px}}
 @media(max-width:720px){body{height:auto;min-height:100dvh}main{grid-template-columns:1fr 1fr}article{grid-column:1/-1;grid-row:1;height:65dvh}header strong,header .tag,footer .tag,#metrics{display:none}aside{max-height:65dvh}nav{padding:6px}}
 .create{display:flex;gap:6px;margin:14px 0 7px}.create select{flex:1}.create button{white-space:nowrap;padding:5px}#remove{color:#ecab99}
-
-#lab label{margin:7px 0}#lab input[type=number],#lab select{width:48%;min-width:0}
-#lab small{display:block;white-space:pre-line;overflow-wrap:anywhere;line-height:1.6;margin:8px 0}
-#lab progress{width:100%;height:5px;accent-color:var(--accent)}
-#lab button{margin:3px 0}#train,#policy{color:var(--accent)}

@@ -116,6 +116,7 @@ fn edit_is_atomic_and_standalone() {
     fs::remove_dir(dir).unwrap();
 }
 
+#[cfg(feature = "research")]
 #[test]
 fn ppo_training_and_policy_are_standalone_and_reproducible() {
     let dir = std::env::temp_dir().join(format!(

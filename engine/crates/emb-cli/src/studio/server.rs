@@ -70,6 +70,16 @@ fn robot_upload(raw: &[u8]) -> R<Value> {
     Ok(serde_json::json!({"rev":rev,"scene":doc}))
 }
 
+#[cfg(feature = "research")]
+fn index() -> Vec<u8> {
+    include_str!("index.html")
+        .replace("<!-- extensions -->", include_str!("lab.html"))
+        .into_bytes()
+}
+#[cfg(not(feature = "research"))]
+fn index() -> Vec<u8> {
+    include_bytes!("index.html").to_vec()
+}
 fn request(stream: &TcpStream, host: &str, app: &Mutex<Studio>) -> R<(&'static str, Vec<u8>)> {
     let mut r = BufReader::new(stream);
     let mut header = r.by_ref().take(8192);
@@ -137,16 +147,28 @@ fn request(stream: &TcpStream, host: &str, app: &Mutex<Studio>) -> R<(&'static s
         return Ok(match path {
             "/" => (
                 "text/html; charset=utf-8",
-                include_bytes!("index.html").to_vec(),
+                index(),
             ),
             "/studio.js" => (
                 "text/javascript; charset=utf-8",
-                include_bytes!("studio.js").to_vec(),
+                {
+                    #[cfg(feature="research")]
+                    let data=concat!(include_str!("studio.js"),"\n",include_str!("lab.js"));
+                    #[cfg(not(feature="research"))]
+                    let data=include_str!("studio.js");
+                    data.as_bytes().to_vec()
+                },
             ),
             "/favicon.ico"=>("image/svg+xml",br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path fill="teal" d="M16 1 30 9V24L16 31 2 24V9Z"/></svg>"#.to_vec()),
             "/studio.css" => (
                 "text/css; charset=utf-8",
-                include_bytes!("studio.css").to_vec(),
+                {
+                    #[cfg(feature="research")]
+                    let data=concat!(include_str!("studio.css"),"\n",include_str!("lab.css"));
+                    #[cfg(not(feature="research"))]
+                    let data=include_str!("studio.css");
+                    data.as_bytes().to_vec()
+                },
             ),
             _ => return Err("unknown resource".into()),
         });

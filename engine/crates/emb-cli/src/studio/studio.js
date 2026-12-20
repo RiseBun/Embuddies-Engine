@@ -26,12 +26,12 @@ function partChanged(){
  el('fields').hidden=!entry;if(!entry)return;
  const [p,visual]=entry;
  const dims=el('dims');dims.replaceChildren();
- if(visual||!body().inertial){
+ if((visual||!body().inertial)&&!Array.isArray(p.scale)){
   const names={box:['尺寸 X','尺寸 Y','尺寸 Z'],sphere:['半径'],cylinder:['半径','高度']}[p.kind]||[];
   const values=p.kind==='box'?p.size:[p.radius,p.height];
   names.forEach((label,i)=>{
    const row=document.createElement('label'),x=document.createElement('input');
-   x.id='dim'+i;x.type='number';x.min='.00001';x.step='.001';x.value=values[i];
+   x.id='dim'+i;x.type='number';x.min='.00001';x.step='.001';x.value=values[i]*(p.scale??1);
    row.append(label+' m',x);dims.append(row)
   })
  }
@@ -40,8 +40,20 @@ function partChanged(){
  el('friction').disabled=visual;el('friction').value=visual?'':p.friction??.7;
  el('density').disabled=visual||!!body().inertial;el('density').value=visual?'':p.density??'';
 }
+async function inspectBody(b){
+ const rev=S.rev,locked=b.inertial||b.parent||!['fixed','free'].includes(b.joint?.type||'fixed')||S.scene.bodies.some(x=>x.parent===b.id);
+ el('resizeBody').hidden=!!locked;el('factor').value=1;
+ el('scaleHint').textContent=locked?'关节、层级或实测惯量已锁定整体缩放。':'整物体按当前比例缩放，密度不变。下方尺寸仅编辑所选几何。';
+ const info=el('massInfo');info.textContent='';
+ try{
+  const m=await request('inspect',{body:b.id});
+  if(S.rev!==rev||selected!==b.id)return;
+  info.textContent=(m.measured?'指定质量 ':(!b.joint||b.joint.type==='fixed')?'静态 · 几何估算 ':'质量 ')+Number(m.mass.toPrecision(6))+' kg · 局部质心 '+m.com.map(v=>v.toFixed(4)).join(', ')+' m';
+  info.title='惯量 kg·m² '+JSON.stringify(m.inertia)
+ }catch(e){if(S.rev===rev&&selected===b.id)info.textContent='无可用质量数据'}
+}
 function selectBody(id,part){
- selected=id;const b=body();
+ selected=id;const b=body();inspectBody(b);
  el('selection').textContent=id;el('body').textContent=id;el('type').textContent=b.joint?.type||'static';
  ['x','y','z'].forEach((k,i)=>el(k).value=b.pos?.[i]??0);
  parts=[...(b.visuals||[]).map(p=>[p,true]),...(b.parts||[]).map(p=>[p,false])];
@@ -50,10 +62,10 @@ function selectBody(id,part){
  partChanged();
  for(const btn of el('tree').children)btn.classList.toggle('selected',btn.dataset.id===id);
 }
-function tracking(){return S.driver==='servo'||S.driver==='ppo'||S.driver==='residual'}
+function tracking(){return S.tracking}
 function refresh(full){
  if(full){
-  el('lab').hidden=!S.desktop;displayLab();
+  window.dispatchEvent(new Event('scene-loaded'));
   el('load').hidden=el('samples').hidden=S.driver!=='servo';
   el('name').textContent=S.scene.name||'Engine JSON';el('total').textContent=S.scene.bodies.length;
   el('tree').replaceChildren(...S.scene.bodies.map(b=>{
@@ -121,6 +133,7 @@ async function change(op,data={},draft=false){
 }
 function patch(ops){pause();return change('edit',{ops})}
 function safe(fn){return async(...args)=>{try{await fn(...args)}catch(e){status(e.message,true)}}}
+el('scaleBody').onclick=safe(()=>patch([{op:'scale_body',body:selected,factor:number('factor'),keep_bottom:el('bottom').checked}]));
 el('part').onchange=partChanged;
 el('move').onclick=safe(()=>patch([{op:'body',body:selected,value:{pos:['x','y','z'].map(number)}}]));
 el('material').onclick=safe(async()=>{
@@ -130,8 +143,8 @@ el('material').onclick=safe(async()=>{
  const ops=[{op:visual?'visual':'part',body:name,part:p.id,value}];
  if(el('dims').childElementCount){
    const geo={kind:p.kind};
-   if(p.kind==='box')geo.size=['dim0','dim1','dim2'].map(number);
-   else{geo.radius=number('dim0');if(p.kind==='cylinder')geo.height=number('dim1')}
+   if(p.kind==='box')geo.size=['dim0','dim1','dim2'].map(k=>number(k)/(p.scale??1));
+   else{geo.radius=number('dim0')/(p.scale??1);if(p.kind==='cylinder')geo.height=number('dim1')/(p.scale??1)}
    if(Object.keys(geo).some(k=>JSON.stringify(p[k])!==JSON.stringify(geo[k]))){
     if(p.sectors!=null)geo.sectors=p.sectors;
     ops.push({op:visual?'visual_geometry':'geometry',body:name,part:p.id,value:geo})
@@ -238,65 +251,7 @@ el('home').onclick=()=>{pivot=null;cam=startCam.slice();frame()};
 window.onresize=settle;
 el('gpu').onclick=()=>{useGPU=!useGPU;frame()};
 
-let training=null,labTimer,labSeq=0;
-function displayLab(){
- if(!S?.desktop)return;
- const active=['training','stopping'].includes(training?.state),report=training?.report;
- el('train').hidden=active||S.driver!=='servo';
- el('train').disabled=!S.joints.length||!S.scene.task?.goal;
- el('cancel').hidden=!active;
- el('cancel').disabled=training?.state==='stopping';
- el('progress').hidden=!active;
- el('policy').hidden=!report||active;
- el('policy').textContent=report&&S.scene_sha256!==report.scene_sha256?'跨场景试用策略':'使用策略并复位';
- el('servo').hidden=S.driver==='servo';
- el('download').hidden=!report||active;
- el('importPolicy').disabled=!!active;
- for(const id of ['device','worlds','updates','seed'])el(id).disabled=!!active;
-}
-async function updateLab(op='lab',arg={}){
- const seq=++labSeq;
- clearTimeout(labTimer);
- try{
-  const x=await request(op,arg);
-  if(seq!==labSeq)return;
-  training=x;displayLab();
-  const p=x.progress,r=x.report;
-  if(p){
-   el('progress').max=p.total;el('progress').value=p.done;
-   el('labStatus').textContent=x.state==='stopping'?'等待本轮结束':p.done+' / '+p.total+(p.done?' · 奖励 '+p.reward.toFixed(3):' · 初始化');
-   labTimer=setTimeout(()=>updateLab(),450);
-  }else{
-   el('labStatus').textContent=({idle:'等待训练',ready:'训练完成',cancelled:'已取消',failed:x.error})[x.state];
-  }
-  const line=(name,a)=>name+' '+a[0].held5+' → '+a[1].held5+' / '+r.worlds+'\nMAE '+a[0].mae.toFixed(4)+' → '+a[1].mae.toFixed(4);
-  el('scores').textContent=r?['最近完成 · '+r.elapsed_s.toFixed(2)+' s',r.gpu||'CPU · '+r.workers+' 线程','末 5 步达标数 · 归一化误差',line('普通',r.normal),line('扰动',r.stress),'场景 '+r.scene_sha256.slice(0,8)].join('\n'):'';
- }catch(e){
-  if(seq!==labSeq)return;
-  status(e.message,true);
-  if(op!=='lab'||training?.progress)labTimer=setTimeout(()=>updateLab(),1200)
- }
-}
-el('train').onclick=safe(()=>{
- pause();return updateLab('train',{worlds:number('worlds'),updates:number('updates'),seed:number('seed'),device:el('device').value})
-});
-el('cancel').onclick=()=>updateLab('cancel',{id:training.id});
-el('policy').onclick=()=>{pause();return change('control',{mode:'policy',sha:training.report.policy_sha256})};
-el('servo').onclick=()=>{pause();return change('control',{mode:'servo'})};
-el('download').onclick=safe(async()=>{
- const pkg=await request('checkpoint');
- if(pkg.report.policy_sha256!==training.report.policy_sha256)throw Error('策略已更新，请刷新');
- const a=document.createElement('a');a.download='tracking-'+pkg.report.policy_sha256.slice(0,10)+'.json';
- a.href=URL.createObjectURL(new Blob([JSON.stringify(pkg)],{type:'application/json'}));a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000)
-});
-el('importPolicy').onclick=()=>el('weights').click();
-el('weights').onchange=safe(async()=>{
- const f=el('weights').files[0];el('weights').value='';if(!f)return;
- if(f.size>1000000)throw Error('策略文件超出大小限制');
- pause();await change('control',{mode:'policy',package:JSON.parse(await f.text())})
-});
-
 safe(async()=>{S=await request('state');
  if(S.driver==='servo'){startCam.splice(0,3,113,-28,.78);cam=startCam.slice()}
  if(S.cuda){useGPU=true;el('gpu').disabled=false;el('gpu').title=S.cuda.device+' · 点击切换 CPU / CUDA'}
- refresh(true);if(S.desktop)updateLab();status('本机 · 已连接');await frame()})();
+ refresh(true);window.dispatchEvent(new Event('studio-ready'));status('本机 · 已连接');await frame()})();

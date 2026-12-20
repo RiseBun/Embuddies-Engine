@@ -33,6 +33,7 @@ fn main() {
         return;
     }
     // Only the standalone no_std device crate uses the experimental PTX ABI.
+    let training = env::var_os("CARGO_FEATURE_RESEARCH").is_some();
     let status = Command::new(env::var_os("RUSTC").unwrap())
         .env("RUSTC_BOOTSTRAP", "emb_device")
         .args([
@@ -49,6 +50,11 @@ fn main() {
             "-o",
         ])
         .arg(&out)
+        .args(if training {
+            &["--cfg", "research"][..]
+        } else {
+            &[]
+        })
         .arg(dir.join("device.rs"))
         .status()
         .expect("compile Rust CUDA kernel");
@@ -75,9 +81,9 @@ fn main() {
     assert!(ptx.contains(".entry gather_joints("));
     assert!(ptx.contains(".entry gather_tactile("));
     assert!(ptx.contains(".entry tactile_reflex("));
-    assert!(ptx.contains(".entry actor_step("));
-    assert!(ptx.contains(".entry ppo_step("));
-    assert!(ptx.contains(".entry ppo_bridge("));
+    assert_eq!(ptx.contains(".entry actor_step("), training);
+    assert_eq!(ptx.contains(".entry ppo_step("), training);
+    assert_eq!(ptx.contains(".entry ppo_bridge("), training);
     assert!(ptx.contains(".entry camera_pixel("));
     assert!(ptx.contains(".entry prepare_reach(") && ptx.contains(".entry score_reach("));
     assert!(ptx.contains(".entry advance(") && ptx.contains(".entry advance_contact("));

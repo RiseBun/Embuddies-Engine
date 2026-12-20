@@ -126,8 +126,11 @@ use fixed::*;
 #[path="camera/kernel.rs"]
 mod imaging;
 mod reach_device;
+#[cfg(research)]
 mod actor_device;
+#[cfg(research)]
 mod learn_device;
+#[cfg(research)]
 mod bridge_device;
 mod collision;
 mod contact;

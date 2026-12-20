@@ -13,7 +13,42 @@ Linux x86-64 便携包解压后执行 `./emb desktop --port 0`，使用输出的
 
 开发者可从仓库根目录用 PowerShell 运行 `./scripts/build-portable.ps1`，在 Windows x64 MSVC 目标上静态链接 C 运行库。可用 `-Cuda` 加入 GPU 内核。运行 `python scripts/audit_desktop.py <EXE路径>` 在空目录和空 PATH 下核对内置场景。构建工具和测试工具均无需分发。
 
-### Studio 并行训练
+## 默认发行版的边界
+
+单独构建 `cargo build --locked --release -p emb-cli`。默认桌面和命令行只提供场景编辑、几何、物理、相机采集、并行步进与回放。训练面板、训练 API、模仿学习、PPO 及其 GPU 更新内核不随默认包分发。保留伺服目标和外部动作文件，策略可在引擎外计算。MuJoCo 对照构建独立安装。构建发行包时避免同时选择工作区中启用研究功能的其他包，Cargo 会合并共享依赖的功能。
+
+| 目的 | 默认入口 |
+|---|---|
+| 打开编辑器 | 双击 Windows 程序，或 `emb desktop --open` |
+| 读取机器人 | 在「打开场景 / URDF」中一并选中机器人描述和网格 |
+| 验证单个动作序列 | `emb simulate examples/linear.json examples/linear-actions.json --stride 10` |
+| 可视化回放 | `emb studio examples/transfer.json --actions examples/transfer-actions.json --stride 20 --open` |
+| 多世界仿真和数据 | `emb batch`、`emb capture` |
+| 资产与编辑操作 | `emb mesh`、`emb mass`、`emb edit`、`emb urdf`、`emb urdf-normalize` |
+
+### 同步缩放
+
+选中没有父子关系的固定物体或自由刚体，在「刚体属性」中填写相对倍率。以刚体坐标原点为中心，统一缩放所有外观、碰撞体和局部偏移。勾选「保持碰撞底面高度」会按初态碰撞包围盒最低点修正物体的世界 Z 坐标。未勾选时保持刚体原点。缩放锁定显式惯量和关节层级。下方单个几何的编辑仍然独立，适合需要简化碰撞代理的资产。
+
+编辑事务示例：
+
+```json
+{"ops":[{"op":"scale_body","body":"payload","factor":1.25,"keep_bottom":true}]}
+```
+
+Studio 的「场景编辑指令」只粘贴 `ops` 数组。尺寸倍率为 k 且密度固定时，质量乘以 k³，质心局部坐标乘以 k，绕质心惯量乘以 k⁵。静态物体显示几何估算质量，不参与动态求解。将鼠标停留在质量行可查看惯量矩阵。无效尺度或初态穿透超过编辑阈值会使整个事务回滚。
+
+### 研究扩展的兼容构建
+
+下文中涉及 `episodes`、`imitate`、`ppo`、`assess`、`rollout`、`--policy`、`--imitation` 或训练面板的操作仅适用于 `research`。使用单独的目标目录保存扩展版本，避免覆盖引擎。研究功能目前按编译选项隔离，无法在运行中动态装卸。
+
+```sh
+cargo build --locked --release -p emb-cli --features research --target-dir target-research
+```
+
+**回归检查**　默认程序运行 `python scripts/audit_core.py <EXE路径>` 和 `python scripts/audit_desktop.py <EXE路径>`。GPU 构建另运行 `python scripts/audit_cuda_physics.py <EXE路径> --core`。扩展程序运行 `python scripts/audit_lab.py <EXE路径>` 等研究回归。
+
+### Studio 并行训练（仅研究扩展）
 
 双击后在左侧展开「并行训练 · PPO」。选择 CPU 或 CUDA、并行世界数（2–64）、更新轮数（1–500）和种子，点击「开始训练」。CUDA 训练需要带内核的构建和兼容的 NVIDIA 驱动。默认 CPU 训练可在没有 GPU 的电脑上运行。
 
@@ -65,7 +100,7 @@ does not establish lateral, joint-force, or real-hardware accuracy.
 ## 独立程序的 GPU 物理与训练
 
 ```sh
-EMB_CUDA_BUILD=1 cargo build -r --locked -p emb-cli
+EMB_CUDA_BUILD=1 cargo build -r --locked -p emb-cli --features research
 emb batch examples/transfer.json examples/transfer-actions.json --worlds 8 --stride 20 --cuda-physics 0 > states.jsonl
 emb studio examples/transfer.json --actions examples/transfer-actions.json --stride 20 --cuda-physics 0 --cuda auto --open
 emb ppo examples/linear.json examples/linear.json new-run --worlds 32 --updates 240 --seed 7 --cuda-physics 0
@@ -120,7 +155,7 @@ emb studio examples/transfer.json --imitation skill --open
 emb studio examples/linear.json --port 8121
 ```
 
-每次启动一个实例。首条命令使用动作文件，第二条需要下节训练的策略目录，第三条进入手动关节控制。仅需原生 emb 可执行文件、Engine JSON 和浏览器。页面随 Rust 二进制分发，无需 Python、Node、Blender、MuJoCo 或外部静态资源。默认使用 CPU 并行渲染，CUDA 构建可启用 GPU 相机。模型对话和训练作业入口仍在 Python Studio 中。
+每次启动一个实例。首条命令使用动作文件，第二条需要 research 构建和下节训练的策略目录，第三条进入手动关节控制。仅需原生 emb 可执行文件、Engine JSON 和浏览器。页面随 Rust 二进制分发，无需 Python、Node、Blender、MuJoCo 或外部静态资源。默认使用 CPU 并行渲染，CUDA 构建可启用 GPU 相机。模型对话和训练作业入口仍在 Python Studio 中。
 
 - 默认只监听 127.0.0.1:8121。使用 `--port 0` 自动选择空闲端口，终端打印实际地址。关闭浏览器不会结束服务，在终端按 Ctrl+C 停止。只用于可信本机环境，不提供多用户身份验证。服务器使用 SSH 隧道时请保持两端端口相同并访问 127.0.0.1。
 - 单击选取，拖动环绕，滚轮缩放。工具栏可切换 XY 平面或单轴移动、5 mm 吸附和碰撞体视图。子节点在属性面板编辑相对位置。支持创建长方体、球体和圆柱体。修改尺寸时先确认选中外观还是碰撞部件，独立外观不会自动改写碰撞模型。

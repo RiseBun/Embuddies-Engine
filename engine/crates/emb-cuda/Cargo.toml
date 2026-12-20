@@ -4,6 +4,9 @@ version.workspace=true
 edition.workspace=true
 license.workspace=true
 [dependencies]
-emb-agent={path="../emb-agent",default-features=false}
+emb-agent={optional=true,path="../emb-agent",default-features=false}
 libloading="0.8"
 emb-dynamics={path="../emb-dynamics"}
+
+[features]
+research=["dep:emb-agent"]

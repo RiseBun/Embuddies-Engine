@@ -124,6 +124,82 @@ fn place(doc: &mut Value, op: &Value, i: usize) -> R<()> {
     doc["bodies"][i]["pos"] = json!(pos);
     Ok(())
 }
+/// Scale local geometry about its body frame, never the robot hierarchy.
+fn scale_body(doc: &mut Value, op: &Value, i: usize) -> R<()> {
+    fields(op, &["op", "body", "factor", "keep_bottom"])?;
+    let factor = op["factor"]
+        .as_f64()
+        .filter(|x| x.is_finite() && *x > 0.)
+        .ok_or("expected positive scale factor")?;
+    let floor = op
+        .get("keep_bottom")
+        .map(|v| v.as_bool().ok_or("expected boolean"))
+        .transpose()?
+        .unwrap_or(false);
+    let b = &doc["bodies"][i];
+    mutable_mass(b)?;
+    let name = id(b, "id")?;
+    if !b["parent"].is_null()
+        || !matches!(b["joint"]["type"].as_str(), None | Some("fixed" | "free"))
+        || doc["bodies"]
+            .as_array()
+            .ok_or("expected bodies")?
+            .iter()
+            .any(|v| v["parent"] == name)
+    {
+        return Err("scale requires a standalone fixed or free body".into());
+    }
+    let mut pos = if let Some(p) = b.get("pos") {
+        serde_json::from_value::<[f64; 3]>(p.clone()).map_err(|e| e.to_string())?
+    } else {
+        [0.; 3]
+    };
+    if floor {
+        let t = scene::compile(doc.to_string().as_bytes())?;
+        let bottom = t
+            .labels
+            .iter()
+            .zip(t.world.part_bounds())
+            .filter(|((owner, _), _)| owner == name)
+            .map(|(_, bounds)| bounds[0][2])
+            .reduce(f64::min)
+            .ok_or("expected a collision surface")?;
+        pos[2] += (1. - factor) * (bottom - pos[2]);
+        if !pos[2].is_finite() {
+            return Err("invalid bottom offset".into());
+        }
+    }
+    let b = &mut doc["bodies"][i];
+    if floor {
+        b["pos"] = json!(pos)
+    }
+    for key in ["parts", "visuals"] {
+        if let Some(rows) = b.get_mut(key).and_then(Value::as_array_mut) {
+            for part in rows {
+                let scaled = |v: &Value| {
+                    v.as_f64()
+                        .map(|x| x * factor)
+                        .filter(|x| x.is_finite())
+                        .ok_or("invalid scaled geometry".to_owned())
+                };
+                for field in ["pos", "scale"] {
+                    match part.get_mut(field) {
+                        Some(Value::Array(a)) if a.len() == 3 => {
+                            for v in a {
+                                *v = json!(scaled(v)?)
+                            }
+                        }
+                        Some(v) if field == "scale" => *v = json!(scaled(v)?),
+                        None if field == "scale" => part[field] = json!(factor),
+                        None => {}
+                        _ => return Err("invalid local transform".into()),
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
 fn apply(doc: &mut Value, op: &Value) -> R<()> {
     let kind = id(op, "op")?;
     let value = &op["value"];
@@ -148,6 +224,9 @@ fn apply(doc: &mut Value, op: &Value) -> R<()> {
         return Ok(());
     }
     let i = index(&doc["bodies"], id(op, "body")?)?;
+    if kind == "scale_body" {
+        return scale_body(doc, op, i);
+    }
     if kind == "place" {
         return place(doc, op, i);
     }

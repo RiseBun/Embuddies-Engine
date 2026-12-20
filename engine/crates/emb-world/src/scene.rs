@@ -61,7 +61,7 @@ fn array<const N: usize>(v: &Value, k: &str, default: [f64; N]) -> R<[f64; N]> {
 fn add(a: V, b: V) -> V {
     std::array::from_fn(|i| a[i] + b[i])
 }
-fn properties(b: &Value, parts: &[Value]) -> R<Properties> {
+pub fn properties(b: &Value, parts: &[Value]) -> R<Properties> {
     if let Some(i) = b.get("inertial") {
         let m = required(i, "mass")?;
         if m <= 0. {

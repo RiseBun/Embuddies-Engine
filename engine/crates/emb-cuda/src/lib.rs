@@ -1,4 +1,5 @@
 //! Native CUDA context and camera. No interpreter, CUDA SDK or simulator at runtime.
+#[cfg(feature = "research")]
 pub mod learner;
 pub mod physics;
 pub mod sequence;
