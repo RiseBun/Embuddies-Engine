@@ -102,6 +102,17 @@ fn convex_cells(mesh: emb_geometry::sweep::Mesh) -> PyResult<Vec<emb_geometry::s
     emb_geometry::partition::decompose(mesh).map_err(PyValueError::new_err)
 }
 #[pyfunction]
+fn weld_inertia(
+    pieces: Vec<(f64, [f64; 3], [[f64; 3]; 3], [f64; 4])>,
+) -> PyResult<emb_geometry::mass::Properties> {
+    emb_geometry::mass::weld(pieces).map_err(PyValueError::new_err)
+}
+#[pyfunction]
+fn compound_mass(py: Python<'_>, raw: String) -> PyResult<emb_geometry::mass::Properties> {
+    py.allow_threads(|| emb_geometry::mass::from_json(raw.as_bytes()))
+        .map_err(PyValueError::new_err)
+}
+#[pyfunction]
 fn mesh_moments(mesh: emb_geometry::sweep::Mesh) -> PyResult<(f64, [f64; 3], [[f64; 3]; 3])> {
     emb_geometry::solid::moments(mesh).map_err(PyValueError::new_err)
 }
@@ -222,6 +233,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(convex_hull, m)?)?;
     m.add_function(wrap_pyfunction!(solid_recipe, m)?)?;
     m.add_function(wrap_pyfunction!(convex_cells, m)?)?;
+    m.add_function(wrap_pyfunction!(compound_mass, m)?)?;
+    m.add_function(wrap_pyfunction!(weld_inertia, m)?)?;
     m.add_function(wrap_pyfunction!(mesh_moments, m)?)?;
     m.add_function(wrap_pyfunction!(primitive, m)?)?;
     m.add_function(wrap_pyfunction!(solid_mesh, m)?)?;

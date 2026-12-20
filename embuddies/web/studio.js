@@ -31,12 +31,39 @@ function tab(panel){
  const on=b.dataset.panel===panel;b.classList.toggle('active',on);$(b.dataset.panel).hidden=!on
  }}
 for(const b of document.querySelectorAll('nav button'))b.onclick=()=>{tab(b.dataset.panel);if(compact.matches)document.body.classList.add('fold')};
+function showMass(body){
+ const m=body.mass_properties;
+ $('massProps').hidden=!m;
+ if(!m)return;
+ $('massSource').textContent=m.source==='explicit'?'使用指定惯量，编辑几何不会自动重算。':'由几何和密度计算，重叠部件分别计入质量。';
+ const xyz=['X','Y','Z'];
+ $('massCenter').replaceChildren(...m.center_m.map((v,i)=>el('span',xyz[i]+' '+(v*1000).toFixed(3))));
+ const head=el('tr');
+ head.append(el('th',''),...xyz.map(axis=>el('th',axis)));
+ $('massTensor').replaceChildren(head,...m.inertia_kg_m2.map((row,i)=>{
+   const tr=el('tr');
+   tr.append(el('th',xyz[i]),...row.map(x=>{
+     const td=el('td',x===0?'0':x.toExponential(2));
+     td.title=String(x);
+     return td;
+   }));
+   return tr;
+ }));
+ $('massExport').onclick=()=>{
+   const link=el('a');
+   link.download=body.id+'-mass.json';
+   link.href=URL.createObjectURL(new Blob([JSON.stringify(m,null,2)],{type:'application/json'}));
+   link.click();
+   setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+ };
+}
 function choose(b,p,btn){
  $('modeling').hidden=!p.recipe;
  $('recipe').value=p.recipe?JSON.stringify(p.recipe,null,2):'';
  selected=p;$('finish').value=p.finish||'auto';$('draft').hidden=true;if(loaded===S.key)viewport?.select(p.id);
  document.querySelectorAll('#tree button').forEach(x=>x.classList.toggle('chosen',btn===x));
  $('part').textContent=p.id;$('body').textContent=b.id+' · '+p.kind+' · 刚体质量 '+num(b.mass)+' kg'+({cylinder_box:' · 旧版盒体近似',mesh_box:' · 旧版盒体近似',cylinder_48:' · 48 边圆柱接触',convex_cells:' · Rust 多凸体接触',convex_hull:' · 凸包接触（填平凹陷）'}[S.proxies?.[p.id]]||'');
+ showMass(b);
  if(p.recipe?.kind==='bevel'){
   $('roundRadius').value=p.recipe.radius*1000;
   $('roundSegments').value=p.recipe.segments;

@@ -428,3 +428,27 @@ with the candidate on the same GPU. This reports medians for three runs of
 reset and digest generation. It checks full decoded state hashes at three
 checkpoints, not just terminal success. Use scripts/compare_pyramid.py for
 the separate 700-step MuJoCo comparison.
+
+## Compound mass properties
+
+Run `emb mass BODY.json` with the standalone Rust executable. No Python
+interpreter, Blender or MuJoCo installation is required. Input is a body
+with a parts array or the array itself. For example:
+
+```json
+{"parts":[{"kind":"box","size":[0.24,0.08,0.04],"density":2700},
+          {"kind":"cylinder","radius":0.02,"height":0.08,"pos":[0.08,0,0.06],"density":7850}]}
+```
+
+The result contains mass_kg, center_m and inertia_kg_m2. The symmetric
+inertia tensor is expressed in body axes about the compound center.
+The calculation uses analytic primitive dimensions and integrates closed
+meshes, sweeps and constructive solids. Nominal density defaults to
+600 kg/m³. Poses use wxyz quaternions. Separate parts add material even
+if they overlap. For a homogeneous solid use one union recipe instead.
+The CLI always evaluates geometry. At runtime an explicit inertial record
+overrides geometry for both driven links and free bodies. The arm importer
+rotates and welds measured inertia tensors with the Rust mass module.
+
+Use scripts/compare_mass.py OUT.json with MuJoCo 3.3.1 for a deterministic
+256-assembly comparison against reconstructed principal-axis tensors.

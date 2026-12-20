@@ -102,3 +102,11 @@ body.focus main{grid-template-columns:minmax(0,1fr)}
 .prediction td,.prediction th{padding:3px 1px;text-align:right;white-space:nowrap}
 .prediction td:first-child,.prediction th:first-child{text-align:left}
 .prediction th{color:#aab6c4;font-weight:400}
+
+#massProps{margin:8px 0;padding:8px 0;border-top:1px solid #454b53}
+#massProps summary{cursor:pointer}
+#massProps output,#massTensor{font:11px/1.7 ui-monospace,Consolas,monospace;font-variant-numeric:tabular-nums}
+#massProps output{display:flex;flex-wrap:wrap;gap:4px 12px}
+#massTensor{border-collapse:collapse;width:100%;margin-bottom:8px}
+#massTensor td,#massTensor th{padding:3px 2px;text-align:right;border-bottom:1px solid #454b53}
+#massTensor th{color:#a4b2bf;font-weight:500}

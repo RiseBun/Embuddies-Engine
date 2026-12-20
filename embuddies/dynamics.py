@@ -25,63 +25,24 @@ def local_mesh(part):
 
 def properties(parts):
     """Compound inertia about COM, including rotated parts and parallel-axis terms."""
-    pieces = []
-    for p in parts:
-        if p["kind"] in ("mesh","sweep",*RECIPES):
-            from ._native import mesh_moments
-            density = float(p.get("density",600))
-            if not np.isfinite(density) or density <= 0:
-                raise ValueError("invalid density")
-            volume,center,tensor = mesh_moments(local_mesh(p))
-            pieces.append((volume*density,np.array(center),density*np.array(tensor)))
-            continue
-        scale = float(p.get("scale", 1))
-        density = float(p.get("density", 600))
-        kind = p["kind"]
-        if not (scale > 0 and density > 0):
-            raise ValueError("invalid scale or density")
-        if kind == "box":
-            d = np.array(p["size"]) * scale
-            if d.shape != (3,) or min(d) <= 0:
-                raise ValueError("invalid box")
-            volume = d.prod()
-            diag = (d @ d - d*d) / 12
-        elif kind in ("sphere", "cylinder"):
-            r = p["radius"] * scale
-            h = p.get("height", 1) * scale
-            if min(r, h) <= 0:
-                raise ValueError("invalid radius or height")
-            if kind == "sphere":
-                volume, diag = 4*np.pi*r**3/3, [0.4*r*r]*3
-            else:
-                xy = r*r/4 + h*h/12
-                volume, diag = np.pi*r*r*h, [xy, xy, r*r/2]
-        else:
-            raise ValueError("native articulated mass requires box, sphere or cylinder")
-        mass = volume*density
-        q = np.asarray(p.get("quat", [1,0,0,0]), dtype=float)
-        if not np.linalg.norm(q) > 1e-10:
-            raise ValueError("invalid rotation")
-        w,x,y,z = q/np.linalg.norm(q)
-        k = np.array([[0,-z,y],[z,0,-x],[-y,x,0]])
-        rot = np.eye(3) + 2*(w*k+k@k)
-        pieces.append((mass,np.array(p.get("pos",[0]*3)), mass*rot@np.diag(diag)@rot.T))
-    total = sum(m for m,_,_ in pieces)
-    if not total > 0:
-        raise ValueError("missing link mass")
-    com = sum(m*p for m,p,_ in pieces)/total
-    inertia = np.zeros((3,3))
-    for m,p,tensor in pieces:
-        d = p-com
-        inertia += tensor + m*((d@d)*np.eye(3)-np.outer(d,d))
-    return total, com.tolist(), inertia.tolist()
+    from ._native import compound_mass
+
+    def array_data(value):
+        if isinstance(value, (np.ndarray, np.generic)):
+            return value.tolist()
+        raise TypeError(f"unsupported mass input {type(value).__name__}")
+
+    return compound_mass(json.dumps(parts, allow_nan=False, default=array_data))
 
 
 def body_properties(b):
     if "inertial" not in b:
         return properties(b["parts"])
     data=b["inertial"]
-    return float(data["mass"]), data["com"], data["tensor"]
+    mass = float(data["mass"])
+    if not np.isfinite(mass) or mass <= 0:
+        raise ValueError("invalid explicit mass")
+    return mass, data["com"], data["tensor"]
 
 
 class Dynamics:

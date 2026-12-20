@@ -137,3 +137,29 @@ class NativeGeometry(unittest.TestCase):
         end = sim.step([[]],1500)[0]
         np.testing.assert_allclose(end["bodies"]["probe"]["pos"],[0,0,0.21499],atol=1e-6)
         self.assertAlmostEqual(sum(c["force"][2] for c in end["contacts"]),4.897152,delta=1e-4)
+
+class MassIntegration(unittest.TestCase):
+    def test_explicit_properties_follow_free_body(self):
+        from embuddies.contact import compile_contact
+        scene = drop()
+        override = dict(mass=.3, com=[0.,0.,.001],tensor=np.diag([.01,.012,.008]).tolist())
+        scene["bodies"][1]["inertial"] = override
+        _, _, (_, _, colliders, _) = compile_contact(scene)
+        self.assertEqual(colliders[1][3],.3)
+        self.assertEqual(colliders[1][-2], (override["com"],override["tensor"]))
+        state = ContactWorld(scene).step([[]],1500)[0]
+        self.assertAlmostEqual(sum(c["force"][2] for c in state["contacts"]), .3*9.81, delta=1e-5)
+        override["mass"] = 0.
+        with self.assertRaises(ValueError):
+            compile_contact(scene)
+
+    def test_scaled_numpy_parts(self):
+        from embuddies.dynamics import properties
+        part = dict(kind="box", size=np.array([1.,2.,3.]), density=np.float32(2.),
+                    pos=np.array([0.,1.,0.]), scale=.5)
+        mass, center, tensor = properties([part])
+        self.assertEqual(mass,1.5)
+        np.testing.assert_allclose(center,[0.,1.,0.])
+        np.testing.assert_allclose(np.diag(tensor),np.array([13.,10.,5.])/32.)
+        with self.assertRaises(ValueError):
+            properties([dict(part,density=np.inf)])

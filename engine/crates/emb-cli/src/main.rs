@@ -1,6 +1,27 @@
 mod capture;
 mod mesh;
 fn main() {
+    if std::env::args_os().nth(1).is_some_and(|s| s == "mass") {
+        let mut args = std::env::args_os().skip(2);
+        let result = (|| -> Result<(), String> {
+            let file = args
+                .next()
+                .filter(|_| args.next().is_none())
+                .ok_or("usage: emb mass BODY.json")?;
+            let raw = std::fs::read(file).map_err(|e| e.to_string())?;
+            let (mass, center, tensor) = emb_geometry::mass::from_json(&raw)?;
+            println!(
+                "{}",
+                serde_json::json!({"mass_kg":mass, "center_m":center, "inertia_kg_m2":tensor})
+            );
+            Ok(())
+        })();
+        if let Err(message) = result {
+            eprintln!("emb mass: {message}");
+            std::process::exit(2);
+        }
+        return;
+    }
     if std::env::args_os().nth(1).is_some_and(|s| s == "capture") {
         if let Err(message) = capture::run(std::env::args_os().skip(2)) {
             eprintln!("emb capture: {message}");

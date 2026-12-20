@@ -32,11 +32,9 @@ def frame(p,r,a):
 
 
 def combine(pieces):
-    m=sum(x[0] for x in pieces)
-    c=sum(m*p for m,p,_ in pieces)/m
-    I=sum(t+w*((d@d)*np.eye(3)-np.outer(d,d))
-          for w,p,t in pieces for d in [p-c])
-    return dict(mass=m,com=c.tolist(),tensor=I.tolist())
+    from ._native import weld_inertia
+    mass, com, tensor = weld_inertia(pieces)
+    return dict(mass=mass, com=com, tensor=tensor)
 
 
 def import_arm(path, *, visuals=None):
@@ -133,13 +131,12 @@ def import_arm(path, *, visuals=None):
             raise ValueError("explicit link inertia required")
         it=inertia.attrib
         c,orientation=frame(p,r,it)
-        M=np.array([compose_pose(ZERO,orientation,axis,IDENTITY)[0] for axis in np.eye(3)]).T
         if "fullinertia" in it:
             x,y,z,a,b,d=vec(it["fullinertia"])
             I=np.array([[x,a,b],[a,y,d],[b,d,z]])
         else:
             I=np.diag(vec(it["diaginertia"]))
-        tensors[body["id"]].append((float(it["mass"]),c,M@I@M.T))
+        tensors[body["id"]].append((float(it["mass"]),c,I,orientation))
         for idx,g in enumerate(node.findall("geom")):
             a=attrs(g,cls)
             if a.get("contype")=="0" and a.get("conaffinity")=="0":

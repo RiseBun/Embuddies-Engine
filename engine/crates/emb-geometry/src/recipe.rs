@@ -12,7 +12,7 @@ pub fn recipe(raw: &[u8]) -> Result<Mesh, String> {
     let v: Value = serde_json::from_slice(raw).map_err(|e| e.to_string())?;
     build(&v, 0, &mut 64)
 }
-fn build(v: &Value, depth: usize, left: &mut usize) -> Result<Mesh, String> {
+pub(crate) fn build(v: &Value, depth: usize, left: &mut usize) -> Result<Mesh, String> {
     if depth > 8 || *left == 0 {
         return Err("recipe too complex".into());
     }

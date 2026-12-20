@@ -4,6 +4,7 @@
 
 pub mod asset;
 pub mod hull;
+pub mod mass;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;

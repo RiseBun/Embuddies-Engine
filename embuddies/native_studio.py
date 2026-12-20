@@ -110,7 +110,13 @@ class NativeScene:
         self.world = World.load(scene)
         self.dt = self.world.timestep
         self.nu = len(self.world.joints)
-        self.mass = {b["id"]:float(body_properties(b)[0]) for b in scene["bodies"]}
+        self.mass_properties = {}
+        for body in scene["bodies"]:
+            mass, center, tensor = body_properties(body)
+            self.mass_properties[body["id"]] = dict(
+                mass_kg=float(mass), center_m=center, inertia_kg_m2=tensor,
+                source="explicit" if "inertial" in body else "geometry")
+        self.mass = {key: value["mass_kg"] for key,value in self.mass_properties.items()}
         drives = {b["id"]:b.get("joint",{}) for b in scene["bodies"]}
         self.limits = np.array([drives[k]["range"] for k in self.world.joints],float).reshape(-1,2)
         self.indices = np.arange(self.nu)

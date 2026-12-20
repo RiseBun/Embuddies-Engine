@@ -469,6 +469,7 @@ class Desk:
             bodies=[
                 dict(
                     id=b["id"],
+                    mass_properties=m.mass_properties[b["id"]] if self.native else None,
                     mass=m.mass[b["id"]] if self.native else float(m.body(b["id"]).mass[0]),
                     pos=b.get("pos", [0, 0, 0]),
                     joint=b.get("joint", {}).get("type", "fixed"),

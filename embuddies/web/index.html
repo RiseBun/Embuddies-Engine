@@ -85,6 +85,10 @@
 <button class="primary wide" id="rua"><svg><use href="#play-icon"/></svg>运行 RUA</button>
 <p id="note"></p><div id="branches"></div></section></div>
 <div id="edit" hidden><section><h2 id="part"></h2><p id="body"></p>
+<details id="massProps" hidden><summary>质心与惯量</summary>
+<p id="massSource"></p><h3>刚体局部质心 · mm</h3><output id="massCenter"></output>
+<h3>绕质心的惯量 · kg·m²</h3><table id="massTensor"></table>
+<button id="massExport" type="button" class="wide">导出惯量 JSON</button></details>
 <label>表面处理<select id="finish"><option value="auto">默认</option><option value="steel">抛光钢</option><option value="satin">哑光金属</option><option value="coat">烤漆</option><option value="polymer">聚合物</option></select></label><label>颜色<input type="color" id="color"></label><label>相对缩放<input type="number" id="scale" step=".05" min=".05" max="5"></label>
 <h3>刚体位置 · 相对父级 · m</h3><div id="origin"></div><h3>零件位置 · 相对刚体 · m</h3><div id="position"></div>
 <label>密度 · kg/m³<input type="number" id="density" min="1" max="30000" step="50"></label>

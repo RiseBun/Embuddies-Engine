@@ -134,6 +134,18 @@ class NativeStudio(unittest.TestCase):
         self.assertEqual(self.state["nu"],5)
         self.assertEqual(self.get("/file/physics.json").json()["collision_proxies"]["hub1"],"cylinder_48")
 
+    def test_mass_readout(self):
+        from embuddies.dynamics import body_properties
+        scene = self.get("/file/physics.json").json()
+        for b, view in zip(scene["bodies"],self.state["bodies"],strict=True):
+            m,c,t = body_properties(b)
+            readout = view["mass_properties"]
+            self.assertEqual(view["mass"],m)
+            self.assertEqual(readout["mass_kg"],m)
+            self.assertEqual(readout["center_m"],c)
+            self.assertEqual(readout["inertia_kg_m2"],t)
+            self.assertEqual(readout["source"],"explicit" if "inertial" in b else "geometry")
+
     def test_pyramid(self):
         params = dict(time_constant=.02,damping_ratio=1.,cone="pyramid")
         self.post("response",dict(response=params))

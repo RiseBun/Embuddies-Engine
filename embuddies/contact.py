@@ -5,7 +5,7 @@ import json
 import numpy as np
 
 from ._native import ContactBatch, convex_cells
-from .dynamics import mechanism, properties, IndependentReach, local_mesh, RECIPES
+from .dynamics import mechanism, body_properties, IndependentReach, local_mesh, RECIPES
 
 
 def convex_geometry(part):
@@ -51,7 +51,7 @@ def compile_contact(scene):
         if kind == "free":
             if not body["parts"] or body.get("gravcomp",0):
                 raise ValueError("expected free body with parts and no gravity compensation")
-            total, center, tensor = properties(body["parts"])
+            total, center, tensor = body_properties(body)
         for part in body["parts"]:
             shape = part["kind"]
             cells = [None]
