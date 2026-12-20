@@ -1,5 +1,18 @@
 # Embuddies Engine
 
+## 选择物理后端
+
+| 入口 | 实际执行 | 依赖 |
+| --- | --- | --- |
+| `World.load("scene.json", backend="rust")` | Engine 场景、刚体与关节步进、快照和分支 | 默认原生包，CPU 无需安装其他仿真器 |
+| `train --cuda-physics --contacts` | Rust NVPTX 批量接触与关节求解 | 支持 CUDA 的构建、驱动和 Python 训练环境 |
+| `World.load("world.xml")` | MJCF 由 MuJoCo 求解，Rust 调用其动态库 | 单独安装 reference 构建和 MuJoCo 3.3.1 |
+| `warp_batch.py --lab` | MuJoCo Warp 步进，Isaac Lab 管理任务 | 独立对照环境 |
+
+省略后端时，Engine JSON 默认使用 Rust，MJCF 默认使用 MuJoCo。只装原生包不能直接运行 MJCF。Blender 用于可选的外部资产编辑与回写。Studio、训练和数据工具仍含 Python 与前端代码。
+
+参考[原生安装说明](docs/native.md)。运行 `cargo native-test` 可排除 MuJoCo 桥接库。安装原生 wheel 后，在源码树外用 Python 运行仓库的 `scripts/verify_native.py`，它会屏蔽 MuJoCo 导入并检查扩展的编译功能。
+
 Native contact accepts an optional scene field
 `"contact_response":{"time_constant":0.02,"damping_ratio":1.0}`.
 Time is in seconds (at least two simulation steps), ratio >= 0.5.

@@ -72,34 +72,91 @@ impl Body {
                 / 3.
         })
     }
-    fn inv(&self, x: V) -> V {
-        let r = basis(self.quat);
+    fn inverse_local(&self, mut x: V) -> V {
         if let Some((_, inertia)) = self.inertial {
-            let mut b = r.map(|e| dot(x, e));
             let mut m: [f64; 9] = core::array::from_fn(|i| inertia[i / 3][i % 3]);
-            if solve(&mut m, &mut b, 3).is_err() {
+            if solve(&mut m, &mut x, 3).is_err() {
                 return [f64::NAN; 3];
             }
-            return rotate(r, b);
+            x
+        } else {
+            let inertia = self.inertia();
+            core::array::from_fn(|i| x[i] / inertia[i])
         }
-        let inertia = self.inertia();
-        rotate(r, core::array::from_fn(|i| dot(x, r[i]) / inertia[i]))
+    }
+    fn inv(&self, x: V) -> V {
+        let r = basis(self.quat);
+        rotate(r, self.inverse_local(r.map(|e| dot(x, e))))
+    }
+
+    // Torque-free drift after all impulses have been applied. In body axes,
+    // p' = p x I^-1 p. Implicit midpoint preserves both quadratic invariants
+    // (|p|^2 and kinetic energy). The matching Cayley rotation transports p
+    // to the new body frame while leaving world angular momentum unchanged.
+    fn drift_rotation(&mut self, h: f64) -> Result<(), &'static str> {
+        if self.w == [0.; 3] {
+            return Ok(());
+        }
+        let r = basis(self.quat);
+        let omega = r.map(|e| dot(e, self.w));
+        let p = if let Some((_, tensor)) = self.inertial {
+            rotate(tensor, omega)
+        } else {
+            let d = self.inertia();
+            core::array::from_fn(|i| d[i] * omega[i])
+        };
+        let norm2 = dot(p, p);
+        if !norm2.is_finite() {
+            return Err("invalid angular momentum");
+        }
+        // Retry only the rotational drift, never the actuator or contact kick.
+        let mut count = 1;
+        while count <= 256 {
+            let half = h * 0.5 / count as f64;
+            let mut q = self.quat;
+            let mut start = p;
+            let mut done = true;
+            for _ in 0..count {
+                let mut mid = start;
+                let mut accepted = false;
+                for _ in 0..16 {
+                    let speed = self.inverse_local(mid);
+                    let a = mul(speed, half);
+                    if !(dot(a, a) <= 0.00390625) {
+                        break;
+                    }
+                    let next = add(start, cross(mid, a));
+                    let residual = sub(next, mid);
+                    if dot(residual, residual) <= norm2 * 1e-28 {
+                        // Right multiplication by normalized (1, h*w_mid/2).
+                        let [s, x, y, z] = q;
+                        let u = [x, y, z];
+                        let v = add(u, add(mul(a, s), cross(u, a)));
+                        q = [s - dot(u, a), v[0], v[1], v[2]];
+                        normalize(&mut q)?;
+                        start = add(start, mul(cross(mid, a), 2.));
+                        accepted = true;
+                        break;
+                    }
+                    mid = next;
+                }
+                if !accepted {
+                    done = false;
+                    break;
+                }
+            }
+            if done {
+                self.quat = q;
+                self.w = rotate(basis(q), self.inverse_local(start));
+                return Ok(());
+            }
+            count *= 2;
+        }
+        Err("rigid rotation did not converge; reduce the timestep")
     }
     fn integrate(&mut self, h: f64) -> Result<(), &'static str> {
-        let r = basis(self.quat);
-        let inertia = self.inertia();
         let center = self.center();
-        let momentum = if let Some((_, tensor)) = self.inertial {
-            rotate(r, rotate(tensor, r.map(|e| dot(e, self.w))))
-        } else {
-            rotate(r, core::array::from_fn(|i| dot(self.w, r[i]) * inertia[i]))
-        };
-        let [s, x, y, z] = self.quat;
-        let u = [x, y, z];
-        let v = add(u, mul(add(mul(self.w, s), cross(self.w, u)), h * 0.5));
-        self.quat = [s - h * 0.5 * dot(self.w, u), v[0], v[1], v[2]];
-        normalize(&mut self.quat)?;
-        self.w = self.inv(momentum);
+        self.drift_rotation(h)?;
         self.p = add(center, mul(self.v, h));
         if let Some((c, _)) = self.inertial {
             self.p = sub(self.p, rotate(basis(self.quat), c))
@@ -1241,3 +1298,96 @@ fn first_impact(
     first
 }
 include!("contact_device.rs");
+
+#[cfg(test)]
+mod rotation_tests {
+    use super::*;
+
+    fn eccentric() -> Body {
+        Body {
+            link: None,
+            sphere: false,
+            hull: None,
+            inertial: Some((
+                [0.08, -0.02, 0.03],
+                [[0.04, 0.005, 0.], [0.005, 0.06, 0.008], [0., 0.008, 0.08]],
+            )),
+            half: [0.2, 0.15, 0.1],
+            mass: 2.,
+            friction: 0.4,
+            p: [0.; 3],
+            quat: [0.5, 0.5, -0.5, 0.5],
+            v: [0.3, -0.1, 1.],
+            w: [8., 13., -6.],
+        }
+    }
+
+    fn conserved(b: &Body) -> (f64, V) {
+        let r = basis(b.quat);
+        let w = r.map(|axis| dot(b.w, axis));
+        let p = rotate(r, rotate(b.inertial.unwrap().1, w));
+        (dot(b.w, p) * 0.5, p)
+    }
+
+    #[test]
+    fn torque_free_drift_and_reversal() {
+        let initial = eccentric();
+        let (e0, p0) = conserved(&initial);
+        let mut b = initial.clone();
+        for _ in 0..5000 {
+            b.integrate(0.002).unwrap();
+        }
+        let (e, p) = conserved(&b);
+        assert!((e / e0 - 1.).abs() < 1e-10);
+        assert!(dot(sub(p, p0), sub(p, p0)) < 1e-20);
+        let error = sub(b.center(), add(initial.center(), mul(b.v, 10.)));
+        assert!(dot(error, error) < 1e-20);
+        b.w = mul(b.w, -1.);
+        b.v = mul(b.v, -1.);
+        for _ in 0..5000 {
+            b.integrate(0.002).unwrap();
+        }
+        for i in 0..4 {
+            assert!((b.quat[i] - initial.quat[i]).abs() < 1e-8);
+        }
+        for i in 0..3 {
+            assert!((b.p[i] - initial.p[i]).abs() < 1e-8);
+            assert!((b.w[i] + initial.w[i]).abs() < 1e-8);
+        }
+    }
+
+    #[test]
+    fn fast_substeps_do_not_repeat_translation_or_gravity() {
+        let mut b = eccentric();
+        b.w = [410., -15., 310.];
+        let c = b.center();
+        let e = conserved(&b).0;
+        let mut sim =
+            World::new(Model::new(vec![], 0.002, [0., 0., -9.81]).unwrap(), vec![b]).unwrap();
+        sim.advance(&[], 1).unwrap();
+        let end = &sim.bodies()[0];
+        let error = sub(
+            end.center(),
+            add(c, mul([0.3, -0.1, 1. - 9.81 * 0.002], 0.002)),
+        );
+        assert!(dot(error, error) < 1e-24);
+        assert!((conserved(end).0 / e - 1.).abs() < 1e-11);
+    }
+
+    #[test]
+    fn rotation_budget_failure_is_transactional() {
+        let mut b = eccentric();
+        b.w = [1e6, 0., 0.];
+        let mut sim = World::new(
+            Model::new(vec![], 0.002, [0., 0., -9.81]).unwrap(),
+            vec![b.clone()],
+        )
+        .unwrap();
+        assert!(sim.advance(&[], 1).is_err());
+        let end = &sim.bodies()[0];
+        assert_eq!(b.p, end.p);
+        assert_eq!(b.v, end.v);
+        assert_eq!(b.w, end.w);
+        assert_eq!(b.quat, end.quat);
+    }
+}

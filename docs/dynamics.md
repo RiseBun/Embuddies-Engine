@@ -452,3 +452,28 @@ rotates and welds measured inertia tensors with the Rust mass module.
 
 Use scripts/compare_mass.py OUT.json with MuJoCo 3.3.1 for a deterministic
 256-assembly comparison against reconstructed principal-axis tensors.
+
+### Torque-free angular drift
+
+Free bodies store world angular velocity and linear velocity at the center
+of mass. Between impulses the CPU and CUDA solvers advance body angular
+momentum with implicit midpoint, paired with a Cayley update of the
+orientation. This second-order drift preserves rotational energy and
+world angular momentum to solver tolerance in torque-free motion.
+Translation advances the center, then recovers the offset body origin.
+Neither impacts nor friction are expected to conserve kinetic energy.
+
+Each drift attempts 1, 2, 4, ... up to 256 angular substeps without repeating
+forces, gravity or contact impulses. Every substep requires a midpoint
+residual below 1e-14 of initial momentum (up to roundoff), at most 16
+iterations, and an angular increment no greater than 0.125 radians before
+Cayley normalization. Failure rejects the step. Reduce dt for very fast or
+highly anisotropic bodies. This does not replace swept collision detection.
+
+Run scripts/compare_spin.py OUTPUT.json in a native environment with MuJoCo
+3.3.1 installed for the independent RK4 reference only. Use --cpu-only if
+CUDA is unavailable. --baseline records results from a previous wheel
+without applying the new error bounds. The reference integrates at 50 us
+with gravity disabled. The native free body falls under gravity. The
+comparison checks orientation separately from the exact discrete ballistic
+center-of-mass trajectory and measures both invariants at 100 ms intervals.
