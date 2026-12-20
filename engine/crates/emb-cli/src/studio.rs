@@ -6,6 +6,7 @@ use emb_runtime::training::{Layout, TrackingControl, HORIZON, STRIDE};
 use emb_world::{edit, native::coordinates, scene, visual};
 use serde_json::{json, Value};
 use std::{ffi::OsString, fs, path::PathBuf};
+mod lab;
 mod server;
 type R<T> = Result<T, Box<dyn std::error::Error>>;
 const HELP: &str =
@@ -364,6 +365,8 @@ impl View {
     }
 }
 struct Studio {
+    desktop_mode: bool,
+    lab: lab::Lab,
     gpu: Option<emb_cuda::CudaCamera>,
     view: View,
     driver: Driver,
@@ -382,7 +385,9 @@ impl Studio {
             Driver::Policy(p, _) => (if p.residual() { "residual" } else { "ppo" }, HORIZON),
         };
         let mut state = json!({"physics":if v.solver.is_some(){"cuda"}else{"cpu"},"physics_device":v.ordinal,"rev":self.rev,"at":v.at,"length":len,"driver":driver,"row":v.row,"undo":self.undo.len(),"redo":self.redo.len(),"joints":v.t.joints});
+        state["desktop"] = json!(self.desktop_mode);
         if full {
+            state["scene_sha256"] = json!(crate::ppo::digest(v.raw.as_bytes()));
             state["scene"] = v.doc.clone();
             if let Some((name, uploads, bytes)) = self.gpu.as_ref().and_then(|d| d.stats().ok()) {
                 state["cuda"] = json!({"device":name,"uploads":uploads,"allocated_bytes":bytes});
@@ -394,10 +399,14 @@ impl Studio {
         if op == "/state" {
             return Ok(self.state(true));
         }
+        if matches!(op, "/lab" | "/checkpoint" | "/cancel") {
+            return self.lab_request(op, v);
+        }
         if v["rev"] != self.rev {
             return Err("stale state, reload".into());
         }
         match op {
+            "/train" | "/control" => return self.lab_request(op, v),
             "/fit" => return self.view.fit(v),
             "/pick" => return self.view.pick(v),
             "/seek" => {
@@ -561,12 +570,14 @@ fn launch(
         port,
         open,
         Studio {
+            desktop_mode: matches!(driver, Driver::Desktop),
             gpu,
             view,
             driver,
             undo: vec![],
             redo: vec![],
             rev: 0,
+            lab: lab::Lab::default(),
         },
     )
 }
@@ -584,12 +595,14 @@ mod tests {
         )
         .unwrap();
         Studio {
+            desktop_mode: false,
             gpu: None,
             driver,
             view,
             undo: vec![],
             redo: vec![],
             rev: 0,
+            lab: lab::Lab::default(),
         }
     }
     #[test]

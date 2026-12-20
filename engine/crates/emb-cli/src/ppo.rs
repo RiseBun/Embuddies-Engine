@@ -11,7 +11,7 @@ use std::{
 };
 type R<T> = Result<T, Box<dyn std::error::Error>>;
 const HELP:&str="emb ppo TRAIN.json EVAL.json NEW_DIR [--also TRAIN2.json] [--updates 240] [--worlds 32] [--workers 4 | --cuda-physics N] [--seed 7] [--goals raw|screened] [--controller absolute|residual]\nemb assess SCENE.json [--policy DIR]... [--worlds N] [--workers N] [--seed N]\nemb rollout SCENE.json RUN_DIR NEW_ACTIONS.json [--steps 32]";
-fn digest(raw: &[u8]) -> String {
+pub(crate) fn digest(raw: &[u8]) -> String {
     format!("{:x}", Sha256::digest(raw))
 }
 fn input(path: &Path) -> R<(scene::Scene, String)> {
@@ -21,7 +21,7 @@ fn input(path: &Path) -> R<(scene::Scene, String)> {
 pub(crate) fn contract(layout: &Layout) -> Value {
     json!({"joints":layout.joints,"limits":layout.limits,"dt":layout.dt,"stride":STRIDE,"schema":"emb.tracking.v1"})
 }
-fn metric(m: &Metrics) -> Value {
+pub(crate) fn metric(m: &Metrics) -> Value {
     json!({"held5":m.held,"mae":m.mae,"mean_reward":m.reward})
 }
 fn publish(path: &Path, raw: &[u8]) -> R<()> {
