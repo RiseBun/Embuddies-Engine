@@ -9,6 +9,7 @@ fn main() {
         "reach_device.rs",
         "actor_device.rs",
         "learn_device.rs",
+        "bridge_device.rs",
         "tracking.rs",
         "equations.rs",
         "device_link.rs",
@@ -70,6 +71,7 @@ fn main() {
     assert!(ptx.contains(".entry gather_joints("));
     assert!(ptx.contains(".entry actor_step("));
     assert!(ptx.contains(".entry ppo_step("));
+    assert!(ptx.contains(".entry ppo_bridge("));
     assert!(ptx.contains(".entry camera_pixel("));
     assert!(ptx.contains(".entry prepare_reach(") && ptx.contains(".entry score_reach("));
     assert!(ptx.contains(".entry advance(") && ptx.contains(".entry advance_contact("));

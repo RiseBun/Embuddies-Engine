@@ -271,29 +271,54 @@ Omit `--contacts` for joint-only simulation. Use `--device cpu` with
 The GPU actor requires the CUDA build, 1–12 actuated joints, and cannot use
 `--host-exchange`. The policy file remains EMBPPO01 and replays on CPU.
 
-An explicit CUDA policy puts both dense networks, action calibration, physics
-and reward on the device during a rollout. After reset, Rust uploads the
-transposed f64 weights, goals, calibration and seeded Gaussian noise once.
-The default CUDA stream orders the four policy phases and physics. A single
-writer holds the batch, with a spare frame for rollback. Intermediate
-world state never returns to Python. The host still submits the kernels.
-At the boundary Rust reads the rollout buffer and final physics frame.
-Evaluation normally downloads just reward totals, terminal positions,
-last-five indicators and the final frame. Training transfers more bytes
-than evaluation. Rust on the CPU computes the old log likelihood, shuffles
-indices and submits a second transaction with the trajectory, optimizer
-state and four permutations. Rust CUDA computes per-world GAE, sample
-normalization, the new likelihoods, clipped losses, both backpropagations,
-global norm clipping and Adam. Parameters and moments return once per
-update. Only finite results commit. The CPU holds the authoritative copy.
-No transfers occur between mini-batches. The learner allocation is separate
-from the actor counters and includes a scratch area proportional to the
-mini-batch size (max of 256 and twice the world count, capped by samples).
-Neither training nor replay requires Torch. Keep enough memory for both
-mirrors of the training history, (H+1)*N*(5*D+3)*8 bytes each, plus physics.
+The explicit CUDA trainer keeps both networks, both Adam moment vectors,
+exploration draws, observations, old likelihoods, rewards and PPO scratch
+in device memory. GPU threads index the SplitMix stream in pairs and apply
+Box-Muller. The Rust host advances its seed by the same number of draws
+and uploads four shuffled u32 index arrays. GPU kernels transpose the
+active weights, sample the physics trajectory, shift rewards by one control
+step, compute GAE and run four epochs of clipped PPO with Adam. The host
+submits kernels. CUDA context management uses the driver API directly.
 
-`tracking_transfer` counts the explicit post-reset uploads and downloads of
-the last training horizon. It excludes driver traffic and resets.
+The Python API binds one live training session to a joint or contact batch:
+
+```python
+from embuddies._native import CudaPpo
+
+# batch is a CudaBatch or CudaContacts. goals is a flat world-major list.
+session = CudaPpo(batch, horizon=32, seed=7)
+reward, tail, final, losses, sent, received = session.train(
+    center, scale, goals, steps=10, std=.22, lr=.003, isolated=True)
+policy = session.checkpoint()  # EMBPPO01 inference artifact
+```
+
+Isolated updates start from the current physics frame, leave the batch and
+simulation clock unchanged and publish only the trained network state. The
+CLI and Studio use this mode for independent episodes. Direct calls default
+to advancing the batch and reading the last frame back. A second model bank
+protects the previous parameters and moments. Only a finite summary, valid
+trajectory and finite model commit the new bank, RNG and Adam step. Releasing
+a trainer allows a fresh one on the same batch. Checkpoints export only the
+actor, so they cannot resume Adam. Do not share the session across processes.
+
+`tracking_transfer` measures explicit per-update copies after initialization.
+For N worlds, D joints and H control intervals, isolated mode uploads
+8*(2D+3ND)+16NH bytes for task data and sample indices. It downloads
+8*(N*(6+D)+260) bytes for diagnostics, reward sums, five indicators per
+world and final joint positions. Driver traffic, initialization, evaluation,
+reset and policy export are excluded. GPU memory still scales with the
+trajectory and mini-batch sizes. No external simulation or neural network
+framework is required.
+
+`python scripts/verify_resident_ppo.py report.json` checks repeated updates,
+ragged batches, ownership, contact failure rollback and matched timing.
+The staged control uses `actor_rollout` and `RustPpo.update_cuda`, with both
+networks and physics on CUDA and the host mirroring trajectory and Adam
+state between calls. Its byte count combines measured rollout copy sizes
+with the packed optimizer layout. Both paths start at reset and return a
+summary; only the staged control also materializes the terminal frame.
+Timings exclude reset, trainer construction, export and file I/O.
+
 `policy_device` and `optimizer_device` distinguish execution from updates.
 Use `python scripts/verify_actor.py NEW_DIRECTORY` against a standalone CUDA
 wheel. Both timing paths run CUDA joint physics. Times are medians of five

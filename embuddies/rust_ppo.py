@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ._native import ReachCurriculum, RustPolicy, RustPpo, tracking_rollout, actor_rollout
+from ._native import ReachCurriculum, RustPolicy, RustPpo, CudaPpo, tracking_rollout, actor_rollout
 from .contact import ContactReach
 from .dynamics import IndependentReach, CudaReach
 from .robot import chain
@@ -59,44 +59,52 @@ def run(out,dof=3,updates=240,seed=7,mode="rust_ppo",device="auto",train=None,
             raise ValueError("joint order mismatch")
         d=len(env.q)
         horizon=32
-        trainer=RustPpo(d,n,horizon,seed)
+        if gpu_actor:
+            trainer=CudaPpo(env.batch._batch if contacts else env.batch,horizon,seed)
+        else:
+            trainer=RustPpo(d,n,horizon,seed)
         course=ReachCurriculum(n,d,len(paths),seed) if curriculum else None
         rng=np.random.default_rng(seed)
         targets=np.random.default_rng(seed+10000).uniform(-.7,.7,(n,d))
         history=[]
         transfer={}
-        def collect(sim,controller,goals,drive,std=0.):
-            sim.reset(goals)
-            batch=sim.batch._batch if contacts else sim.batch
+        def collect(sim,controller,goals,drive,std=0.,rate=None):
             if drive is not None:
                 drive=tuple(np.asarray(x).ravel().tolist() for x in drive)
+            if gpu_actor and controller is trainer:
+                targets=np.asarray(goals,dtype="f")
+                if targets.shape!=(n,d):
+                    raise ValueError("targets")
+                reward,tail,_,loss,upload,download=trainer.train(
+                    sim.center.tolist(),sim.scale.tolist(),targets.ravel().tolist(),
+                    sim.decimation,std,rate,drive,isolated=True)
+                transfer.update(mode="cuda_resident_ppo",upload_bytes=upload,
+                                download_bytes=download,control_step_transfers=0,
+                                trajectory_bytes=0,optimizer_bytes=0,frame_bytes=0,horizon=horizon)
+                return reward,tail,loss
+            sim.reset(goals)
+            batch=sim.batch._batch if contacts else sim.batch
             args=(batch,controller,sim.center.tolist(),sim.scale.tolist(),
                   sim.goal.ravel().tolist(),sim.decimation,horizon,std,drive)
             if gpu_actor:
-                reward,tail,pos,upload,download,_=actor_rollout(*args)
-                if controller is trainer:
-                    transfer.update(mode="cuda_actor",upload_bytes=upload,download_bytes=download,
-                                    control_step_transfers=0,horizon=horizon)
-                return reward,tail,pos
-            return tracking_rollout(*args,not host_exchange)
+                return actor_rollout(*args)[:3]
+            reward,tail,pos=tracking_rollout(*args,not host_exchange)
+            return reward,tail,trainer.update(rate) if controller is trainer else pos
 
         def evaluate(policy,drive=None):
             _,tail,positions=collect(test,policy,targets,drive)
             held=np.frombuffer(bytes(tail),dtype="u1").reshape(5,n).all(axis=0)
             final=np.asarray(positions).reshape(n,d)
             return dict(held5=int(held.sum()),mae=float(abs(final-targets).mean()))
-        def optimize(rate):
-            if gpu_actor:
-                batch=env.batch._batch if contacts else env.batch
-                return trainer.update_cuda(batch,rate)
-            return trainer.update(rate)
-
         init=RustPolicy(trainer.checkpoint())
         before=evaluate(init)
         if course:
             _,gain,bias=course.stress()
             stress=gain,bias
             stress_before=evaluate(init,stress)
+        if gpu_actor:
+            # Before-evaluation may have used the very same batch.
+            env.reset(targets)
         for k in range(updates):
             drive=None
             if course:
@@ -105,17 +113,18 @@ def run(out,dof=3,updates=240,seed=7,mode="rust_ppo",device="auto",train=None,
                 drive=gain,bias
             else:
                 goals=rng.uniform(-.7,.7,(n,d))
-            reward,tail,_=collect(env,trainer,goals,drive,.32*(1-.85*k/updates))
+            reward,tail,loss=collect(env,trainer,goals,drive,.32*(1-.85*k/updates),
+                                     .003*(1-.9*k/updates))
             if course:
                 wins=course.finish(bytes(tail))
                 history.append(dict(round=k+1,levels=levels,held5=wins,timeouts=n-sum(wins),next_levels=course.levels))
             stats=dict(zip(("policy_loss","value_loss","approx_kl","clip_fraction"),
-                           optimize(.003*(1-.9*k/updates))))
+                           loss))
             write(out/"progress.json",dict(done=k+1,total=updates,reward=reward,**stats))
         raw=trainer.checkpoint()
         write(out/"policy.emb",raw)
         saved=RustPolicy((out/"policy.emb").read_bytes())
-        result=dict(algorithm=mode,optimizer="rust-adam",rollout="rust",seed=seed,device="cpu",worlds=n,
+        result=dict(algorithm=mode,optimizer="rust-adam",rollout="rust",seed=seed,device="cuda" if gpu_actor else "cpu",worlds=n,
                     dof=d,updates=updates,steps=n*horizon*updates,eval_worlds=n,
                     before=before,after=evaluate(saved),loss=stats,contacts=contacts,
                     eval_sha256=inputs[evaluation],policy_sha256=sha256(raw).hexdigest(),

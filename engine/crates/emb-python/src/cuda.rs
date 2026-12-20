@@ -17,6 +17,7 @@ const PTX: &str = include_str!(concat!(env!("OUT_DIR"), "/device.ptx"));
 pub const COMPILED: bool = !PTX.is_empty();
 #[path = "actor.rs"]
 mod actor;
+pub use actor::CudaPpo;
 #[path = "compact.rs"]
 mod compact;
 #[path = "resident.rs"]
@@ -86,7 +87,8 @@ struct Device {
     function: Handle,
     gather_fn: Handle,
     actor_fn: Handle,
-    actor_capacity: [usize; 4],
+    actor_capacity: [usize; 5],
+    learner: std::sync::Weak<()>,
     name: String,
     buffers: [Pointer; 12],
     stride: u32,
@@ -132,7 +134,8 @@ impl Device {
                 function: null_mut(),
                 gather_fn: null_mut(),
                 actor_fn: null_mut(),
-                actor_capacity: [0; 4],
+                actor_capacity: [0; 5],
+                learner: std::sync::Weak::new(),
                 name,
                 buffers: [0; 12],
                 stride,

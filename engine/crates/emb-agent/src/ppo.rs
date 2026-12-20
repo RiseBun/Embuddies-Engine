@@ -720,3 +720,82 @@ fn device_retry_is_transactional() {
     assert_eq!(before, trainer.policy().encode());
     trainer.update(0.001).unwrap();
 }
+
+/// Host metadata for a device-resident learner. The caller stages the next
+/// plan on a clone and commits only after all kernels and copies succeed.
+#[derive(Clone)]
+pub struct Schedule {
+    pub worlds: usize,
+    pub dof: usize,
+    pub horizon: usize,
+    pub step: i32,
+    rng: Rng,
+}
+impl Schedule {
+    pub fn new(dof: usize, worlds: usize, horizon: usize, seed: u64) -> Result<(Self, Vec<f64>)> {
+        if !(1..=12).contains(&dof) || horizon < 5 {
+            return Err("invalid resident PPO shape");
+        }
+        let t = Ppo::new(dof, worlds, horizon, seed)?.learner;
+        let mut bank = vec![0.; 4];
+        bank.extend_from_slice(&t.actor.0.w);
+        bank.extend_from_slice(&t.critic.w);
+        bank.resize(4 + 3 * (bank.len() - 4), 0.);
+        Ok((
+            Self {
+                worlds,
+                dof,
+                horizon,
+                step: 0,
+                rng: t.rng,
+            },
+            bank,
+        ))
+    }
+    pub fn advance(&mut self) -> Result<(u64, Vec<u32>)> {
+        let n = self.worlds * self.horizon;
+        self.step = self
+            .step
+            .checked_add((4 * n.div_ceil(256.max(2 * self.worlds))) as i32)
+            .ok_or("Adam step overflow")?;
+        let seed = self.rng.0;
+        self.rng.0 =
+            seed.wrapping_add(0x9e3779b97f4a7c15u64.wrapping_mul((2 * n * self.dof) as u64));
+        let mut order: Vec<_> = (0..n as u32).collect();
+        let mut indices = Vec::with_capacity(4 * n);
+        for _ in 0..4 {
+            for i in (1..n).rev() {
+                let j = (self.rng.uniform() * (i + 1) as f64) as usize;
+                order.swap(i, j);
+            }
+            indices.extend_from_slice(&order);
+        }
+        Ok((seed, indices))
+    }
+}
+#[cfg(test)]
+#[test]
+fn resident_schedule_matches_sequential_rng() {
+    let (mut schedule, bank) = Schedule::new(3, 17, 19, 7).unwrap();
+    let mut learner = Ppo::new(3, 17, 19, 7).unwrap();
+    let n = 17 * 19;
+    for _ in 0..2 {
+        let (seed, indices) = schedule.advance().unwrap();
+        assert_eq!(seed, learner.learner.rng.0);
+        for _ in 0..19 {
+            learner.act(&[0.; 153], 0.2).unwrap();
+            learner.reward(&[0.; 17]).unwrap();
+        }
+        learner
+            .update_device(0.003, |data, m, _, _, _, _, _| {
+                assert_eq!(&data[..m], &bank);
+                assert!(data[data.len() - 4 * n..]
+                    .iter()
+                    .zip(indices)
+                    .all(|(&x, i)| x == i as f64));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(schedule.step, learner.learner.pi_opt.step);
+    }
+}

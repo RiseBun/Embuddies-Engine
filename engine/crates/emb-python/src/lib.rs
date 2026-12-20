@@ -211,6 +211,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(curriculum::score_reach, m)?)?;
     m.add_function(wrap_pyfunction!(decode_mesh, m)?)?;
     m.add_class::<ppo::RustPpo>()?;
+    m.add_class::<cuda::CudaPpo>()?;
     m.add_function(wrap_pyfunction!(ppo::tracking_rollout,m)?)?;
     m.add_function(wrap_pyfunction!(ppo::actor_rollout,m)?)?;
     m.add_class::<ppo::RustPolicy>()?;

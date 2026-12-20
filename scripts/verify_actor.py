@@ -151,5 +151,6 @@ if __name__=="__main__":
     train=run(folder/"train",worlds=16,updates=240,contacts=True,cuda_physics=True,device="cuda",seed=7)
     assert train["after"]["mae"]<train["before"]["mae"]
     assert train["optimizer_device"]==train["policy_device"]=="cuda" and train["exchange"]=="horizon"
+    assert train["tracking_transfer"]["mode"]=="cuda_resident_ppo"
     (folder/"summary.json").write_text(json.dumps(dict(checks=checks,speed=speed,train=train),indent=2))
     print("ACTOR_OK",train["before"],train["after"])

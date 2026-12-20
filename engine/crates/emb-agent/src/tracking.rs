@@ -25,7 +25,7 @@ pub enum Controller<'a> {
     Eval(&'a Policy),
 }
 impl Task {
-    pub(crate) fn validate(&self, n: usize, d: usize) -> Result<(), &'static str> {
+    pub fn validate(&self, n: usize, d: usize) -> Result<(), &'static str> {
         let valid = |x: &[f64], count| x.len() == count && x.iter().all(|v| v.is_finite());
         if !(1..=4096).contains(&n)
             || !(1..=64).contains(&d)

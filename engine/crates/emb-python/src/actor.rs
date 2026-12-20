@@ -7,6 +7,10 @@ const SPARE: usize = 6;
 const PARAMS: usize = 7;
 const HISTORY: usize = 8;
 const TEMP: usize = 9;
+const UPDATE: usize = 10;
+#[path = "training.rs"]
+mod training;
+pub use training::CudaPpo;
 
 pub(crate) struct ResultRow {
     pub summary: Summary,
@@ -76,26 +80,13 @@ impl Device {
         let download = (history.len() + end.len()) * 8;
         let _guard = self.enter()?;
         let api = self.api.clone();
+        self.reserve_sampling(
+            upload,
+            pending.history_len() * 8,
+            n * 256 * 8,
+            state.len() * 8,
+        )?;
         unsafe {
-            if self.actor_fn.is_null() {
-                let mut handle = null_mut();
-                api.check(
-                    (api.cuModuleGetFunction)(&mut handle, self.module, c"actor_step".as_ptr()),
-                    "resolve actor kernel",
-                )?;
-                self.actor_fn = handle;
-            }
-            if self.buffers[SPARE] == 0 {
-                let mut p = 0;
-                api.check(
-                    (api.cuMemAlloc_v2)(&mut p, state.len() * 8),
-                    "reserve rollout frame",
-                )?;
-                self.buffers[SPARE] = p;
-            }
-            self.reserve_actor(PARAMS, upload)?;
-            self.reserve_actor(HISTORY, pending.history_len() * 8)?;
-            self.reserve_actor(TEMP, n * 256 * 8)?;
             api.check(
                 (api.cuMemcpyHtoD_v2)(
                     self.buffers[PARAMS],
@@ -109,49 +100,8 @@ impl Device {
         // any driver or validation failure, including a failed final download.
         let initial = self.buffers;
         let result = (|| -> ResultD<Summary> {
-            let count = n as u32;
-            let dof = d as u32;
-            let width = stride as u32;
-            let horizon = task.horizon as u32;
-            let std = pending.std();
-            macro_rules! args {($($v:expr),*)=>{[ $(std::ptr::addr_of!($v).cast_mut().cast::<c_void>()),* ]}}
+            self.sample(n, d, stride, task, pending.std(), dt, reduce)?;
             unsafe {
-                for t in 0..=horizon {
-                    let a = &self.buffers;
-                    for phase in 0u32..if t < horizon { 4 } else { 1 } {
-                        let phase = if reduce && t == horizon { 4 } else { phase };
-                        let hidden = phase == 1 || phase == 2;
-                        let threads = if hidden && std == 0. { 64 } else { 128 };
-                        let blocks = if hidden { count } else { count.div_ceil(128) };
-                        let mut params = args![
-                            a[1], a[3], a[PARAMS], a[HISTORY], a[TEMP], count, dof, width, t, std,
-                            phase
-                        ];
-                        api.check(
-                            (api.cuLaunchKernel)(
-                                self.actor_fn,
-                                blocks,
-                                1,
-                                1,
-                                threads,
-                                1,
-                                1,
-                                0,
-                                null_mut(),
-                                params.as_mut_ptr(),
-                                null_mut(),
-                            ),
-                            "launch actor",
-                        )?;
-                    }
-                    if t < horizon {
-                        self.launch_candidate(count, dof, task.steps as u32, dt)?;
-                        self.buffers.swap(1, 2);
-                        if t == 0 {
-                            self.buffers.swap(2, SPARE);
-                        }
-                    }
-                }
                 api.check(
                     (api.cuMemcpyDtoH_v2)(
                         history.as_mut_ptr().cast(),
@@ -240,17 +190,42 @@ impl Device {
         lanes: usize,
         d: usize,
         std: f64,
+        step: i32,
+        lr: f64,
+    ) -> ResultD<()> {
+        self.reserve_update(output, n, lanes, d)?;
+        let ptr = self.buffers[UPDATE];
+        let api = self.api.clone();
+        unsafe {
+            api.check(
+                (api.cuMemcpyHtoD_v2)(ptr, data.as_ptr().cast(), std::mem::size_of_val(data)),
+                "upload optimizer",
+            )?;
+            self.dispatch_update(n, lanes, d, std, step, lr)?;
+            api.check(
+                (api.cuMemcpyDtoH_v2)(data.as_mut_ptr().cast(), ptr, output * 8),
+                "download optimizer",
+            )
+        }
+    }
+
+    fn reserve_update(&mut self, output: usize, n: usize, lanes: usize, d: usize) -> ResultD<()> {
+        let count = (output - 4) / 3;
+        let batch = 256.max(2 * lanes).min(n);
+        let words = output + n * (4 * d + 7) + 2 * n + 258 + batch * (4 * d + 517) + count * 17;
+        self.reserve_actor(UPDATE, words * 8)
+    }
+    fn dispatch_update(
+        &self,
+        n: usize,
+        lanes: usize,
+        d: usize,
+        std: f64,
         mut step: i32,
         lr: f64,
     ) -> ResultD<()> {
-        // Slots 7..=10 are private to this actor-capable batch. A resident
-        // tensor environment constructs its own separate Device.
-        const UPDATE: usize = 10;
-        let count = (output - 4) / 3;
+        let count = 2 * ((3 * d + 1) * 64 + 65 * 64) + 65 * (d + 1);
         let batch = 256.max(2 * lanes).min(n);
-        // advantages + returns, reduction, per-sample activations, gradients + 16 splits
-        let words = data.len() + 2 * n + 258 + batch * (4 * d + 517) + count * 17;
-        self.reserve_actor(UPDATE, words * 8)?;
         let api = &self.api;
         let ptr = self.buffers[UPDATE];
         let mut kernel = null_mut();
@@ -258,10 +233,6 @@ impl Device {
             api.check(
                 (api.cuModuleGetFunction)(&mut kernel, self.module, c"ppo_step".as_ptr()),
                 "load PPO",
-            )?;
-            api.check(
-                (api.cuMemcpyHtoD_v2)(ptr, data.as_ptr().cast(), std::mem::size_of_val(data)),
-                "upload optimizer",
             )?;
             let (samples, worlds, dof) = (n as u32, lanes as u32, d as u32);
             let launch = |phase: u32,
@@ -323,13 +294,97 @@ impl Device {
                     }
                 }
             }
-            api.check(
-                (api.cuMemcpyDtoH_v2)(data.as_mut_ptr().cast(), ptr, output * 8),
-                "download optimizer",
-            )
         }
+        Ok(())
+    }
+    fn reserve_sampling(
+        &mut self,
+        params: usize,
+        history: usize,
+        scratch: usize,
+        frame: usize,
+    ) -> ResultD<()> {
+        let api = self.api.clone();
+        unsafe {
+            if self.actor_fn.is_null() {
+                let mut handle = null_mut();
+                api.check(
+                    (api.cuModuleGetFunction)(&mut handle, self.module, c"actor_step".as_ptr()),
+                    "resolve actor kernel",
+                )?;
+                self.actor_fn = handle;
+            }
+            if self.buffers[SPARE] == 0 {
+                let mut p = 0;
+                api.check((api.cuMemAlloc_v2)(&mut p, frame), "reserve rollout frame")?;
+                self.buffers[SPARE] = p;
+            }
+            self.reserve_actor(PARAMS, params)?;
+            self.reserve_actor(HISTORY, history)?;
+            self.reserve_actor(TEMP, scratch)?;
+        }
+        Ok(())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn sample(
+        &mut self,
+        n: usize,
+        d: usize,
+        stride: usize,
+        task: &Task,
+        std: f64,
+        dt: f64,
+        reduce: bool,
+    ) -> ResultD<()> {
+        let api = self.api.clone();
+        let count = n as u32;
+        let dof = d as u32;
+        let width = stride as u32;
+        let horizon = task.horizon as u32;
+
+        macro_rules! args {($($v:expr),*)=>{[ $(std::ptr::addr_of!($v).cast_mut().cast::<c_void>()),* ]}}
+        unsafe {
+            for t in 0..=horizon {
+                let a = &self.buffers;
+                for phase in 0u32..if t < horizon { 4 } else { 1 } {
+                    let phase = if reduce && t == horizon { 4 } else { phase };
+                    let hidden = phase == 1 || phase == 2;
+                    let threads = if hidden && std == 0. { 64 } else { 128 };
+                    let blocks = if hidden { count } else { count.div_ceil(128) };
+                    let mut params = args![
+                        a[1], a[3], a[PARAMS], a[HISTORY], a[TEMP], count, dof, width, t, std,
+                        phase
+                    ];
+                    api.check(
+                        (api.cuLaunchKernel)(
+                            self.actor_fn,
+                            blocks,
+                            1,
+                            1,
+                            threads,
+                            1,
+                            1,
+                            0,
+                            null_mut(),
+                            params.as_mut_ptr(),
+                            null_mut(),
+                        ),
+                        "launch actor",
+                    )?;
+                }
+                if t < horizon {
+                    self.launch_candidate(count, dof, task.steps as u32, dt)?;
+                    self.buffers.swap(1, 2);
+                    if t == 0 {
+                        self.buffers.swap(2, SPARE);
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }
+
 macro_rules! learner {
     ($batch:ty) => {
         impl $batch {

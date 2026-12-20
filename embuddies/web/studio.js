@@ -387,7 +387,7 @@ function job(j){
  const bar=el('progress');bar.max=j.total||1;if(j.done)bar.value=j.done;
  area.append(el('p',tag+(j.done?'更新 '+j.done+' / '+j.total+' · 平均奖励 '+num(j.reward):'正在启动训练…')),bar)
  }else if(j.report){
- const r=j.report;if(r.physics==='emb-cuda')area.append(el('p','Rust CUDA · '+r.physics_device+(r.contacts?' · 接触':' · 无接触')+(r.exchange==='horizon'?(r.optimizer_device==='cuda'?' · GPU 推理与更新':' · GPU 推理 / CPU 更新'):r.exchange==='resident'?' · 显存交互':r.exchange==='host'?' · 主机交互':'')));area.append(el('p',tag+r.algorithm.toUpperCase()+' · '+r.after.held5+'/'+r.eval_worlds+' 达标 · MAE '+num(r.after.mae)));
+ const r=j.report;if(r.physics==='emb-cuda')area.append(el('p','Rust CUDA · '+r.physics_device+(r.contacts?' · 接触':' · 无接触')+(r.exchange==='horizon'?(r.tracking_transfer?.mode==='cuda_resident_ppo'?' · GPU 常驻训练':r.optimizer_device==='cuda'?' · GPU 推理与更新':' · GPU 推理 / CPU 更新'):r.exchange==='resident'?' · 显存交互':r.exchange==='host'?' · 主机交互':'')));area.append(el('p',tag+r.algorithm.toUpperCase()+' · '+r.after.held5+'/'+r.eval_worlds+' 达标 · MAE '+num(r.after.mae)));
  if(r.curriculum){const c=r.curriculum;area.append(el('p','课程等级 '+c.levels.join(' / ')+'（最高 8）'),el('p','驱动扰动 · '+c.stress_after.held5+'/'+r.eval_worlds+' 达标 · MAE '+num(c.stress_after.mae)))}
  if(j.version===S.key)S.paired=!!r.paired;
  if(r.paired){
