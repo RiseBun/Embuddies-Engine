@@ -21,6 +21,21 @@ class Observation:
 
 
 @dataclass(frozen=True)
+class ControlInterval:
+    """Per-part world-space N s and zero-based first substep in World.labels order."""
+    end: Observation
+    impulse: tuple
+    first: tuple
+    active_steps: tuple
+
+    def arrays(self):
+        import numpy as np
+        return dict(part_impulse=np.asarray(self.impulse, dtype=float).reshape(-1, 3),
+                    part_first=np.asarray([-1 if x is None else x for x in self.first], dtype=np.int32),
+                    part_steps=np.asarray(self.active_steps, dtype=np.int32))
+
+
+@dataclass(frozen=True)
 class Snapshot:
     physics: object
     controller: dict
@@ -332,6 +347,22 @@ class World:
                     raise ValueError("joint effort requires the native backend")
                 return self._record("step",self._native.step(*args,effort=effort))
             return self._record("step",self._native.step(*args))
+
+    def control_interval(self, action, steps, *, effort=None, epoch=None, until=2**64 - 1):
+        """Hold one command atomically for 1..100000 ticks. Log only its endpoint.
+
+        The deadline includes the start tick of the last substep. This call
+        releases the GIL but serializes writes to this world until completion.
+        """
+        if self.backend != "rust" or type(steps) is not int or not 1 <= steps <= 100000:
+            raise ValueError("expected a native control interval of 1..100000 ticks")
+        with self.lock:
+            frame, rows = self._native.control_interval(
+                action, steps, self._epoch if epoch is None else epoch, until, effort)
+            end = self._record("control_interval", frame)
+            return ControlInterval(end, tuple(tuple(x) for x, _, _ in rows),
+                                   tuple(first for _, first, _ in rows),
+                                   tuple(count for _, _, count in rows))
 
     def pause(self, paused=True):
         with self.lock:

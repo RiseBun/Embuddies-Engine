@@ -52,6 +52,29 @@ python REPO/scripts/audit_family.py linear.h5
 - 每个 data/demo_i 含实际复位后的 scene.json、关节与刚体顺序、T 条动作和 T+1 条状态。contact_force 是最后一个物理子步各刚体所受的合接触力。默认记录 160×120 的 RGB、深度、零件编号、法线及相机参数，可用 --no-render 关闭。audit_family.py 重建每轮环境，逐帧比对状态和图像。
 - Rust 负责随机参数、碰撞、物理步进和成像。Python 负责场景装配、策略、课程调度及 HDF5 写入。此采集器按轮串行执行，未使用 GPU 批量训练器。位置跟踪成功不代表抓取成功或真机精度。
 
+## 控制周期与短时接触
+
+原生 CPU 世界支持一次提交多个物理步。用同一位置目标保持 10 步，按需传入 effort 叠加驱动力或力矩。
+
+```python
+from embuddies import World
+
+w = World.load("examples/linear.json")
+try:
+    start = w.observe()
+    span = w.control_interval([0.27], 10, epoch=start.epoch, until=start.tick + 9)
+    for part, impulse, first, count in zip(w.labels, span.impulse, span.first, span.active_steps):
+        print(part, impulse, first, count)
+    print(span.end.tick)
+finally:
+    w.close()
+```
+
+- steps 取 1 到 100000。until 是最后允许启动子步的 tick，整个周期必须有效。Rust 在提交前检查暂停、版本和截止时间。模拟失败不会提交中间状态。成功会使旧的分支决策失效。计算时释放 Python GIL，同一世界的写入仍串行。只有末状态写入事件流。需要逐步干预时应缩短周期或直接用 step。
+- impulse 是世界坐标系下作用在每个零件上的接触冲量向量，单位 N·s。平均接触力可用冲量除以周期秒数。相反方向的冲量会抵消。active_steps 统计求解器有接触记录的不同子步数，同一个子步的多点接触只计一次，零冲量接触也计入。first 从 0 开始，无接触时为 None。首次检测所在步的结束时间等于起始时间加 (first + 1) × timestep。
+- record、Studio 原生轨迹导出和 collect 额外保存 part_impulse、part_steps、part_first，顺序见 interval_parts 属性，无接触偏移记为 -1。record 每行描述该动作，collect 的第 i+1 行观测描述第 i 个动作，第 0 行为无历史的复位状态。contact_force 仍指最后一个物理子步。原先的单步读取和 MuJoCo 参考采集不变。
+- 在安装原生包的环境中运行 `python REPO/scripts/audit_control.py control.json` 可复现滑出台面的瞬时接触，并测量 1600 步滑台运动中逐步调用与周期提交的耗时。每项预热一次，交错执行五次取中位数，检查关节和自由体终态完全相同。仅计算物理和接口开销，不含图像、策略与磁盘。单步周期有额外统计开销。
+
 ## MuJoCo 对照流程
 
 在 Linux、Python 3.12、Rust 1.88、C 编译器及可用 EGL 环境中运行。以下为源码工作流。CPU 物理接口按 MuJoCo 3.3.1 双精度头文件编译，不能加载 Warp 环境的动态库。

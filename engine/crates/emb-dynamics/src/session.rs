@@ -51,6 +51,29 @@ impl Session {
         }
         self.world.advance_drive(action, effort, 1)
     }
+    /// The deadline is inclusive for the tick at which a substep starts.
+    pub fn control_interval(
+        &mut self,
+        u: &[f64],
+        effort: Option<&[f64]>,
+        steps: usize,
+        epoch: u64,
+        until: u64,
+    ) -> Result<Vec<crate::contact::PartInterval>, &'static str> {
+        if !(1..=100000).contains(&steps) {
+            return Err("invalid control interval");
+        }
+        let end = self
+            .world
+            .state
+            .tick
+            .checked_add(steps as u64)
+            .ok_or("tick overflow")?;
+        if self.paused || epoch != self.epoch || end - 1 > until {
+            return Err("paused or stale action");
+        }
+        self.world.control_interval(u, effort, steps)
+    }
     pub fn snapshot(&self) -> Snapshot {
         Snapshot {
             identity: self.identity.clone(),

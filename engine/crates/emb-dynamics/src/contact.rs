@@ -214,6 +214,35 @@ pub struct Mount {
     pub offset: V,
     pub quat: [f64; 4],
 }
+/// Per authored part, in world axes. Offset zero is the first completed substep.
+/// Contact time counts solver manifolds, including zero-impulse contacts.
+#[cfg(not(target_arch = "nvptx64"))]
+#[derive(Clone, Debug, Default)]
+pub struct PartInterval {
+    pub impulse: [f64; 3],
+    pub first: Option<u32>,
+    pub active_steps: u32,
+    last: Option<u32>,
+}
+
+#[cfg(not(target_arch = "nvptx64"))]
+impl PartInterval {
+    fn add(&mut self, step: u32, impulse: [f64; 3], sign: f64) -> Result<(), &'static str> {
+        self.first.get_or_insert(step);
+        if self.last != Some(step) {
+            self.active_steps += 1;
+            self.last = Some(step);
+        }
+        for (sum, x) in self.impulse.iter_mut().zip(impulse) {
+            *sum += sign * x;
+            if !sum.is_finite() {
+                return Err("contact integral overflow");
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(not(target_arch = "nvptx64"))]
 type SceneList<T, const N: usize = MAX_COLLIDERS> = Vec<T>;
 #[cfg(not(target_arch = "nvptx64"))]
@@ -579,6 +608,37 @@ impl World {
         loads: &[Wrench],
         steps: usize,
     ) -> Result<(), &'static str> {
+        self.advance_measured(u, effort, loads, steps, |_| Ok(()))
+    }
+
+    /// Integrate once, preserving impulses from transients between camera frames.
+    pub fn control_interval(
+        &mut self,
+        u: &[f64],
+        effort: Option<&[f64]>,
+        steps: usize,
+    ) -> Result<Vec<PartInterval>, &'static str> {
+        let mut parts = vec![PartInterval::default(); self.part_count()];
+        let mut offset = 0;
+        self.advance_measured(u, effort, &[], steps, |hits| {
+            for c in hits {
+                parts[c.a].add(offset, c.impulse, -1.)?;
+                parts[c.b].add(offset, c.impulse, 1.)?;
+            }
+            offset += 1;
+            Ok(())
+        })?;
+        Ok(parts)
+    }
+
+    fn advance_measured(
+        &mut self,
+        u: &[f64],
+        effort: Option<&[f64]>,
+        loads: &[Wrench],
+        steps: usize,
+        mut sample: impl FnMut(&[Contact]) -> Result<(), &'static str>,
+    ) -> Result<(), &'static str> {
         if !loads.is_empty()
             && (loads.len() != self.bodies.len()
                 || loads.iter().zip(&self.bodies).any(|(w, b)| {
@@ -612,7 +672,7 @@ impl World {
                 &mut shapes,
                 &mut constraints,
             )?;
-            Ok(())
+            sample(&contacts)
         })?;
         self.bodies = bodies;
         self.contacts = contacts;
@@ -1374,6 +1434,17 @@ include!("tactile_device.rs");
 #[cfg(test)]
 mod rotation_tests {
     use super::*;
+
+    #[test]
+    fn interval_counts_distinct_steps_and_sums_manifold_points() {
+        let mut part = PartInterval::default();
+        part.add(3, [1., 2., 3.], 1.).unwrap();
+        part.add(3, [1., 1., 0.], -1.).unwrap();
+        part.add(8, [0., -1., 0.], 1.).unwrap();
+        assert_eq!(part.first, Some(3));
+        assert_eq!(part.active_steps, 2);
+        assert_eq!(part.impulse, [0., 0., 3.]);
+    }
 
     fn eccentric() -> Body {
         Body {

@@ -80,7 +80,7 @@ class Environment:
 class NativeEnvironment:
     """Position goals in Rust joint order. No implicit floor or MJCF conversion."""
     def __init__(self, scene, seed, level):
-        from . import World
+        from . import ControlInterval, World
         self.scene = scene
         self.seed, self.level, self.n = seed, level, 0
         self.task = task = scene["task"]
@@ -109,7 +109,12 @@ class NativeEnvironment:
             raise ValueError("one goal per driven joint")
         self.lo, self.hi = np.asarray(self.limits).T
         self.validate(self.goal)
+        if self.decimation > 100000:
+            raise ValueError("decimation exceeds native control interval")
         self.world = World.load(scene, backend="rust")
+        parts = len(self.world.labels)
+        self.interval = ControlInterval(self.world.observe(), ((0., 0., 0.),)*parts,
+                                        (None,)*parts, (0,)*parts)
         try:
             depth = self.world.initial_penetration()
             if not np.isfinite(depth) or depth > 1e-5:
@@ -131,6 +136,7 @@ class NativeEnvironment:
             forces[self.ids[hit["b"][0]]] += hit["force"]
         state = dict(qpos=x.qpos, qvel=x.qvel, tick=x.tick, time=x.time,
                      contact_force=forces, ncon=len(hits))
+        state.update(self.interval.arrays())
         if renderer:
             frame = self.world.render(width=160, height=120)
             if frame["tick"] != x.tick:
@@ -143,8 +149,8 @@ class NativeEnvironment:
     def step(self, u):
         u = np.asarray(u, dtype=float)
         self.validate(u)
-        for _ in range(self.decimation):
-            x = self.world.step(u.tolist())
+        self.interval = self.world.control_interval(u.tolist(), self.decimation)
+        x = self.interval.end
         self.n += 1
         error = (x.qpos[:len(u)] - self.goal) / np.maximum(np.abs(self.goal), 1e-6)
         return (-float(np.linalg.norm(error)), bool(np.max(abs(error)) <= self.task["tolerance"]),
@@ -261,6 +267,8 @@ def collect(
                     index = i % len(sources)
                     env = NativeEnvironment(json.loads(sources[index]), seed + i, level)
                     try:
+                        group.attrs.update(interval_parts=json.dumps(env.world.labels),
+                                           impulse_units="N s", interval_steps=env.decimation)
                         group.attrs.update(world_index=index, joints=json.dumps(env.world.joints),
                                            bodies=json.dumps(list(env.ids)),
                                            free_bodies=json.dumps(env.world.free_bodies))

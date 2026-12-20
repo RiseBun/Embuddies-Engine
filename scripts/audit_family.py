@@ -20,9 +20,27 @@ def audit(path):
                 n = len(demo["actions"])
                 assert all(len(field) == n+1 for field in obs.values())
                 for i in range(n+1):
+                    sums = np.zeros((len(world.labels), 3))
+                    first = np.full(len(world.labels), -1)
+                    active = np.zeros(len(world.labels), dtype=int)
                     if i:
-                        for _ in range(scene["task"].get("decimation", 10)):
+                        for j in range(scene["task"].get("decimation", 10)):
                             world.step(demo["actions"][i-1].tolist())
+                            touched = set()
+                            for hit in world.contacts():
+                                for key, sign in (("a", -1), ("b", 1)):
+                                    part = world.labels.index(hit[key])
+                                    sums[part] += sign*np.asarray(hit["impulse"])
+                                    touched.add(part)
+                            for part in touched:
+                                if first[part] < 0:
+                                    first[part] = j
+                                active[part] += 1
+                    if "interval_parts" in demo.attrs:
+                        assert json.loads(demo.attrs["interval_parts"]) == list(map(list, world.labels))
+                        np.testing.assert_array_equal(obs["part_impulse"][i], sums)
+                        np.testing.assert_array_equal(obs["part_first"][i], first)
+                        np.testing.assert_array_equal(obs["part_steps"][i], active)
                     x = world.observe()
                     assert x.tick == obs["tick"][i]
                     for k in ("qpos", "qvel"):

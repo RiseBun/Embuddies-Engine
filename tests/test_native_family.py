@@ -30,6 +30,67 @@ class Family(unittest.TestCase):
         self.batch = self.root / "batch"
         self.out = self.root / "episodes.h5"
 
+    def test_transient(self):
+        s = scene()
+        s["bodies"][2].update(pos=[.4, 0, .05], velocity=[1.5, 0, 0])
+        w = World.load(s)
+        self.addCleanup(w.close)
+        snap = w.snapshot()
+        span = w.control_interval([.1], 80, until=79, effort=[.03])
+        self.assertFalse(w.contacts())
+        self.assertGreater(span.impulse[2][2], 0)
+        self.assertTrue(0 < span.active_steps[2] < 80)
+        self.assertEqual(span.first[0], None)
+        w.restore(snap)
+        total = np.zeros((3,3))
+        active = []
+        for i in range(80):
+            end = w.step([.1], effort=[.03])
+            if w.contacts():
+                active.append(i)
+            for c in w.contacts():
+                total[w.labels.index(c["a"])] -= c["impulse"]
+                total[w.labels.index(c["b"])] += c["impulse"]
+        self.assertEqual(span.first[2], min(active))
+        self.assertEqual(span.active_steps[2], len(active))
+        np.testing.assert_array_equal(span.impulse, total)
+        self.assertEqual(span.end.qpos, end.qpos)
+        self.assertEqual(span.end.qvel, end.qvel)
+        from embuddies.record import record
+        record(s, [[.1]], self.out, stride=80, efforts=[[.03]])
+        with h5py.File(self.out) as f:
+            np.testing.assert_array_equal(f["part_impulse"][0], total)
+            self.assertEqual(f["part_first"][0,2], min(active))
+            self.assertEqual(f["part_steps"][0,2], len(active))
+            self.assertFalse(f["contact_force"][0].any())
+
+    def test_interval_guards(self):
+        w = World.load(scene())
+        self.addCleanup(w.close)
+        snap = w.snapshot()
+        w.restore(snap)
+        start = w.observe()
+        for kwargs in (dict(until=8), dict(epoch=start.epoch-1), dict(effort=[np.nan])):
+            with self.assertRaises(ValueError):
+                w.control_interval([.1], 10, **kwargs)
+        for steps in (0, True, 100001):
+            with self.assertRaises(ValueError):
+                w.control_interval([.1], steps)
+        w.pause()
+        with self.assertRaises(ValueError):
+            w.control_interval([.1], 10)
+        w.pause(False)
+        self.assertEqual(w.observe().tick, start.tick)
+        self.assertEqual(w.observe().qpos, start.qpos)
+        with w.predict([[.1]], [[[.2]]]) as ticket:
+            with self.assertRaises(ValueError):
+                w.control_interval([.1], 10, until=8)
+            ticket.step()
+            ticket.results()
+            w.control_interval([.1], 2)
+            with self.assertRaises(ValueError):
+                ticket.commit(0)
+
     def test_replay(self):
         s = scene()
         first = generate(s, self.batch, 2, 12, backend="rust")

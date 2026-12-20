@@ -1,5 +1,5 @@
 //! Canonical coordinates for the native runtime, snapshots and predictors.
-pub use emb_dynamics::contact::World;
+pub use emb_dynamics::contact::{PartInterval, World};
 pub use emb_dynamics::session::{Session, Snapshot};
 
 /// Drives first, then each free assembly's centre of mass and quaternion.

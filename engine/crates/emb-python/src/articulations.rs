@@ -634,6 +634,7 @@ pub struct Dynamics {
     dt: f64,
 }
 type Frame = (u64, u64, f64, Vec<f64>, Vec<f64>);
+type Interval = (Frame, Vec<([f64; 3], Option<u32>, u32)>);
 fn closed() -> PyErr {
     PyValueError::new_err("world closed")
 }
@@ -690,6 +691,30 @@ impl Dynamics {
             .drive(&action, effort.as_deref(), epoch, until)
             .map_err(PyValueError::new_err)?;
         self.observe()
+    }
+    #[pyo3(signature=(action,steps,epoch,until,effort=None))]
+    fn control_interval(
+        &mut self,
+        py: Python<'_>,
+        action: Vec<f64>,
+        steps: usize,
+        epoch: u64,
+        until: u64,
+        effort: Option<Vec<f64>>,
+    ) -> PyResult<Interval> {
+        let session = self.edit()?;
+        let parts = py
+            .allow_threads(|| {
+                session.control_interval(&action, effort.as_deref(), steps, epoch, until)
+            })
+            .map_err(PyValueError::new_err)?;
+        Ok((
+            self.observe()?,
+            parts
+                .into_iter()
+                .map(|p| (p.impulse, p.first, p.active_steps))
+                .collect(),
+        ))
     }
     fn pause(&mut self, paused: bool) -> PyResult<Frame> {
         self.edit()?.pause(paused);

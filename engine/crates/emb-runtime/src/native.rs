@@ -102,6 +102,20 @@ impl NativeRuntime {
         self.invalidate();
         Ok(())
     }
+    pub fn control_interval(
+        &mut self,
+        u: &[f64],
+        effort: Option<&[f64]>,
+        steps: usize,
+        epoch: u64,
+        until: u64,
+    ) -> ResultT<Vec<emb_world::native::PartInterval>> {
+        let parts = self
+            .session
+            .control_interval(u, effort, steps, epoch, until)?;
+        self.invalidate();
+        Ok(parts)
+    }
     pub fn restore(&mut self, s: &Snapshot) -> ResultT<()> {
         self.session.restore(s)?;
         self.invalidate();

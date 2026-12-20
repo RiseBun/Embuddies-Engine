@@ -46,6 +46,8 @@ def record(scene, actions, out, *, stride=1, width=160, height=120, efforts=None
                                               compression="lzf")
                     mesh.attrs["surface"]=json.dumps({k:v for k,v in s.items() if k!="data"})
                     mesh.attrs["sha256"]=hashlib.sha256(s["data"]).hexdigest()
+            h.attrs.update(interval_parts=json.dumps(world.labels), impulse_units="N s",
+                           interval_steps=stride)
             total = 0
             commands=((a,None) for a in actions) if efforts is None else zip(actions,efforts,strict=True)
             if efforts is not None:
@@ -83,8 +85,8 @@ def record(scene, actions, out, *, stride=1, width=160, height=120, efforts=None
                 pending.clear()
 
             for u,effort in commands:
-                for _ in range(stride):
-                    obs = world.step(u,effort=effort)
+                interval = world.control_interval(u, stride, effort=effort)
+                obs = interval.end
                 force = np.zeros((len(world.labels),3))
                 for c in world.contacts():
                     force[world.labels.index(c["a"])] -= c["force"]
@@ -95,6 +97,7 @@ def record(scene, actions, out, *, stride=1, width=160, height=120, efforts=None
                            contact_force=force,tick=np.asarray(obs.tick))
                 if efforts is not None:
                     row["effort"]=np.array(effort,dtype=float)
+                row.update(interval.arrays())
                 pending.append(row)
                 total += 1
                 if len(pending)==batch:
