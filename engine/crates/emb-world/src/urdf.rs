@@ -71,7 +71,7 @@ impl Frame {
         ))
     }
 }
-fn geometry(c: N, dir: &Path) -> R<Value> {
+fn geometry(c: N, resolve: &mut dyn FnMut(&str) -> R<Vec<u8>>) -> R<Value> {
     let g = need(c, "geometry")?;
     let mut shapes = g.children().filter(|n| n.is_element());
     let n = shapes.next().ok_or("empty collision geometry")?;
@@ -89,19 +89,12 @@ fn geometry(c: N, dir: &Path) -> R<Value> {
             if file.contains(':') || Path::new(file).is_absolute() {
                 return Err("expected relative local mesh path".into());
             }
-            let path = dir
-                .join(file)
-                .canonicalize()
-                .map_err(|e| format!("{file}: {e}"))?;
-            if !path.starts_with(dir) || !path.is_file() {
-                return Err("mesh outside robot directory".into());
-            }
-            let fmt = path
+            let fmt = Path::new(file)
                 .extension()
-                .and_then(|x| x.to_str())
+                .and_then(|e| e.to_str())
                 .ok_or("mesh extension")?
                 .to_ascii_lowercase();
-            let data = std::fs::read(path).map_err(|e| e.to_string())?;
+            let data = resolve(file)?;
             if c.has_tag_name("visual") {
                 let (vertices, faces) = asset::visual(
                     &data,
@@ -198,7 +191,50 @@ pub fn load_options(file: &Path, include_visuals: bool) -> R<String> {
     let file = file.canonicalize().map_err(|e| e.to_string())?;
     let dir = file.parent().ok_or("missing robot directory")?;
     let xml = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
-    let doc = roxmltree::Document::parse(&xml).map_err(|e| e.to_string())?;
+    parse(&xml, include_visuals, |file| {
+        let path = dir
+            .join(file)
+            .canonicalize()
+            .map_err(|e| format!("{file}: {e}"))?;
+        if !path.starts_with(dir) || !path.is_file() {
+            return Err("mesh outside robot directory".into());
+        }
+        std::fs::read(path).map_err(|e| e.to_string())
+    })
+}
+
+/// Studio accepts only explicitly supplied buffers. No file lookup or URL
+/// resolution is performed, even when the XML originated on this machine.
+pub fn from_upload(xml: &str, files: &HashMap<String, &[u8]>) -> R<String> {
+    let mut budget = 16 * 1024 * 1024usize;
+    let mut names = HashMap::new();
+    parse(xml, true, |file| {
+        if file.contains('\\') || file.split('/').any(|p| p == ".." || p.is_empty()) {
+            return Err("expected a relative mesh name without parent traversal".into());
+        }
+        let name = file.rsplit('/').next().ok_or("missing mesh name")?;
+        let key = file.trim_start_matches("./").to_owned();
+        if names
+            .insert(name.to_owned(), key.clone())
+            .is_some_and(|old| old != key)
+        {
+            return Err(format!("ambiguous mesh name: {name}"));
+        }
+        let bytes = files
+            .get(name)
+            .ok_or_else(|| format!("missing selected mesh: {name}"))?;
+        budget = budget
+            .checked_sub(bytes.len())
+            .ok_or("expanded mesh input exceeds 16 MiB")?;
+        Ok(bytes.to_vec())
+    })
+}
+fn parse(
+    xml: &str,
+    include_visuals: bool,
+    mut resolve: impl FnMut(&str) -> R<Vec<u8>>,
+) -> R<String> {
+    let doc = roxmltree::Document::parse(xml).map_err(|e| e.to_string())?;
     let robot = doc.root_element();
     if !robot.has_tag_name("robot") {
         return Err("expected URDF robot".into());
@@ -265,7 +301,7 @@ pub fn load_options(file: &Path, include_visuals: bool) -> R<String> {
             .filter(|x| x.has_tag_name("collision"))
             .enumerate()
         {
-            let mut part = geometry(c, dir).map_err(|e| format!("{name}: {e}"))?;
+            let mut part = geometry(c, &mut resolve).map_err(|e| format!("{name}: {e}"))?;
             let Frame(pos, q) = f.at(c)?;
             part["id"] = json!(format!("{name}_g{k}"));
             part["pos"] = json!(pos);
@@ -286,7 +322,8 @@ pub fn load_options(file: &Path, include_visuals: bool) -> R<String> {
             .filter(|x| include_visuals && x.has_tag_name("visual"))
             .enumerate()
         {
-            let mut shape = geometry(v, dir).map_err(|e| format!("{name} visual {k}: {e}"))?;
+            let mut shape =
+                geometry(v, &mut resolve).map_err(|e| format!("{name} visual {k}: {e}"))?;
             let Frame(pos, q) = f.at(v)?;
             let rgba = match one(v, "material")? {
                 None => [0.65, 0.68, 0.72, 1.],

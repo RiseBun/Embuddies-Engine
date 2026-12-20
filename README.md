@@ -5,9 +5,11 @@
 双击 `Embuddies.exe` 即可启动。内置的 Rust 仿真与渲染服务只监听本机随机端口，界面由系统浏览器打开。关闭启动窗口或按 Ctrl+C 结束服务。关闭网页不会自动关闭进程。默认使用 CPU，无需安装 Python、Rust 工具链、Blender、MuJoCo、Isaac Lab 或 CUDA Toolkit。
 
 - 使用“内置场景”切换双轴检测台、平行夹爪、三关节机械臂和线性滑台。设置目标后点击“应用目标并复位”，再播放或单步执行。
-- “打开场景”读取 1 MB 以内的 Engine JSON。切换场景可以撤销。使用“导出场景”保存修改。不会自动覆盖源文件。该入口不导入 .blend 或 MJCF。
+- “打开场景 / URDF”读取 16 MB 以内的 Engine JSON。也可同时选中一个固定基座 URDF（最多 1 MiB）及引用的 OBJ、二进制 STL 文件（上传合计最多 8 MiB，展开后有场景大小限制）。网格文件名须唯一，避免绝对路径、上级目录和 package://。仅处理选中的文件。导入后自动取景，双击场景树中的物体聚焦，点击“全景”查看全部。切换场景可以撤销。使用“导出场景”保存修改。不会自动覆盖源文件。该入口不导入 .blend 或 MJCF。
 - `Embuddies.exe desktop --cuda auto --open` 尝试 GPU 相机。额外指定 `--cuda-physics 0` 请求 GPU 物理求解，需兼容的 NVIDIA 驱动。无参数启动不加载 GPU 驱动。
 - `Embuddies.exe --help` 列出独立程序支持的命令。未知命令直接报错。需要 Python 扩展的研究功能可用 `python -m embuddies` 单独启动。
+
+Linux x86-64 便携包解压后执行 `./emb desktop --port 0`，使用输出的本机地址。远程机器可通过 SSH 转发该端口。源码构建可运行 `EMB_CUDA_BUILD=1 cargo build --locked --release -p emb-cli`，仅分发 `target/release/emb`。
 
 开发者可从仓库根目录用 PowerShell 运行 `./scripts/build-portable.ps1`，在 Windows x64 MSVC 目标上静态链接 C 运行库。可用 `-Cuda` 加入 GPU 内核。运行 `python scripts/audit_desktop.py <EXE路径>` 在空目录和空 PATH 下核对内置场景。构建工具和测试工具均无需分发。
 

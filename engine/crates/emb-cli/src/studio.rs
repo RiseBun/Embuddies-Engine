@@ -42,7 +42,46 @@ struct View {
     history: Vec<Vec<f64>>,
     at: usize,
 }
+fn orbit(v: &Value) -> R<Orbit> {
+    let cam = serde_json::from_value(v["cam"].clone())?;
+    Ok(if v["focus"].is_null() {
+        Orbit::new(cam)?
+    } else {
+        Orbit::focused(cam, serde_json::from_value(v["focus"].clone())?)?
+    })
+}
 impl View {
+    fn fit(&self, v: &Value) -> R<Value> {
+        let body: Option<String> = serde_json::from_value(v["body"].clone())?;
+        let mut bounds = self.t.world.part_bounds();
+        let labels = if let Some(skin) = &self.skin {
+            bounds.extend(skin.rig.surface_bounds(&self.t.world)?);
+            &skin.labels
+        } else {
+            &self.t.labels
+        };
+        if bounds.len() != labels.len() {
+            return Err("geometry label mismatch".into());
+        }
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for ((name, _), b) in labels.iter().zip(bounds) {
+            if body.as_ref().is_some_and(|id| id != name) {
+                continue;
+            }
+            for k in 0..3 {
+                lo[k] = lo[k].min(b[0][k]);
+                hi[k] = hi[k].max(b[1][k]);
+            }
+        }
+        if !lo.iter().all(|x| x.is_finite()) {
+            return Err("no geometry to frame".into());
+        }
+        let focus: [f64; 3] = std::array::from_fn(|k| 0.5 * (lo[k] + hi[k]));
+        let distance =
+            (1.8 * (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f64>().sqrt()).clamp(0.01, 100.);
+        Ok(json!({"focus":focus,"distance":distance}))
+    }
     fn new(
         raw: String,
         driver: &Driver,
@@ -123,7 +162,7 @@ impl View {
         point: Option<[f64; 2]>,
         gpu: Option<&emb_cuda::CudaCamera>,
     ) -> R<(usize, usize, Image)> {
-        let orbit = Orbit::new(serde_json::from_value(view["cam"].clone())?)?;
+        let orbit = orbit(view)?;
         let intrinsics = point.map(|uv| orbit.pixel(uv)).transpose()?;
         let mut c = orbit.camera;
         let quality = view["quality"] == true;
@@ -198,7 +237,7 @@ impl View {
         } else {
             serde_json::from_value(v["end"].clone())?
         };
-        let [point, delta] = Orbit::new(serde_json::from_value(v["cam"].clone())?)?.translate(
+        let [point, delta] = orbit(v)?.translate(
             uv,
             end,
             z,
@@ -359,6 +398,7 @@ impl Studio {
             return Err("stale state, reload".into());
         }
         match op {
+            "/fit" => return self.view.fit(v),
             "/pick" => return self.view.pick(v),
             "/seek" => {
                 let to = serde_json::from_value(v["to"].clone())?;

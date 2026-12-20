@@ -10,6 +10,66 @@ use std::{
     time::Duration,
 };
 
+// The first line describes byte lengths only. Mesh buffers are borrowed
+// from this request and cannot refer to any paths on the host.
+fn robot_upload(raw: &[u8]) -> R<Value> {
+    let offset = raw
+        .iter()
+        .take(32768)
+        .position(|&x| x == b'\n')
+        .ok_or("missing upload manifest")?;
+    let header: Value = serde_json::from_slice(&raw[..offset])?;
+    let rev = header["rev"].as_u64().ok_or("missing scene revision")?;
+    let list = header["files"].as_array().ok_or("missing upload files")?;
+    if !(1..=128).contains(&list.len()) {
+        return Err("select one URDF with up to 127 meshes".into());
+    }
+    let mut data = &raw[offset + 1..];
+    let mut xml = None;
+    let mut files = std::collections::HashMap::new();
+    for item in list {
+        let name = item["name"].as_str().ok_or("missing file name")?;
+        if name.is_empty() || name.len() > 255 || name.contains(['/', '\\', ':', '\0']) {
+            return Err("invalid file name".into());
+        }
+        let n = usize::try_from(item["size"].as_u64().ok_or("missing file size")?)?;
+        if n == 0 || n > data.len() {
+            return Err("truncated or empty file".into());
+        }
+        let (part, tail) = data.split_at(n);
+        data = tail;
+        match name
+            .rsplit('.')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "urdf" if xml.is_none() && n <= 1024 * 1024 => xml = Some(std::str::from_utf8(part)?),
+            "obj" | "stl" => {
+                if files.insert(name.to_owned(), part).is_some() {
+                    return Err("duplicate mesh name".into());
+                }
+            }
+            _ => {
+                return Err(
+                    "select one UTF-8 URDF (up to 1 MiB) with optional OBJ/STL files".into(),
+                )
+            }
+        }
+    }
+    if !data.is_empty() {
+        return Err("unexpected trailing bytes".into());
+    }
+    let scene = emb_world::urdf::from_upload(xml.ok_or("missing URDF")?, &files)?;
+    let mut doc: Value = serde_json::from_str(&scene)?;
+    if scene.len() > 15_900_000 {
+        return Err("expanded robot exceeds scene budget".into());
+    }
+    doc["name"] = doc["urdf"]["name"].clone();
+    Ok(serde_json::json!({"rev":rev,"scene":doc}))
+}
+
 fn request(stream: &TcpStream, host: &str, app: &Mutex<Studio>) -> R<(&'static str, Vec<u8>)> {
     let mut r = BufReader::new(stream);
     let mut header = r.by_ref().take(8192);
@@ -62,11 +122,12 @@ fn request(stream: &TcpStream, host: &str, app: &Mutex<Studio>) -> R<(&'static s
     // body bytes can reset the connection and discard the rejection response.
     let mut raw = Vec::new();
     if method == "POST" {
-        raw.resize(
-            size.filter(|x| *x <= 1024 * 1024)
-                .ok_or("invalid request size")?,
-            0,
-        );
+        let max = match path {
+            "/robot" if control && rejected.is_none() => 8 * 1024 * 1024,
+            "/load" if control && rejected.is_none() => 16 * 1024 * 1024,
+            _ => 1024 * 1024,
+        };
+        raw.resize(size.filter(|x| *x <= max).ok_or("invalid request size")?, 0);
         r.read_exact(&mut raw)?;
     }
     if let Some(reason) = rejected {
@@ -93,7 +154,11 @@ fn request(stream: &TcpStream, host: &str, app: &Mutex<Studio>) -> R<(&'static s
     if method != "POST" || !control {
         return Err("missing studio header".into());
     }
-    let data: Value = serde_json::from_slice(&raw)?;
+    let (path, data): (&str, Value) = if path == "/robot" {
+        ("/load", robot_upload(&raw)?)
+    } else {
+        (path, serde_json::from_slice(&raw)?)
+    };
     let mut studio = app.lock().map_err(|_| "studio offline")?;
     if path == "/frame" {
         if data["rev"] != studio.rev {

@@ -1,12 +1,19 @@
 'use strict';
 const el=id=>document.getElementById(id), screenEl=el('screen'), ctx=screenEl.getContext('2d');
 const startCam=[63,-22,.88,1.55];
-let useGPU=false;
+let useGPU=false,pivot=null;
+async function fit(body=null){
+ const rev=S.rev,result=await request('fit',{body});
+ if(S.rev!==rev)return;
+ pivot=result.focus;cam[2]=result.distance;
+ await frame()
+}
 let S,selected,parts=[],cam=startCam.slice(),shown,playing=false,busy=false,drawing=false,queued=false,drag,resizeTimer;
 const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
 function status(t,error=false){el('status').textContent=t;el('status').classList.toggle('error',error)}
 async function request(path,data={},binary=false){
- const r=await fetch('/'+path,{method:'POST',headers:{'X-Emb-Studio':'1','Content-Type':'application/json'},body:JSON.stringify({rev:S?.rev,...data})});
+ const upload=data instanceof Blob;
+ const r=await fetch('/'+path,{method:'POST',headers:{'X-Emb-Studio':'1','Content-Type':upload?'application/octet-stream':'application/json'},body:upload?data:JSON.stringify({rev:S?.rev,...data})});
  if(!r.ok)throw Error(await r.text());
  return binary?r.arrayBuffer():r.json()
 }
@@ -50,7 +57,7 @@ function refresh(full){
   el('name').textContent=S.scene.name||'Engine JSON';el('total').textContent=S.scene.bodies.length;
   el('tree').replaceChildren(...S.scene.bodies.map(b=>{
     const btn=document.createElement('button');btn.className='node'+(b.parent?' child':'');btn.dataset.id=b.id;btn.textContent=b.id;
-    btn.onclick=()=>selectBody(b.id);return btn
+    btn.onclick=()=>selectBody(b.id);btn.ondblclick=safe(()=>fit(b.id));return btn
   }));
   el('joints').replaceChildren(...S.joints.map((name,i)=>{
     const label=document.createElement('label'),inp=document.createElement('input');inp.type='number';inp.step='.001';
@@ -76,7 +83,7 @@ function refresh(full){
 function options(){
  const mode=el('view').value,r=el('surface').getBoundingClientRect();
  cam[3]=clamp(r.width/Math.max(r.height,1),.6,2.6);
- return {cam:cam.slice(),gpu:useGPU,quality:mode==='quality',flat:mode==='flat',collision:mode==='collision'}
+ return {cam:cam.slice(),focus:pivot,gpu:useGPU,quality:mode==='quality',flat:mode==='flat',collision:mode==='collision'}
 }
 async function frame(draft=false){
  if(!S)return;
@@ -103,6 +110,10 @@ async function change(op,data={},draft=false){
   const result=await request(op,data);
   S={...S,...result};refresh(!!result.scene);
   status(op==='seek'?'物理步进完成':'已更新场景 · 尚未导出');
+  if(op==='robot'||op==='load'){
+   pivot=null;cam=startCam.slice();
+   if(op==='robot'||data.scene?.urdf){await fit();return true}
+  }
   await frame(draft);return true
  }catch(e){pause();status(e.message,true);return false}
  finally{busy=false}
@@ -148,18 +159,26 @@ el('samples').onchange=safe(async()=>{
 });
 el('load').onclick=()=>el('file').click();
 el('file').onchange=safe(async()=>{
- const file=el('file').files[0];el('file').value='';
- if(!file)return;
+ const files=[...el('file').files];el('file').value='';
+ if(!files.length)return;
  pause();
- if(file.size>1000000)throw Error('请打开 1 MB 以内的 Engine JSON 文件');
  const rev=S.rev;
- const scene=JSON.parse(await file.text());
- if(rev!==S.rev)throw Error('场景已更新，请重新打开文件');
- await change('load',{scene})
+ if(files.length===1&&files[0].name.toLowerCase().endsWith('.json')){
+  if(files[0].size>16000000)throw Error('Engine JSON 文件不能超过 16 MB');
+  const scene=JSON.parse(await files[0].text());
+  if(rev!==S.rev)throw Error('场景已更新，请重新打开文件');
+  await change('load',{scene});
+  return;
+ }
+ if(files.filter(f=>f.name.toLowerCase().endsWith('.urdf')).length!==1)throw Error('选择一个 URDF 和它引用的 OBJ / STL 文件');
+ const header={rev,files:files.map(({name,size})=>({name,size}))};
+ const upload=new Blob([JSON.stringify(header)+'\n',...files]);
+ if(upload.size>8*1024*1024)throw Error('模型与网格合计不能超过 8 MiB');
+ await change('robot',upload)
 });
 el('save').onclick=()=>{
  const a=document.createElement('a');a.download='scene-r'+S.rev+'.json';
- a.href=URL.createObjectURL(new Blob([JSON.stringify(S.scene,null,2)],{type:'application/json'}));a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000)
+ a.href=URL.createObjectURL(new Blob([JSON.stringify(S.scene)],{type:'application/json'}));a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000)
 };
 function seek(to,action){pause();return change('seek',{to,action})}
 el('time').onchange=()=>seek(+el('time').value);
@@ -211,9 +230,10 @@ screenEl.onpointerup=safe(async e=>{
  }else status(hit.body+' / '+hit.part+'　'+hit.point.map(x=>x.toFixed(3)).join(', ')+' m')
 });
 function settle(){clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>frame(),180)}
-screenEl.onwheel=e=>{e.preventDefault();cam[2]=clamp(cam[2]*Math.exp(e.deltaY*.001),.25,6);frame(true);settle()};
+screenEl.onwheel=e=>{e.preventDefault();cam[2]=clamp(cam[2]*Math.exp(e.deltaY*.001),pivot ? .01:.25,pivot?100:6);frame(true);settle()};
 el('view').onchange=()=>frame();
-el('home').onclick=()=>{cam=startCam.slice();frame()};
+el('fit').onclick=safe(()=>fit());
+el('home').onclick=()=>{pivot=null;cam=startCam.slice();frame()};
 window.onresize=settle;
 el('gpu').onclick=()=>{useGPU=!useGPU;frame()};
 safe(async()=>{S=await request('state');

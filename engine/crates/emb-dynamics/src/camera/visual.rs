@@ -208,6 +208,22 @@ impl Rig {
             count,
         })
     }
+    /// Current world-space bounds, in visual surface order.
+    pub fn surface_bounds(&self, w: &World) -> Result<Vec<[V; 2]>, &'static str> {
+        let mut bounds = vec![[[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]]; self.count];
+        for inst in self.pose(w)? {
+            for t in &inst.group.tris {
+                let b = &mut bounds[t.slot];
+                for local in [t.a, add(t.a, t.u), add(t.a, t.v)] {
+                    for (k, x) in add(inst.p, rotate(inst.r, local)).into_iter().enumerate() {
+                        b[0][k] = b[0][k].min(x);
+                        b[1][k] = b[1][k].max(x);
+                    }
+                }
+            }
+        }
+        Ok(bounds)
+    }
     pub(super) fn pose(&self, w: &World) -> Result<Vec<Instance<'_>>, &'static str> {
         let frames = w.link_frames();
         let free: Vec<_> = w.bodies().iter().filter(|b| b.mass > 0.).collect();

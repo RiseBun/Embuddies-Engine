@@ -9,6 +9,59 @@ import tempfile
 from audit_studio_cli import call, EX
 
 
+def robot_import(url, state):
+    """The importer must only use explicitly attached files."""
+    import struct
+    import urllib.request
+    import urllib.error
+    from audit_studio_cli import client
+
+    xml = (EX / "inspection-visual.urdf").read_bytes()
+    obj = b"v 0 0 0\nv 0.01 0 0\nv 0 0.01 0\nf 1 2 3\n"
+    stl = bytes(80) + struct.pack("<I12fH", 1, 0, 0, 1, 0, 0, 0, .01, 0, 0, 0, .01, 0, 0)
+    template = b'<box size="0.08 0.012 0.012"/>'
+    assert template in xml
+
+    def upload(files, bad=False, extra=b""):
+        header = dict(rev=state["rev"], files=[dict(name=k, size=len(b)) for k, b in files])
+        body = json.dumps(header).encode() + b"\n" + b"".join(b for _, b in files) + extra
+        req = urllib.request.Request(url + "robot", body, {"X-Emb-Studio": "1",
+                                                          "Content-Type": "application/octet-stream"})
+        try:
+            with client.open(req, timeout=15) as response:
+                result = json.load(response)
+            assert not bad
+            return result
+        except urllib.error.HTTPError as exc:
+            if not bad or exc.code != 400:
+                raise AssertionError(exc.read()) from exc
+            assert call(url, "state") == state
+
+    for name, data in (("tip.obj", obj), ("tip.stl", stl)):
+        ref = ('<mesh filename="meshes/' + name + '"/>').encode()
+        doc = xml.replace(template, ref, 1)
+        upload([("test.urdf", doc)], bad=True)
+        upload([("test.urdf", doc), (name, data), (name, data)], bad=True)
+        upload([("test.urdf", doc.replace(b"meshes/", b"../")), (name, data)], bad=True)
+        upload([("test.urdf", doc), (name, data)], bad=True, extra=b"trailing")
+        state = upload([(name, data), ("test.urdf", doc)])
+        scene = state["scene"]
+        assert scene["name"] == "inspection_stage"
+        assert any(p["kind"] == "surface" and p["faces"]
+                   for b in scene["bodies"] for p in b.get("visuals", []))
+        view = call(url, "fit", rev=state["rev"])
+        assert len(view["focus"]) == 3 and 0 < view["distance"] < 3
+        call(url, "fit", rev=state["rev"], body="__missing__", bad=True)
+        assert call(url, "frame", True, rev=state["rev"], draft=True,
+                    focus=view["focus"], cam=[70,-20,view["distance"],1.6])
+        target = dict(op="goal", value=[.4, .05])
+        state = call(url, "edit", rev=state["rev"], ops=[target])
+        state = call(url, "seek", rev=state["rev"], to=32)
+        assert state["row"]["tick"] == 320
+        state = call(url, "state")
+    print("URDF and OBJ/binary STL, missing meshes, path rejection and rollback OK")
+
+
 def verify(binary):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -41,6 +94,7 @@ def verify(binary):
             prev = call(url, "undo", rev=state["rev"])
             assert prev["joints"] == ["linear"]
             assert call(url, "redo", rev=prev["rev"])["scene"] == scene
+            robot_import(url, call(url, "state"))
             assert list(root.iterdir()) == [exe]
             print("Standalone Studio: no setup files, four simulations, import, undo and redo OK")
         finally:

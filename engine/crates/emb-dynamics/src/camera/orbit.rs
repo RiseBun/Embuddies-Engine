@@ -5,9 +5,16 @@ pub struct Orbit {
 }
 impl Orbit {
     pub fn new([az, el, dist, ratio]: [f64; 4]) -> Result<Self, &'static str> {
-        if !(-360.0..=360.).contains(&az)
+        if !(0.25..=6.).contains(&dist) {
+            return Err("invalid orbit");
+        }
+        Self::focused([az, el, dist, ratio], [0., 0., 0.25])
+    }
+    pub fn focused([az, el, dist, ratio]: [f64; 4], target: V) -> Result<Self, &'static str> {
+        if !target.iter().all(|x| x.is_finite() && x.abs() <= 1e6)
+            || !(-360.0..=360.).contains(&az)
             || !(-89.0..=0.).contains(&el)
-            || !(0.25..=6.).contains(&dist)
+            || !(0.01..=100.).contains(&dist)
             || !(0.6..=2.6).contains(&ratio)
         {
             return Err("invalid orbit");
@@ -17,10 +24,7 @@ impl Orbit {
         let right = [s, -c, 0.];
         let forward = [c * u, s * u, t];
         let down = cross(forward, right);
-        let origin = sub(
-            [0., 0., 0.25],
-            mul(forward, dist * (1.14 / ratio).max(0.82)),
-        );
+        let origin = sub(target, mul(forward, dist * (1.14 / ratio).max(0.82)));
         let h = (960. / ratio).min(720.).round();
         let w = (h * ratio).round();
         let f = h / (2. * (std::f64::consts::PI / 8.).tan());
