@@ -1,3 +1,4 @@
+include!("wrap.rs");
 // Rust implementation of MuJoCo 3.3.1 mj_tendon and the tendon-level
 // spring-damper terms in engine_passive.c. See THIRD_PARTY.md.
 // All records contain only binary64 words. A length prefix lets CUDA
@@ -10,7 +11,17 @@ pub struct Attachment {
 }
 #[cfg(not(target_arch = "nvptx64"))]
 #[derive(Clone, Debug)]
+pub struct Guide {
+    pub cylinder: bool,
+    pub radius: f64,
+    pub frame: Attachment,
+    pub basis: [V; 2],
+    pub side: Option<Attachment>,
+}
+#[cfg(not(target_arch = "nvptx64"))]
+#[derive(Clone, Debug)]
 pub enum TendonPath {
+    Routed(Vec<(Attachment, Attachment, f64, Option<Guide>)>),
     Fixed(Vec<f64>),
     Spatial(Vec<(Attachment, Attachment, f64)>),
 }
@@ -60,31 +71,40 @@ impl CableEval {
                 length += j[i] * q[i];
             }
         } else {
-            for seg in row[HEADER..].chunks_exact(9) {
+            for seg in row[HEADER..].chunks_exact(wrapping::stride(row[6])) {
                 let a = Self::point(seg, f);
                 let b = Self::point(&seg[4..], f);
-                let d = sub(b, a);
-                let len = root64(dot(d, d));
-                length += len / seg[8];
-                if len < 1e-15 {
-                    continue;
-                }
-                let dir = mul(d, 1. / (len * seg[8]));
-                for (id, x, sign) in [(seg[0], a, -1.), (seg[4], b, 1.)] {
-                    if id < 0. {
-                        continue;
+                let mut straight = |ia: f64, a: V, ib: f64, b: V| {
+                    let d = sub(b, a);
+                    let len = root64(dot(d, d));
+                    length += len / seg[8];
+                    if len < 1e-15 || ia == ib {
+                        return;
                     }
-                    let mut idx = Some(id as usize);
-                    while let Some(k) = idx {
-                        let t = f[k];
-                        let axis = if links[k].slide {
-                            t.axis
-                        } else {
-                            cross(t.axis, sub(x, t.p))
-                        };
-                        j[k] += sign * dot(dir, axis);
-                        idx = links[k].parent;
+                    let dir = mul(d, 1. / (len * seg[8]));
+                    for (id, x, sign) in [(ia, a, -1.), (ib, b, 1.)] {
+                        if id < 0. {
+                            continue;
+                        }
+                        let mut idx = Some(id as usize);
+                        while let Some(k) = idx {
+                            let t = f[k];
+                            let axis = if links[k].slide {
+                                t.axis
+                            } else {
+                                cross(t.axis, sub(x, t.p))
+                            };
+                            j[k] += sign * dot(dir, axis);
+                            idx = links[k].parent;
+                        }
                     }
+                };
+                if let Some(arc) = wrapping::route(seg, f, a, b) {
+                    straight(seg[0], a, seg[11], arc.start);
+                    straight(seg[11], arc.end, seg[4], b);
+                    length += arc.length / seg[8];
+                } else {
+                    straight(seg[0], a, seg[4], b);
                 }
             }
         }
@@ -242,12 +262,23 @@ impl Model {
                     }
                     data.extend(c);
                 }
-                TendonPath::Spatial(segments) => {
+                spatial => {
+                    let (segments, routed) = match spatial {
+                        TendonPath::Spatial(v) => (
+                            v.into_iter().map(|(a, b, d)| (a, b, d, None)).collect(),
+                            false,
+                        ),
+                        TendonPath::Routed(v) => (v, true),
+                        _ => unreachable!(),
+                    };
+                    if routed && path.armature != 0. {
+                        return Err("wrapped tendon armature needs path curvature");
+                    }
                     if segments.is_empty() || segments.len() > 256 {
                         return Err("invalid tendon segment count");
                     }
-                    data[start + 6] = 1.;
-                    for (a, b, d) in segments {
+                    data[start + 6] = if routed { 2. } else { 1. };
+                    for (a, b, d, guide) in segments {
                         for at in [a, b] {
                             if at.link.is_some_and(|i| i >= n)
                                 || !at.pos.iter().all(|x| x.is_finite())
@@ -261,6 +292,39 @@ impl Model {
                             return Err("invalid pulley divisor");
                         }
                         data.push(d);
+                        if routed {
+                            let Some(g) = guide else {
+                                data.extend([0.; wrapping::STRIDE - 9]);
+                                continue;
+                            };
+                            let [x, y] = g.basis;
+                            if !g.radius.is_finite()
+                                || g.radius < 1e-15
+                                || !((dot(x, x) - 1.).abs() < 1e-10
+                                    && (dot(y, y) - 1.).abs() < 1e-10
+                                    && dot(x, y).abs() < 1e-10)
+                            {
+                                return Err("invalid tendon guide frame or radius");
+                            }
+                            data.extend([if g.cylinder { 2. } else { 1. }, g.radius]);
+                            for at in [Some(&g.frame), g.side.as_ref()].into_iter().flatten() {
+                                if at.link.is_some_and(|k| k >= n)
+                                    || !at.pos.iter().all(|z| z.is_finite())
+                                {
+                                    return Err("invalid guide mount");
+                                }
+                            }
+                            data.push(g.frame.link.map_or(-1., |k| k as f64));
+                            data.extend(g.frame.pos);
+                            data.extend(x);
+                            data.extend(y);
+                            if let Some(at) = g.side {
+                                data.push(at.link.map_or(-1., |k| k as f64));
+                                data.extend(at.pos);
+                            } else {
+                                data.extend([-2., 0., 0., 0.]);
+                            }
+                        }
                     }
                 }
             }
@@ -288,8 +352,30 @@ impl contact::World {
         let mut out = vec![];
         for row in Cables(&self.model.tendons) {
             if row[6] != 0. {
-                for s in row[HEADER..].chunks_exact(9) {
-                    out.push([CableEval::point(s, &f), CableEval::point(&s[4..], &f)]);
+                for s in row[HEADER..].chunks_exact(wrapping::stride(row[6])) {
+                    let a = CableEval::point(s, &f);
+                    let b = CableEval::point(&s[4..], &f);
+                    if let Some(t) = wrapping::route(s, &f, a, b) {
+                        out.push([a, t.start]);
+                        let n = (t.sweep.abs() * 32.).ceil() as usize;
+                        let mut last = t.start;
+                        for i in 1..=n {
+                            let h = i as f64 / n as f64;
+                            let next = if i == n {
+                                t.end
+                            } else {
+                                add(
+                                    add(t.origin, mul(t.axis, h * t.rise)),
+                                    spin(t.axis, h * t.sweep, sub(t.start, t.origin)),
+                                )
+                            };
+                            out.push([last, next]);
+                            last = next;
+                        }
+                        out.push([t.end, b]);
+                    } else {
+                        out.push([a, b]);
+                    }
                 }
             }
         }

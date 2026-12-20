@@ -127,3 +127,22 @@ fn tendon_routes_and_rejected_inputs() {
         assert!(from_upload(&invalid, &HashMap::new()).is_err());
     }
 }
+
+#[test]
+fn fixed_guide_applies_force_to_both_ends() {
+    let xml = include_str!("../../../../examples/wrap.xml");
+    let raw = from_upload(xml, &HashMap::new()).unwrap();
+    let mut t = scene::compile(raw.as_bytes()).unwrap();
+    let path = t.world.cable_segments();
+    assert!(path.len() > 3);
+    for pair in path.windows(2) {
+        let [x, _, z] = pair[0][1];
+        assert_eq!(pair[0][1], pair[1][0]);
+        assert!((x.hypot(z - 0.45) - 0.11).abs() < 1e-12);
+    }
+    assert!((t.world.tendon_state()[0].0 - 0.5765639188486646).abs() < 1e-12);
+    t.world.advance(&[0., 0.], 1).unwrap();
+    assert!(t.world.state.v[0] > 0.);
+    assert!(t.world.state.v[1] < 0.);
+    assert!(t.world.tendon_state()[0].1 < 0.);
+}

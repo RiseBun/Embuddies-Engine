@@ -1,0 +1,39 @@
+<mujoco model="Guided transmission">
+  <option timestep=".001" gravity="0 0 0" integrator="implicitfast"/>
+  <default>
+    <joint damping=".3" armature=".02"/>
+    <geom type="box" size=".04 .05 .035" mass=".48" rgba=".16 .37 .64 1" contype="0" conaffinity="0"/>
+  </default>
+  <worldbody>
+    <geom name="bed" pos="0 .145 .23" size=".405 .052 .025" rgba=".20 .24 .28 1"/>
+    <geom name="post" pos="0 .145 .35" size=".018 .018 .11" rgba=".46 .52 .56 1"/>
+    <geom name="roller" type="cylinder" pos="0 0 .45" euler="90 0 0" size=".11 .09" rgba=".48 .53 .57 1"/>
+    <geom name="shaft" type="cylinder" pos="0 .03 .45" euler="90 0 0" size=".033 .13" rgba=".18 .21 .24 1"/>
+    <site name="side" pos="0 0 .65"/>
+    <body name="left" pos="-.31 -.04 .48">
+      <joint name="alpha" type="slide" axis="0 0 1"/>
+      <geom/>
+      <site name="a" pos=".04 0 0"/>
+    </body>
+    <body name="right" pos=".32 .04 .49">
+      <joint name="beta" type="slide" axis="1 0 0"/>
+      <geom rgba=".8 .42 .08 1"/>
+      <site name="b" pos="-.04 0 0"/>
+    </body>
+  </worldbody>
+  <tendon>
+    <spatial name="drive" stiffness="12" damping=".35" springlength=".54">
+      <site site="a"/>
+      <geom geom="roller" sidesite="side"/>
+      <site site="b"/>
+    </spatial>
+  </tendon>
+  <actuator>
+    <motor joint="alpha" ctrlrange="-5 5"/>
+    <motor joint="beta" ctrlrange="-5 5"/>
+  </actuator>
+  <sensor>
+    <tendonpos name="length" tendon="drive"/>
+    <tendonvel name="rate" tendon="drive"/>
+  </sensor>
+</mujoco>

@@ -669,13 +669,63 @@ fn tendons(doc: &Value, joints: &[String], links: &[Link]) -> R<Vec<emb_dynamics
             (None, Some(parts)) => {
                 let mut segments = vec![];
                 for segment in parts.as_array().ok_or("invalid spatial tendon")? {
+                    let guide = if segment.get("wrap").is_some() {
+                        let key = text(segment, "wrap")?;
+                        let frame = mount(key)?;
+                        let m = &doc["sensor_frames"][key];
+                        let cylinder = match text(m, "guide")? {
+                            "sphere" => false,
+                            "cylinder" => true,
+                            _ => return Err("unsupported guide".into()),
+                        };
+                        let [w, x, y, z] = array(m, "quat", [1., 0., 0., 0.])?;
+                        if (w * w + x * x + y * y + z * z - 1.).abs() > 1e-10 {
+                            return Err("invalid guide quaternion".into());
+                        }
+                        let basis = [
+                            [
+                                1. - 2. * (y * y + z * z),
+                                2. * (x * y + w * z),
+                                2. * (x * z - w * y),
+                            ],
+                            [
+                                2. * (x * y - w * z),
+                                1. - 2. * (x * x + z * z),
+                                2. * (y * z + w * x),
+                            ],
+                        ];
+                        let side = if segment.get("side").is_some() {
+                            Some(mount(text(segment, "side")?)?)
+                        } else {
+                            None
+                        };
+                        Some(emb_dynamics::Guide {
+                            cylinder,
+                            radius: required(m, "radius")?,
+                            frame,
+                            basis,
+                            side,
+                        })
+                    } else {
+                        if segment.get("side").is_some() {
+                            return Err("side site without guide".into());
+                        }
+                        None
+                    };
                     segments.push((
                         mount(text(segment, "a")?)?,
                         mount(text(segment, "b")?)?,
                         num(segment, "divisor", 1.)?,
+                        guide,
                     ));
                 }
-                TendonPath::Spatial(segments)
+                if segments.iter().any(|s| s.3.is_some()) {
+                    TendonPath::Routed(segments)
+                } else {
+                    TendonPath::Spatial(
+                        segments.into_iter().map(|(a, b, d, _)| (a, b, d)).collect(),
+                    )
+                }
             }
             _ => return Err("expected coefficients or segments".into()),
         };

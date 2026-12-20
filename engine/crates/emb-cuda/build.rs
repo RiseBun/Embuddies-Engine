@@ -13,6 +13,7 @@ fn main() {
         "tracking.rs",
         "equations.rs",
         "tendon.rs",
+        "wrap.rs",
         "integration.rs",
         "contact/rk.rs",
         "smooth.rs",

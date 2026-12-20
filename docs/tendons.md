@@ -50,13 +50,13 @@ guaranteed to have MuJoCo actuator order. Gear, feedback gains, control
 bounds and symmetric force bounds are supported. Multiple drives on a
 tendon and asymmetric force bounds are rejected.
 
-The native Rust Model builder accepts up to 256 tendons and 256 straight
+The native Rust Model builder accepts up to 256 tendons and 256 straight or [guided](wrap.md)
 segments per spatial path. Use the contact batch for CUDA. The joint-only
 device API rejects tendon models. Native CPU and CUDA contact solvers read
 the same immutable path records. Sensor names tendonpos and tendonvel
 report length and speed via the usual named sensor dictionary.
 
-Not covered yet are wrapping on solid obstacles, dry friction, path length
+Not covered yet are arbitrary mesh wrapping, dry friction, path length
 limits, tendon equalities, muscular activation dynamics, and free-root
 attachments. Spring compression is permitted by the spring law. Use an
 appropriate dead band for a slack cable.

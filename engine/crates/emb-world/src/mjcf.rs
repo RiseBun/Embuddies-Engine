@@ -391,6 +391,11 @@ impl Compiler {
         }
         if let Some(name) = a.get("name") {
             self.mount("geom", name, owner, f)?;
+            if matches!(kind, "sphere" | "cylinder") {
+                let m = self.sensor_frames.get_mut(&format!("geom:{name}")).unwrap();
+                m["guide"] = json!(kind);
+                m["radius"] = json!(r);
+            }
         }
         let color = match a.get("material") {
             Some(k) => *self
@@ -964,6 +969,11 @@ fn compile(xml: &str, read: &dyn Fn(&str) -> R<Vec<u8>>) -> R<String> {
             for s in segments {
                 used.insert(s["a"].as_str().unwrap());
                 used.insert(s["b"].as_str().unwrap());
+                used.extend(
+                    [s["wrap"].as_str(), s["side"].as_str()]
+                        .into_iter()
+                        .flatten(),
+                );
             }
         }
     }
@@ -1313,6 +1323,7 @@ impl Compiler {
                         t["coefficients"] = json!(path);
                     }
                     "spatial" => {
+                        let mut guide = None;
                         let mut last = None::<String>;
                         let mut divisor = 1.;
                         let mut count = 0;
@@ -1325,11 +1336,47 @@ impl Compiler {
                                         return Err(format!("unknown tendon {key}"));
                                     }
                                     if let Some(prev) = last.replace(key.clone()) {
-                                        path.push(json!({"a":prev,"b":key,"divisor":divisor}));
+                                        let mut segment =
+                                            json!({"a":prev,"b":key,"divisor":divisor});
+                                        if let Some((geom, side)) = guide.take() {
+                                            segment["wrap"] = json!(geom);
+                                            if let Some(key) = side {
+                                                segment["side"] = json!(key);
+                                            }
+                                        }
+                                        path.push(segment);
                                     }
                                     count += 1;
                                 }
+                                "geom" => {
+                                    attrs(&step.a, "geom sidesite")?;
+                                    if last.is_none() || guide.is_some() {
+                                        return Err("guide requires one site on either side".into());
+                                    }
+                                    let geom = format!("geom:{}", req(&step.a, "geom")?);
+                                    if self
+                                        .sensor_frames
+                                        .get(&geom)
+                                        .and_then(|m| m.get("guide"))
+                                        .is_none()
+                                    {
+                                        return Err(format!(
+                                            "expected sphere or cylinder guide {geom}"
+                                        ));
+                                    }
+                                    let side = step.a.get("sidesite").map(|s| format!("site:{s}"));
+                                    if side
+                                        .as_ref()
+                                        .is_some_and(|s| !self.sensor_frames.contains_key(s))
+                                    {
+                                        return Err("unknown tendon side site".into());
+                                    }
+                                    guide = Some((geom, side));
+                                }
                                 "pulley" => {
+                                    if guide.is_some() {
+                                        return Err("missing guide endpoint".into());
+                                    }
                                     attrs(&step.a, "divisor")?;
                                     if count < 2 {
                                         return Err("missing pulley branch".into());
@@ -1341,7 +1388,7 @@ impl Compiler {
                                 k => return Err(format!("unsupported spatial tendon element {k}")),
                             }
                         }
-                        if count < 2 {
+                        if count < 2 || guide.is_some() {
                             return Err("incomplete spatial path".into());
                         }
                         t["segments"] = json!(path);
