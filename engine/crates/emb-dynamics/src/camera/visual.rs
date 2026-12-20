@@ -1,8 +1,16 @@
 //! Immutable triangle BVHs in link coordinates. Only the instance pose changes at each tick.
 use super::rays::Triangle;
 use super::{index::Tree, *};
+use std::sync::Arc;
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Anchor {
+    Fixed,
+    Joint(usize),
+    // Ordinal in the seven-coordinate replay blocks, not a collider index.
+    Free(usize),
+}
 pub(super) struct Group {
-    pub(super) link: Option<usize>,
+    anchor: Anchor,
     pub(super) tree: Tree,
     pub(super) tris: Vec<Triangle>,
 }
@@ -22,7 +30,7 @@ impl Instance<'_> {
     }
 }
 pub struct Rig {
-    pub(super) groups: Vec<Group>,
+    pub(super) groups: Vec<Arc<Group>>,
     pub(super) hidden: Vec<usize>,
     pub(super) count: usize,
 }
@@ -98,16 +106,40 @@ fn smooth(s: &Surface, faces: &[V]) -> Vec<V> {
 }
 impl Rig {
     pub fn new(hidden: Vec<usize>, surfaces: Vec<Surface>) -> Result<Self, &'static str> {
-        let count = surfaces.len();
-        if count == 0
+        Self::mounted(hidden, surfaces, &[], None)
+    }
+    /// Extend a cached scene rig with an independent set of surfaces. Each
+    /// free mount is (local surface slot, free-body ordinal).
+    pub fn mounted(
+        mut hidden: Vec<usize>,
+        surfaces: Vec<Surface>,
+        free: &[(usize, usize)],
+        base: Option<&Self>,
+    ) -> Result<Self, &'static str> {
+        let first = base.map_or(0, |b| b.count);
+        let count = first + surfaces.len();
+        let existing = base.map_or(0, |b| b.groups.iter().map(|g| g.tris.len()).sum::<usize>());
+        if surfaces.is_empty()
             || count > 1024
-            || surfaces.iter().map(|s| s.faces.len()).sum::<usize>() > 1_000_000
+            || existing + surfaces.iter().map(|s| s.faces.len()).sum::<usize>() > 1_000_000
         {
             return Err("visual budget exceeded");
         }
-        let mut groups = std::collections::BTreeMap::<Option<usize>, Vec<Triangle>>::new();
-        for (slot, s) in surfaces.into_iter().enumerate() {
-            let tris = groups.entry(s.link).or_default();
+        let mut anchors: Vec<_> = surfaces
+            .iter()
+            .map(|s| s.link.map_or(Anchor::Fixed, Anchor::Joint))
+            .collect();
+        for &(slot, ordinal) in free {
+            let anchor = anchors.get_mut(slot).ok_or("missing visual surface")?;
+            if *anchor != Anchor::Fixed {
+                return Err("duplicate visual mount");
+            }
+            *anchor = Anchor::Free(ordinal);
+        }
+        let mut groups = std::collections::BTreeMap::<Anchor, Vec<Triangle>>::new();
+        for (local, s) in surfaces.into_iter().enumerate() {
+            let slot = first + local;
+            let tris = groups.entry(anchors[local]).or_default();
             let before = tris.len();
             let mut faces = Vec::with_capacity(s.faces.len());
             for face in &s.faces {
@@ -143,28 +175,33 @@ impl Rig {
                 return Err("empty visual mesh");
             }
         }
-        let groups = groups
-            .into_iter()
-            .map(|(link, tris)| {
-                let bounds = tris
-                    .iter()
-                    .map(|t| {
-                        let a = t.a;
-                        let b = add(a, t.u);
-                        let c = add(a, t.v);
-                        (
-                            std::array::from_fn(|k| a[k].min(b[k]).min(c[k])),
-                            std::array::from_fn(|k| a[k].max(b[k]).max(c[k])),
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                Group {
-                    link,
-                    tree: Tree::new(&bounds, (0..tris.len()).collect()),
-                    tris,
-                }
+        let extra = groups.into_iter().map(|(anchor, tris)| {
+            let bounds = tris
+                .iter()
+                .map(|t| {
+                    let a = t.a;
+                    let b = add(a, t.u);
+                    let c = add(a, t.v);
+                    (
+                        std::array::from_fn(|k| a[k].min(b[k]).min(c[k])),
+                        std::array::from_fn(|k| a[k].max(b[k]).max(c[k])),
+                    )
+                })
+                .collect::<Vec<_>>();
+            Arc::new(Group {
+                anchor,
+                tree: Tree::new(&bounds, (0..tris.len()).collect()),
+                tris,
             })
-            .collect();
+        });
+        let mut groups = Vec::new();
+        if let Some(b) = base {
+            groups.extend(b.groups.iter().cloned());
+            hidden.extend_from_slice(&b.hidden);
+            hidden.sort_unstable();
+            hidden.dedup();
+        }
+        groups.extend(extra);
         Ok(Self {
             groups,
             hidden,
@@ -173,12 +210,17 @@ impl Rig {
     }
     pub(super) fn pose(&self, w: &World) -> Result<Vec<Instance<'_>>, &'static str> {
         let frames = w.link_frames();
+        let free: Vec<_> = w.bodies().iter().filter(|b| b.mass > 0.).collect();
         self.groups
             .iter()
             .map(|group| {
-                let (p, r) = match group.link {
-                    Some(i) => *frames.get(i).ok_or("missing visual link")?,
-                    None => ([0.; 3], ID),
+                let (p, r) = match group.anchor {
+                    Anchor::Joint(i) => *frames.get(i).ok_or("missing visual link")?,
+                    Anchor::Fixed => ([0.; 3], ID),
+                    Anchor::Free(i) => {
+                        let b = free.get(i).ok_or("missing visual free body")?;
+                        (b.p, crate::contact::basis(b.quat))
+                    }
                 };
                 Ok(Instance { group, p, r })
             })

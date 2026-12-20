@@ -37,6 +37,8 @@ pub fn compile(doc: &Value, joints: &[String], parts: &[Label]) -> R<Option<Visu
     let mut used: HashSet<_> = labels.iter().cloned().collect();
     let mut fixed = HashMap::<&str, V>::new();
     let mut surfaces = vec![];
+    let mut free = vec![];
+    let mut ordinal = 0;
     let mut hidden = vec![];
     let mut colors = vec![];
     let mut materials = vec![];
@@ -55,12 +57,13 @@ pub fn compile(doc: &Value, joints: &[String], parts: &[Label]) -> R<Option<Visu
             offset = std::array::from_fn(|i| pos[i] + parent[i]);
             fixed.insert(name, offset);
         }
+        let floating = b["joint"]["type"] == "free";
+        if floating {
+            ordinal += 1
+        }
         let Some(list) = b.get("visuals") else {
             continue;
         };
-        if b["joint"]["type"] == "free" {
-            return Err("free visual attachment unsupported".into());
-        }
         for v in list.as_array().ok_or("expected visuals array")? {
             let id = v["id"]
                 .as_str()
@@ -117,6 +120,9 @@ pub fn compile(doc: &Value, joints: &[String], parts: &[Label]) -> R<Option<Visu
                     p[i] += offset[i]
                 }
             }
+            if floating {
+                free.push((surfaces.len(), ordinal - 1));
+            }
             surfaces.push(Surface {
                 link,
                 vertices,
@@ -129,7 +135,7 @@ pub fn compile(doc: &Value, joints: &[String], parts: &[Label]) -> R<Option<Visu
     }
     hidden.sort_unstable();
     hidden.dedup();
-    let rig = Rig::new(hidden, surfaces)?;
+    let rig = Rig::mounted(hidden, surfaces, &free, None)?;
     Ok(Some(Visuals {
         rig,
         labels,

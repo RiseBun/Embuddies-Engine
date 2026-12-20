@@ -1,0 +1,996 @@
+{
+  "dt": 0.001,
+  "analytic_collisions": true,
+  "bodies": [
+    {
+      "id": "table",
+      "pos": [
+        0,
+        0,
+        0.05
+      ],
+      "parts": [
+        {
+          "id": "table_shape",
+          "kind": "box",
+          "size": [
+            1,
+            1,
+            0.1
+          ],
+          "density": 500,
+          "friction": 0.8,
+          "rgba": [
+            0.27,
+            0.3,
+            0.34,
+            1
+          ],
+          "finish": "satin"
+        }
+      ]
+    },
+    {
+      "id": "payload",
+      "pos": [
+        0,
+        0,
+        0.14
+      ],
+      "parts": [
+        {
+          "id": "payload_shape",
+          "kind": "box",
+          "size": [
+            0.06,
+            0.06,
+            0.08
+          ],
+          "density": 500,
+          "friction": 0.8
+        }
+      ],
+      "joint": {
+        "type": "free"
+      },
+      "visuals": [
+        {
+          "id": "housing",
+          "pos": [
+            0,
+            0,
+            0
+          ],
+          "kind": "bevel",
+          "rgba": [
+            0.91,
+            0.46,
+            0.105,
+            1
+          ],
+          "finish": "coat",
+          "replaces": [
+            "payload_shape"
+          ],
+          "source": {
+            "kind": "box",
+            "size": [
+              0.06,
+              0.06,
+              0.08
+            ]
+          },
+          "radius": 0.003,
+          "segments": 3
+        },
+        {
+          "id": "band",
+          "pos": [
+            0,
+            -0.03001,
+            0.007
+          ],
+          "kind": "box",
+          "rgba": [
+            0.055,
+            0.067,
+            0.082,
+            1
+          ],
+          "finish": "polymer",
+          "replaces": [],
+          "size": [
+            0.052,
+            8e-05,
+            0.016
+          ]
+        },
+        {
+          "id": "register",
+          "pos": [
+            -0.016,
+            -0.03008,
+            0.007
+          ],
+          "kind": "cylinder",
+          "rgba": [
+            0.68,
+            0.72,
+            0.78,
+            1
+          ],
+          "finish": "steel",
+          "replaces": [],
+          "radius": 0.004,
+          "height": 8e-05,
+          "quat": [
+            0.7071067811865476,
+            0.7071067811865476,
+            0,
+            0
+          ]
+        },
+        {
+          "id": "mark0",
+          "pos": [
+            0.003,
+            -0.03009,
+            0.007
+          ],
+          "kind": "box",
+          "rgba": [
+            0.68,
+            0.72,
+            0.78,
+            1
+          ],
+          "finish": "coat",
+          "replaces": [],
+          "size": [
+            0.002,
+            4e-05,
+            0.009
+          ]
+        },
+        {
+          "id": "mark1",
+          "pos": [
+            0.008,
+            -0.03009,
+            0.007
+          ],
+          "kind": "box",
+          "rgba": [
+            0.68,
+            0.72,
+            0.78,
+            1
+          ],
+          "finish": "coat",
+          "replaces": [],
+          "size": [
+            0.002,
+            4e-05,
+            0.009
+          ]
+        },
+        {
+          "id": "mark2",
+          "pos": [
+            0.013000000000000001,
+            -0.03009,
+            0.007
+          ],
+          "kind": "box",
+          "rgba": [
+            0.68,
+            0.72,
+            0.78,
+            1
+          ],
+          "finish": "coat",
+          "replaces": [],
+          "size": [
+            0.002,
+            4e-05,
+            0.009
+          ]
+        },
+        {
+          "id": "mark3",
+          "pos": [
+            0.018,
+            -0.03009,
+            0.007
+          ],
+          "kind": "box",
+          "rgba": [
+            0.68,
+            0.72,
+            0.78,
+            1
+          ],
+          "finish": "coat",
+          "replaces": [],
+          "size": [
+            0.002,
+            4e-05,
+            0.009
+          ]
+        }
+      ]
+    },
+    {
+      "id": "lift",
+      "pos": [
+        0,
+        0,
+        0.3
+      ],
+      "parts": [
+        {
+          "id": "lift_shape",
+          "kind": "box",
+          "size": [
+            0.02,
+            0.05,
+            0.06
+          ],
+          "density": 500,
+          "friction": 0.8
+        }
+      ],
+      "gravcomp": 1,
+      "joint": {
+        "type": "slide",
+        "axis": [
+          0,
+          0,
+          1
+        ],
+        "range": [
+          -0.1,
+          0.3
+        ],
+        "armature": 0.17,
+        "damping": 40,
+        "kp": 2000
+      },
+      "visuals": [
+        {
+          "id": "housing_drive",
+          "pos": [
+            0,
+            0,
+            0.022
+          ],
+          "kind": "bevel",
+          "rgba": [
+            0.39,
+            0.45,
+            0.52,
+            1
+          ],
+          "finish": "satin",
+          "replaces": [
+            "lift_shape"
+          ],
+          "source": {
+            "kind": "box",
+            "size": [
+              0.169,
+              0.072,
+              0.062
+            ]
+          },
+          "radius": 0.005,
+          "segments": 3
+        },
+        {
+          "id": "guide",
+          "pos": [
+            0,
+            0,
+            -0.012
+          ],
+          "kind": "bevel",
+          "rgba": [
+            0.68,
+            0.72,
+            0.78,
+            1
+          ],
+          "finish": "steel",
+          "replaces": [],
+          "source": {
+            "kind": "box",
+            "size": [
+              0.147,
+              0.06,
+              0.01
+            ]
+          },
+          "radius": 0.001,
+          "segments": 3
+        },
+        {
+          "id": "top",
+          "pos": [
+            0,
+            0,
+            0.059
+          ],
+          "kind": "bevel",
+          "rgba": [
+            0.12,
+            0.145,
+            0.17,
+            1
+          ],
+          "finish": "satin",
+          "replaces": [],
+          "source": {
+            "kind": "box",
+            "size": [
+              0.105,
+              0.064,
+              0.014
+            ]
+          },
+          "radius": 0.002,
+          "segments": 3
+        },
+        {
+          "id": "badge",
+          "pos": [
+            0,
+            -0.036,
+            0.023
+          ],
+          "kind": "bevel",
+          "rgba": [
+            0.12,
+            0.145,
+            0.17,
+            1
+          ],
+          "finish": "coat",
+          "replaces": [],
+          "source": {
+            "kind": "box",
+            "size": [
+              0.052,
+              0.002,
+              0.014
+            ]
+          },
+          "radius": 0.0006,
+          "segments": 3
+        },
+        {
+          "id": "left_fastener0",
+          "pos": [
+            -0.067,
+            -0.036,
+            0.006
+          ],
+          "kind": "cylinder",
+          "rgba": [
+            0.12,
+            0.145,
+            0.17,
+            1
+          ],
+          "finish": "steel",
+          "replaces": [],
+          "radius": 0.005,
+          "height": 0.002,
+          "quat": [
+            0.7071067811865476,
+            0.7071067811865476,
+            0,
+            0
+          ]
+        },
+        {
+          "id": "left_socket0",
+          "pos": [
+            -0.067,
+            -0.037,
+            0.006
+          ],
+          "kind": "cylinder",
+          "rgba": [
+            0.055,
+            0.067,
+            0.082,
+            1
+          ],
+          "finish": "steel",
+          "replaces": [],
+          "radius": 0.0025,
+          "height": 0.0001,
+          "quat": [
+            0.7071067811865476,
+            0.7071067811865476,
+            0,
+            0
+          ]
+        },
+        {
+          "id": "left_fastener1",
+          "pos": [
+            -0.067,
+            -0.036,
+            0.036
+          ],
+          "kind": "cylinder",
+          "rgba": [
+            0.12,
+            0.145,
+            0.17,
+            1
+          ],
+          "finish": "steel",
+          "replaces": [],
+          "radius": 0.005,
+          "height": 0.002,
+          "quat": [
+            0.7071067811865476,
+            0.7071067811865476,
+            0,
+            0
+          ]
+        },
+        {
+          "id": "left_socket1",
+          "pos": [
+            -0.067,
+            -0.037,
+            0.036
+          ],
+          "kind": "cylinder",
+          "rgba": [
+            0.055,
+            0.067,
+            0.082,
+            1
+          ],
+          "finish": "steel",
+          "replaces": [],
+          "radius": 0.0025,
+          "height": 0.0001,
+          "quat": [
+            0.7071067811865476,
+            0.7071067811865476,
+            0,
+            0
+          ]
+        },
+        {
+          "id": "right_fastener0",
+          "pos": [
+            0.067,
+            -0.036,
+            0.006
+          ],
+          "kind": "cylinder",
+          "rgba": [
+            0.12,
+            0.145,
+            0.17,
+            1
+          ],
+          "finish": "steel",
+          "replaces": [],
+          "radius": 0.005,
+          "height": 0.002,
+          "quat": [
+            0.7071067811865476,
+            0.7071067811865476,
+            0,
+            0
+          ]
+        },
+        {
+          "id": "right_socket0",
+          "pos": [
+            0.067,
+            -0.037,
+            0.006
+          ],
+          "kind": "cylinder",
+          "rgba": [
+            0.055,
+            0.067,
+            0.082,
+            1
+          ],
+          "finish": "steel",
+          "replaces": [],
+          "radius": 0.0025,
+          "height": 0.0001,
+          "quat": [
+            0.7071067811865476,
+            0.7071067811865476,
+            0,
+            0
+          ]
+        },
+        {
+          "id": "right_fastener1",
+          "pos": [
+            0.067,
+            -0.036,
+            0.036
+          ],
+          "kind": "cylinder",
+          "rgba": [
+            0.12,
+            0.145,
+            0.17,
+            1
+          ],
+          "finish": "steel",
+          "replaces": [],
+          "radius": 0.005,
+          "height": 0.002,
+          "quat": [
+            0.7071067811865476,
+            0.7071067811865476,
+            0,
+            0
+          ]
+        },
+        {
+          "id": "right_socket1",
+          "pos": [
+            0.067,
+            -0.037,
+            0.036
+          ],
+          "kind": "cylinder",
+          "rgba": [
+            0.055,
+            0.067,
+            0.082,
+            1
+          ],
+          "finish": "steel",
+          "replaces": [],
+          "radius": 0.0025,
+          "height": 0.0001,
+          "quat": [
+            0.7071067811865476,
+            0.7071067811865476,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "left",
+      "pos": [
+        -0.055,
+        0,
+        -0.16
+      ],
+      "parts": [
+        {
+          "id": "left_shape",
+          "kind": "box",
+          "size": [
+            0.02,
+            0.05,
+            0.06
+          ],
+          "density": 500,
+          "friction": 0.8
+        }
+      ],
+      "gravcomp": 1,
+      "joint": {
+        "type": "slide",
+        "axis": [
+          1,
+          0,
+          0
+        ],
+        "range": [
+          -0.1,
+          0.3
+        ],
+        "armature": 0.17,
+        "damping": 40,
+        "kp": 2000
+      },
+      "parent": "lift",
+      "visuals": [
+        {
+          "id": "left_slide",
+          "pos": [
+            0,
+            0,
+            0.134
+          ],
+          "kind": "bevel",
+          "rgba": [
+            0.12,
+            0.145,
+            0.17,
+            1
+          ],
+          "finish": "satin",
+          "replaces": [
+            "left_shape"
+          ],
+          "source": {
+            "kind": "box",
+            "size": [
+              0.032,
+              0.052,
+              0.02
+            ]
+          },
+          "radius": 0.0015,
+          "segments": 3
+        },
+        {
+          "id": "left_finger",
+          "pos": [
+            -0.003,
+            0,
+            0.062
+          ],
+          "kind": "bevel",
+          "rgba": [
+            0.68,
+            0.72,
+            0.78,
+            1
+          ],
+          "finish": "steel",
+          "replaces": [],
+          "source": {
+            "kind": "box",
+            "size": [
+              0.014,
+              0.038,
+              0.133
+            ]
+          },
+          "radius": 0.0018,
+          "segments": 3
+        },
+        {
+          "id": "left_jaw",
+          "pos": [
+            -0.003,
+            0,
+            0.0
+          ],
+          "kind": "bevel",
+          "rgba": [
+            0.39,
+            0.45,
+            0.52,
+            1
+          ],
+          "finish": "satin",
+          "replaces": [],
+          "source": {
+            "kind": "box",
+            "size": [
+              0.014,
+              0.05,
+              0.06
+            ]
+          },
+          "radius": 0.0015,
+          "segments": 3
+        },
+        {
+          "id": "left_pad",
+          "pos": [
+            0.007,
+            0,
+            0.0
+          ],
+          "kind": "bevel",
+          "rgba": [
+            0.055,
+            0.067,
+            0.082,
+            1
+          ],
+          "finish": "polymer",
+          "replaces": [],
+          "source": {
+            "kind": "box",
+            "size": [
+              0.006,
+              0.05,
+              0.06
+            ]
+          },
+          "radius": 0.0007,
+          "segments": 3
+        },
+        {
+          "id": "left_screw0",
+          "pos": [
+            -0.003,
+            -0.025,
+            0.012
+          ],
+          "kind": "cylinder",
+          "rgba": [
+            0.12,
+            0.145,
+            0.17,
+            1
+          ],
+          "finish": "steel",
+          "replaces": [],
+          "radius": 0.004,
+          "height": 0.002,
+          "quat": [
+            0.7071067811865476,
+            0.7071067811865476,
+            0,
+            0
+          ]
+        },
+        {
+          "id": "left_screw1",
+          "pos": [
+            -0.003,
+            -0.025,
+            -0.013
+          ],
+          "kind": "cylinder",
+          "rgba": [
+            0.12,
+            0.145,
+            0.17,
+            1
+          ],
+          "finish": "steel",
+          "replaces": [],
+          "radius": 0.004,
+          "height": 0.002,
+          "quat": [
+            0.7071067811865476,
+            0.7071067811865476,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "right",
+      "pos": [
+        0.055,
+        0,
+        -0.16
+      ],
+      "parts": [
+        {
+          "id": "right_shape",
+          "kind": "box",
+          "size": [
+            0.02,
+            0.05,
+            0.06
+          ],
+          "density": 500,
+          "friction": 0.8
+        }
+      ],
+      "gravcomp": 1,
+      "joint": {
+        "type": "slide",
+        "axis": [
+          -1,
+          0,
+          0
+        ],
+        "range": [
+          -0.1,
+          0.3
+        ],
+        "armature": 0.17,
+        "damping": 40,
+        "kp": 2000
+      },
+      "parent": "lift",
+      "visuals": [
+        {
+          "id": "right_slide",
+          "pos": [
+            0,
+            0,
+            0.134
+          ],
+          "kind": "bevel",
+          "rgba": [
+            0.12,
+            0.145,
+            0.17,
+            1
+          ],
+          "finish": "satin",
+          "replaces": [
+            "right_shape"
+          ],
+          "source": {
+            "kind": "box",
+            "size": [
+              0.032,
+              0.052,
+              0.02
+            ]
+          },
+          "radius": 0.0015,
+          "segments": 3
+        },
+        {
+          "id": "right_finger",
+          "pos": [
+            0.003,
+            0,
+            0.062
+          ],
+          "kind": "bevel",
+          "rgba": [
+            0.68,
+            0.72,
+            0.78,
+            1
+          ],
+          "finish": "steel",
+          "replaces": [],
+          "source": {
+            "kind": "box",
+            "size": [
+              0.014,
+              0.038,
+              0.133
+            ]
+          },
+          "radius": 0.0018,
+          "segments": 3
+        },
+        {
+          "id": "right_jaw",
+          "pos": [
+            0.003,
+            0,
+            0.0
+          ],
+          "kind": "bevel",
+          "rgba": [
+            0.39,
+            0.45,
+            0.52,
+            1
+          ],
+          "finish": "satin",
+          "replaces": [],
+          "source": {
+            "kind": "box",
+            "size": [
+              0.014,
+              0.05,
+              0.06
+            ]
+          },
+          "radius": 0.0015,
+          "segments": 3
+        },
+        {
+          "id": "right_pad",
+          "pos": [
+            -0.007,
+            0,
+            0.0
+          ],
+          "kind": "bevel",
+          "rgba": [
+            0.055,
+            0.067,
+            0.082,
+            1
+          ],
+          "finish": "polymer",
+          "replaces": [],
+          "source": {
+            "kind": "box",
+            "size": [
+              0.006,
+              0.05,
+              0.06
+            ]
+          },
+          "radius": 0.0007,
+          "segments": 3
+        },
+        {
+          "id": "right_screw0",
+          "pos": [
+            0.003,
+            -0.025,
+            0.012
+          ],
+          "kind": "cylinder",
+          "rgba": [
+            0.12,
+            0.145,
+            0.17,
+            1
+          ],
+          "finish": "steel",
+          "replaces": [],
+          "radius": 0.004,
+          "height": 0.002,
+          "quat": [
+            0.7071067811865476,
+            0.7071067811865476,
+            0,
+            0
+          ]
+        },
+        {
+          "id": "right_screw1",
+          "pos": [
+            0.003,
+            -0.025,
+            -0.013
+          ],
+          "kind": "cylinder",
+          "rgba": [
+            0.12,
+            0.145,
+            0.17,
+            1
+          ],
+          "finish": "steel",
+          "replaces": [],
+          "radius": 0.004,
+          "height": 0.002,
+          "quat": [
+            0.7071067811865476,
+            0.7071067811865476,
+            0,
+            0
+          ]
+        }
+      ]
+    }
+  ],
+  "name": "Transfer axis / contact replay",
+  "task": {
+    "goal": [
+      0.1,
+      0.019,
+      0.019
+    ],
+    "tolerance": 0.1,
+    "horizon": 70
+  },
+  "camera": [
+    0.239,
+    -0.571,
+    0.375
+  ],
+  "axes": [
+    0.9224543697639271,
+    0.38610611974357023,
+    -0.0,
+    -0.06277664048154313,
+    0.14998101135966999,
+    0.9866938682496116
+  ]
+}

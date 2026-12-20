@@ -211,6 +211,7 @@ class World:
             self._native = _native.Native(native_library(), str(Path(path).resolve(strict=True)), self.timestep)
         else:
             raise ValueError("unknown world backend")
+        self._scene_visual = self._visual
         self.lock = RLock()
         self.controller, self.rng = {}, random.Random(seed)
         self.events = deque(maxlen=4096)
@@ -233,22 +234,28 @@ class World:
             return view
 
     def attach_visuals(self, surfaces):
-        """Replace whole fixed-root or driven links in camera output only."""
+        """Replace external surfaces, retaining authored visuals on other bodies."""
         from . import _native
         if self.backend != "rust":
             raise ValueError("visual surfaces require Rust")
         links = {s["body"] for s in surfaces}
-        if links.intersection(self.free_bodies) or not links.issubset({k for k,_ in self.labels}):
-            raise ValueError("expected fixed or joint-mounted surfaces")
+        if not links.issubset({k for k,_ in self.labels}):
+            raise ValueError("unknown visual mount")
+        base, colors, finishes, names = self._scene_visual or (
+            None, self._colors, self._materials, self.labels)
+        if any(k in links for k, _ in names[len(self.labels):]):
+            raise ValueError("edit authored surfaces on this body before attaching replacements")
+        free = [(i, self.free_bodies.index(s["body"])) for i,s in enumerate(surfaces)
+                if s["body"] in self.free_bodies]
         hidden = [i for i,(k,_) in enumerate(self.labels) if k in links]
         sources = [(self.joints.index(s["body"]) if s["body"] in self.joints else None,
                     s["data"], s["format"], s["scale"], s["quat"], s["pos"]) for s in surfaces]
-        names = self.labels + tuple((s["body"],s["name"]) for s in surfaces)
+        names = names + tuple((s["body"],s["name"]) for s in surfaces)
         if len(set(names)) != len(names):
             raise ValueError("duplicate camera labels")
-        colors = self._colors + [list(s["color"]) for s in surfaces]
-        finishes = self._materials + [_FINISH[s["finish"]] for s in surfaces]
-        rig = _native.VisualRig(hidden, sources)
+        colors = colors + [list(s["color"]) for s in surfaces]
+        finishes = finishes + [_FINISH[s["finish"]] for s in surfaces]
+        rig = _native.VisualRig(hidden, sources, free, base)
         with self.lock:
             self._visual = (rig, colors, finishes, names)
 

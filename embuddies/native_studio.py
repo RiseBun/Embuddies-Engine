@@ -86,7 +86,7 @@ def arm_surfaces(scene):
     allowed = set()
     for b in original["bodies"]:
         actual = by_name.get(b["id"])
-        if not actual or actual.get("parent") != b.get("parent"):
+        if not actual or actual.get("visuals") or actual.get("parent") != b.get("parent"):
             continue
         if not b.get("joint") and actual.get("pos", [0,0,0]) != b.get("pos", [0,0,0]):
             continue
@@ -107,7 +107,7 @@ class NativeScene:
         self.authored = authored if authored is not None else scene
         self.scene = scene
         self.world = World.load(scene)
-        self._skin = True if self.world._visual is not None else None
+        self._skin = None
         self.dt = self.world.timestep
         self.nu = len(self.world.joints)
         self.mass_properties = {}
@@ -152,7 +152,7 @@ class NativeScene:
             surfaces = arm_surfaces(self.authored)
             if surfaces:
                 self.world.attach_visuals(surfaces)
-            self._skin = bool(surfaces)
+            self._skin = self.world._visual is not None
         return dict(width=size[0],height=size[1],origin=origin,axes=axes,
                     intrinsics=intrinsics,visual=bool(studio and self._skin))
 

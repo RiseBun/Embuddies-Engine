@@ -106,7 +106,10 @@ impl VisualRig {
         Ok((Self(v.rig.into()),v.colors,v.materials,v.labels))
     }
     #[new]
-    fn new(py: Python<'_>, hidden: Vec<usize>, sources: Vec<Source>) -> PyResult<Self> {
+    #[pyo3(signature=(hidden,sources,free=None,base=None))]
+    fn new(py: Python<'_>, hidden: Vec<usize>, sources: Vec<Source>,
+           free:Option<Vec<(usize,usize)>>,base:Option<&VisualRig>) -> PyResult<Self> {
+        let base=base.map(|b|b.0.clone());
         if sources.len() > 1024
             || sources.iter().map(|s| s.1.len()).sum::<usize>() > 128 * 1024 * 1024
         {
@@ -129,7 +132,7 @@ impl VisualRig {
                     faces,
                 });
             }
-            Rig::new(hidden, parts)
+            Rig::mounted(hidden, parts,free.as_deref().unwrap_or_default(),base.as_deref())
                 .map(|r| Self(r.into()))
                 .map_err(String::from)
         })

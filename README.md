@@ -36,6 +36,21 @@ does not establish lateral, joint-force, or real-hardware accuracy.
 新功能见 [机器人训练与实拍数据工作流](ROBOTICS.md) 和 [L40S 验证报告](VALIDATION.md)。
 用于具身研究的环境编译、编辑、仿真和轨迹采集工具。输入是带稳定 ID 的零件和关节描述，输出是可编辑场景、可执行 MJCF、批量评测和控制步对齐的 HDF5 数据。
 
+## 自由刚体外观、抓取和训练数据
+
+```sh
+emb simulate examples/transfer.json examples/transfer-actions.json --stride 20 --visual --studio --frames transfer
+python scripts/audit_free_visual.py /path/to/emb new-audit --cuda --reference
+```
+
+第一条命令完全由 Rust 执行。从已安装的原生 wheel 运行第二条命令。可省略 --cuda 和 --reference 进行 CPU 验证。--reference 单独使用 MuJoCo 3.3.1。若有本地 Panda XML 与配套网格，可再加 --panda /path/to/panda.xml 和 --cuda，验证深度引导与双指反馈控制。
+
+- free 刚体的 visuals 以其局部原点为基准，随位置和 wxyz 四元数变换。碰撞体偏心或有多个零件时仍以刚体为准。场景中自由体的顺序与 qpos 的七元数据块对应，不能拿碰撞标签当索引。
+- edit 支持 add_visual（body 和带 id、kind、rgba 的 value）、remove_visual（body、part）、visual_geometry（body、part 和完整几何 value）。visual 可写入 replaces 数组。替换几何保留位置和材质。所有操作与其他场景编辑一起验证并提交。
+- attach_visuals 可挂载自由物体的 OBJ/STL，替换上次外部挂载并保留其他刚体的内嵌外观。禁止同时给同一刚体指定内嵌和外部外观。接触数据按碰撞标签保存，视觉分割按相机标签保存。
+- 示例的夹爪外壳和标记仅用于观察，实际参与求解的是简化碰撞体。20 ms 采集一次动作后图像与瞬时力，part_impulse 覆盖全部 20 个子步。每组执行 60 次控制，含松爪落回台面的过程。零摩擦组将所有接触面的摩擦置零，参考仿真使用 condim=1 消除切向约束。
+- report.json 中 full_rate 逐毫秒比较物体竖直位移，default 和 pyramid 分别表示默认接触和 20 ms 时间常数、阻尼比 1 的金字塔摩擦锥。结果只适用于这条轨迹和当前配置。八世界验证与 Panda 实验为独立测试。
+
 ## 分离机器人外观与物理几何
 
 ```sh

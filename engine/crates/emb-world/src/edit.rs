@@ -153,13 +153,44 @@ fn apply(doc: &mut Value, op: &Value) -> R<()> {
     }
     let b = &mut doc["bodies"][i];
     match kind {
+        "add_visual" => {
+            fields(op, &["op", "body", "value"])?;
+            id(value, "id")?;
+            let mut allowed = GEOMETRY.to_vec();
+            allowed.extend(["id", "pos", "quat", "scale", "rgba", "finish", "replaces"]);
+            fields(value, &allowed)?;
+            if b.get("visuals").is_none() {
+                b["visuals"] = json!([]);
+            }
+            b["visuals"]
+                .as_array_mut()
+                .ok_or("expected visuals")?
+                .push(value.clone());
+        }
+        "remove_visual" => {
+            fields(op, &["op", "body", "part"])?;
+            let k = index(&b["visuals"], id(op, "part")?)?;
+            b["visuals"].as_array_mut().unwrap().remove(k);
+            if b["visuals"].as_array().unwrap().is_empty() {
+                b.as_object_mut().unwrap().remove("visuals");
+            }
+        }
+        "visual_geometry" => {
+            fields(op, &["op", "body", "part", "value"])?;
+            let k = index(&b["visuals"], id(op, "part")?)?;
+            let v = &mut b["visuals"][k];
+            for key in GEOMETRY {
+                v.as_object_mut().ok_or("expected visual")?.remove(*key);
+            }
+            merge(v, value, GEOMETRY)?;
+        }
         "visual" => {
             fields(op, &["op", "body", "part", "value"])?;
             let k = index(&b["visuals"], id(op, "part")?)?;
             merge(
                 &mut b["visuals"][k],
                 value,
-                &["pos", "quat", "scale", "rgba", "finish"],
+                &["pos", "quat", "scale", "rgba", "finish", "replaces"],
             )?;
         }
         "remove_body" => {

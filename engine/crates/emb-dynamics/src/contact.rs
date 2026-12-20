@@ -26,7 +26,7 @@ pub struct Body {
     pub v: V,
     pub w: V,
 }
-fn basis([s, x, y, z]: [f64; 4]) -> R {
+pub(crate) fn basis([s, x, y, z]: [f64; 4]) -> R {
     let u = [x, y, z];
     ID.map(|e| add(e, mul(cross(u, add(cross(u, e), mul(e, s))), 2.)))
 }
