@@ -315,6 +315,8 @@ pub enum GripMode {
 }
 #[derive(Default)]
 pub struct Grip {
+    loaded_side: Option<usize>,
+    reversals: u32,
     hold_time: f64,
     normal: [f64; 2],
     shear: [f64; 2],
@@ -401,8 +403,19 @@ impl Grip {
         }
         let mut frames = vec![controller.model.root(); state.q.len()];
         controller.model.frames(state, &mut frames);
-        let axis = frames[controller.fingers[usize::from(b > a)]].axis;
-        let next = add(self.shift, mul(axis, 0.012 * controller.period));
+        let side = usize::from(b > a);
+        // A change of loaded pad brackets the center. Bisect the correction
+        // on reversal to avoid a two-sample limit cycle at fixed wrist speed.
+        if self
+            .loaded_side
+            .replace(side)
+            .is_some_and(|last| last != side)
+        {
+            self.reversals = (self.reversals + 1).min(6);
+        }
+        let axis = frames[controller.fingers[side]].axis;
+        let step = 0.012 * controller.period / (1u32 << self.reversals) as f64;
+        let next = add(self.shift, mul(axis, step));
         if dot(next, next) <= 0.008_f64.powi(2) {
             controller.goal = add(controller.goal, sub(next, self.shift));
             self.shift = next;

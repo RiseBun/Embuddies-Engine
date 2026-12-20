@@ -195,3 +195,60 @@ Scores require a bilateral hold and at least 70 mm lift over the final five
 samples. The study does not test object damage or real grasp safety.
 
 For parallel counterfactuals pass efforts shaped [branch, step, joint] to branches.rollout(paths, steps, efforts=efforts). Each branch starts from the same snapshot. Invalid requests leave the live world unchanged.
+
+## Persistent contact manifolds
+
+The CPU and CUDA solvers use the same projected Coulomb disk iteration.
+A positive-definite 2x2 tangent effective inverse mass uses twice the
+reciprocal trace to minimize the worst linear error factor. Rank-deficient
+blocks use the reciprocal of the largest eigenvalue when nonzero.
+Both rules include joint coupling and both
+free-body angular terms. The disk projection then commutes with changes of
+orthonormal tangent basis, even when the two principal masses differ.
+
+Passive rigid contacts reuse a prior world-space impulse only once, for the same
+ordered part pair and a nearby point with a similar normal. The lookup
+radius is min(0.5 m/s times dt, 2 mm). Reject normal speeds above 0.15 m/s,
+bias above 0.1 m/s or cached normal velocity increments above 0.5 m/s.
+Project the impulse into the new friction cone before applying it. Impact
+rejection is heuristic. Driven contacts start cold because actuator targets
+can change while the poses stay fixed. Compliance and relaxation also
+start from zero.
+
+Free/free contact chains propagate load slowly. The solver allows up to
+96 sweeps for connected constraints. Each dynamic island has its own
+convergence mask so unrelated collisions cannot delay early exit. Other
+constraints retain the 24-sweep cap. Sharing a static floor does not
+connect islands. An articulation is treated as one coupled node.
+Cloned worlds, restored frames and separate CUDA launches preserve contact
+history. When manually teleporting by mutating public Rust state, clear
+`world.contacts` too. Use `World::replay` for explicit pose changes.
+
+Run `python scripts/verify_stack.py stack.json` with the CUDA build and
+MuJoCo 3.3.1. The audit checks rotated slides, two to eight stacked boxes,
+snapshot replay and CPU/CUDA agreement over one second. It samples every
+20 ms. The reference uses elliptic friction and default soft contacts;
+height and jitter are descriptive, not a requirement that rigid bodies
+compress like the reference. Use `--cpu` to omit the GPU or `--baseline`
+to record a pre-change build without the new thresholds.
+
+Additional contact checks (CPU baseline and candidate in separate environments):
+
+```sh
+python scripts/verify_tower.py tower.json
+python scripts/verify_rotation.py current.json
+# Generate old.json with the same verify_rotation.py using --baseline and the prior wheel.
+python scripts/compare_sliding.py old.json current.json slip.json
+```
+
+The tower test records the top body every 100 ms over ten simulated seconds.
+The rotation test compares 32 setups with and without a global yaw. Sliding
+error uses the horizontal endpoint at 700 ms against each corresponding
+MuJoCo pose. All tests are synthetic and do not identify real materials.
+
+During force-controlled closure a reversal of unilateral pad loading halves
+the next lateral correction (up to six halvings). This limits chatter without
+relaxing the bilateral dwell or timeout. Run the fixed Panda pressure suite
+with `python scripts/grip_audit.py pressure.json --require-force-success --reference`
+and EMB_PANDA_XML set. The gate covers both native force modes on this fixture.
+Reference feedback and action replay are reported separately.

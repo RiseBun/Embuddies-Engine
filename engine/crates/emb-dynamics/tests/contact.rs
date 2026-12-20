@@ -161,3 +161,88 @@ fn packed_geometry_keeps_topology() {
         );
     }
 }
+
+#[test]
+fn sliding_is_independent_of_tangent_basis() {
+    let mut distances: Vec<f64> = vec![];
+    for theta in [0f64, 0.31, 0.73, 1.13] {
+        let (s, c) = theta.sin_cos();
+        let mut floor = floor();
+        floor.friction = 0.36;
+        let mut object = block([0., 0., 0.025], [0.06, 0.0375, 0.025], 0.225);
+        object.quat = [(theta / 2.).cos(), 0., 0., (theta / 2.).sin()];
+        object.v = [0.85 * c, 0.85 * s, 0.];
+        object.friction = 0.36;
+        let mut w = World::new(model(vec![]), vec![floor, object]).unwrap();
+        w.advance(&[], 320).unwrap();
+        let [x, y, _] = w.bodies()[1].p;
+        let distance = x * c + y * s;
+        assert!((x * s - y * c).abs() < 1e-5);
+        assert!((distance - 0.85 * 0.85 / (2. * 0.36 * 9.81)).abs() < 0.001);
+        for other in &distances {
+            assert!((distance - *other).abs() < 1e-6);
+        }
+        distances.push(distance);
+    }
+}
+
+#[test]
+fn resting_tower_and_chunked_steps() {
+    for count in [2, 4, 6, 8] {
+        let mut bodies = vec![floor()];
+        for i in 0..count {
+            bodies.push(block(
+                [0., 0., 0.025 + 0.05 * i as f64],
+                [0.06, 0.0375, 0.025],
+                0.225,
+            ));
+        }
+        let mut w = World::new(model(vec![]), bodies).unwrap();
+        let mut clone = w.clone();
+        let mut peak = 0f64;
+        let mut min = f64::INFINITY;
+        let mut max = 0f64;
+        for i in 0..50 {
+            w.advance(&[], 20).unwrap();
+            for b in &w.bodies()[1..] {
+                peak = peak.max(b.p[0].hypot(b.p[1]));
+            }
+            if i >= 40 {
+                let z = w.bodies()[count].p[2];
+                min = min.min(z);
+                max = max.max(z);
+            }
+        }
+        clone.advance(&[], 1000).unwrap();
+        for (left, right) in clone.bodies().iter().zip(w.bodies()) {
+            assert_eq!(left.p, right.p);
+            assert_eq!(left.v, right.v);
+        }
+        eprintln!("layers {count} drift {peak:e} jitter {:e}", max - min);
+        assert!(peak < 0.0002 && max - min < 0.00002);
+        assert!((max - (count as f64 * 0.05 - 0.025)).abs() < 0.0002);
+    }
+}
+
+#[test]
+fn shared_floor_does_not_change_slide_when_a_tower_is_added() {
+    let mut payload = block([-0.8, 0., 0.025], [0.06, 0.0375, 0.025], 0.225);
+    payload.v = [0.57, 0.38, 0.];
+    let mut single = World::new(model(vec![]), vec![floor(), payload.clone()]).unwrap();
+    let mut bodies = vec![floor(), payload];
+    for i in 0..4 {
+        bodies.push(block(
+            [0.5, 0., 0.025 + 0.05 * i as f64],
+            [0.06, 0.0375, 0.025],
+            0.225,
+        ));
+    }
+    let mut scene = World::new(model(vec![]), bodies).unwrap();
+    for _ in 0..10 {
+        single.advance(&[], 10).unwrap();
+        scene.advance(&[], 10).unwrap();
+        for j in 0..3 {
+            assert!((single.bodies()[1].p[j] - scene.bodies()[1].p[j]).abs() < 1e-8);
+        }
+    }
+}

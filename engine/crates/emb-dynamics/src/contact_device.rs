@@ -1,6 +1,6 @@
 // Per-world transfer format: [q, v, k, d, collider count, contact count,
 // collider records, contact records]. All offsets measured in f64 words.
-// Validated by the CPU constructor. Contact slots are outputs, never inputs.
+// Validated by the CPU constructor. Prior contact slots seed persistent rigid contacts across launches.
 pub const MAX_COLLIDERS: usize = 512;
 pub const MAX_HITS: usize = 64;
 pub const BODY_WORDS: usize = 43;
@@ -199,6 +199,21 @@ fn simulate(
             exclude_link: (a[35] >= 0.).then_some(a[35] as usize),
             offset: triple(a, 36),
             quat: quat(a, 39),
+        });
+    }
+    let prior = x[2 * n + 3] as usize;
+    if prior > MAX_HITS {
+        return Err("invalid prior manifold");
+    }
+    for i in 0..prior {
+        let row = &x[2 * n + 4 + count * BODY_WORDS + i * HIT_WORDS..];
+        contacts.push(Contact {
+            a: row[0] as usize,
+            b: row[1] as usize,
+            point: triple(row, 2),
+            normal: triple(row, 5),
+            depth: row[8],
+            impulse: triple(row, 9),
         });
     }
     let mut frames = [m.root(); GPU_LIMIT];

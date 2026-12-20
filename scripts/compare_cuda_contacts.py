@@ -43,3 +43,10 @@ for key in ("cpu","mujoco"):
                     mae_mm=np.mean(errors)*1000,max_mm=max(errors)*1000)
 print(sim.device,stats)
 Path(sys.argv[1]).write_text(json.dumps(dict(device=sim.device,version=mj.__version__,steps=700,threshold_m=.21,stats=stats,rows=rows),indent=2))
+
+# In this symmetric fixture increasing closure should not collapse the lift.
+for mu in (.2, .8):
+    heights = [r["cuda"] for r in rows if r["mu"] == mu]
+    assert min(np.diff(heights)) >= -.001, (mu, heights)
+assert stats["cpu"]["max_mm"] < 1e-4
+assert stats["mujoco"]["agreement"] >= 61 and stats["mujoco"]["mae_mm"] < 1.5

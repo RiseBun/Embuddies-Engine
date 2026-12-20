@@ -47,6 +47,14 @@ if __name__=="__main__":
     cli.add_argument("--seed",type=int,default=9317)
     cli.add_argument("--density",type=float,default=8000.)
     cli.add_argument("--reference",action="store_true")
+    cli.add_argument("--require-force-success", action="store_true",
+                     help="Fail on any native constant/adaptive miss in the pressure regression.")
     args=cli.parse_args()
     report=audit(Path(os.environ["EMB_PANDA_XML"]).resolve(),args.seed,args.density,args.reference)
     args.output.write_text(json.dumps(report,allow_nan=False,indent=2))
+    if args.require_force_success:
+        for mode in ("constant", "adaptive"):
+            group = [r for r in report["rows"] if r["mode"] == mode]
+            misses = [r["index"] for r in group if not r["success"]]
+            if len(group) != 24 or misses:
+                raise SystemExit(f"{mode}: {len(group)} trials, failed indices {misses}")

@@ -191,6 +191,8 @@ struct Row {
 #[cfg_attr(target_arch = "nvptx64", derive(Clone, Copy, Default))]
 struct Constraint {
     rows: [Row; 3],
+    island: usize,
+    tangent_step: f64,
     lambda: V,
     mu: f64,
     bias: f64,
@@ -358,6 +360,7 @@ impl World {
             }
             normalize(&mut mounts[i].quat)?;
         }
+        self.contacts.clear();
         self.mounts = mounts.into();
         Ok(self)
     }
@@ -412,6 +415,7 @@ impl World {
                 return Err("invalid contact stiffness or damping");
             }
         }
+        self.contacts.clear();
         self.compliance = parameters.map_or(Response::Rigid, Response::Spring);
         Ok(self)
     }
@@ -419,6 +423,7 @@ impl World {
         if !time.is_finite() || time < 2. * self.model.dt || !ratio.is_finite() || ratio < 0.5 {
             return Err("expected time_constant >= two timesteps and damping_ratio >= 0.5");
         }
+        self.contacts.clear();
         self.compliance = Response::Relaxation(time, ratio);
         Ok(self)
     }
@@ -458,7 +463,7 @@ impl World {
         steps: usize,
     ) -> Result<(), &'static str> {
         let mut bodies = self.bodies.clone();
-        let mut contacts = vec![];
+        let mut contacts = self.contacts.clone();
         let mut proxies = Vec::new();
         let mut shapes = Vec::with_capacity(bodies.len());
         let mut constraints = Vec::new();
@@ -501,11 +506,8 @@ fn ignored(model: &Equations, x: &Body, y: &Body) -> bool {
 }
 
 pub(crate) fn tangent_norm(a: f64, b: f64) -> f64 {
-    #[cfg(not(target_arch = "nvptx64"))]
-    {
-        a.hypot(b)
-    }
-    #[cfg(target_arch = "nvptx64")]
+    // Keep the same evaluation order on both targets: the result now feeds
+    // persistent impulses, so even small per-step differences accumulate.
     {
         let r = a.abs().max(b.abs());
         if r == 0. {
@@ -522,6 +524,145 @@ enum Response {
     Relaxation(f64, f64),
 }
 include!("broadphase.rs");
+// The tangent update is a projected gradient step on a circular Coulomb
+// cone. Use one scalar step for the whole tangent plane.
+// Per-axis scaling before radial projection makes sliding depend on the
+// arbitrary tangent basis. Include the articulated and free angular cross term.
+fn tangent_step(a: &Row, b: &Row) -> f64 {
+    let cross =
+        a.j.iter()
+            .zip(b.delta.iter())
+            .map(|(j, d)| j * d)
+            .sum::<f64>()
+            + dot(a.arms[0], b.angular[0])
+            + dot(a.arms[1], b.angular[1]);
+    let hi = 0.5 * (a.den + b.den + tangent_norm(a.den - b.den, 2. * cross));
+    let lo = (a.den + b.den - hi).max(0.);
+    if hi <= 1e-12 {
+        0.
+    } else if lo <= 1e-12 * hi {
+        // Avoid oscillation in a rank-deficient tangent plane.
+        1. / hi
+    } else {
+        // Minimax Richardson step for a positive-definite block.
+        2. / (hi + lo)
+    }
+}
+
+fn project_tangent(c: &mut Constraint) {
+    let length = tangent_norm(c.lambda[1], c.lambda[2]);
+    let bound = c.mu * c.lambda[0];
+    if length > bound {
+        let scale = bound / length;
+        c.lambda[1] *= scale;
+        c.lambda[2] *= scale;
+    }
+}
+
+// Reuse persistent rigid contacts only. Match in world space by authored
+// part IDs, proximity and normal agreement. A prior point can seed at most
+// one new constraint, even when convex cells share a part ID.
+fn seed_contact(
+    c: &mut Constraint,
+    old: &mut [Contact],
+    mounts: &[Mount],
+    bodies: &[Body],
+    v: &[f64],
+    h: f64,
+) {
+    let a = mounts[c.hit.a];
+    let b = mounts[c.hit.b];
+    // Actuator targets can reverse without any change of pose.
+    if bodies[a.owner].link.is_some() || bodies[b.owner].link.is_some() {
+        return;
+    }
+    let speed = c.rows[0].speed(bodies, [a.owner, b.owner], v);
+    if speed.abs() > 0.15 || c.bias > 0.1 {
+        return;
+    }
+    let mut distance = (0.5 * h).min(0.002);
+    distance *= distance;
+    let mut best = None;
+    for (k, hit) in old.iter().enumerate() {
+        if hit.a != a.part || hit.b != b.part || dot(hit.normal, c.hit.normal) < 0.995 {
+            continue;
+        }
+        let diff = sub(hit.point, c.hit.point);
+        let r = dot(diff, diff);
+        if r < distance {
+            best = Some(k);
+            distance = r;
+        }
+    }
+    if let Some(k) = best {
+        let hit = &mut old[k];
+        // Bound the seeded velocity jump to reject impact impulses.
+        let normal = dot(hit.impulse, c.hit.normal);
+        if !normal.is_finite() || normal <= 0. || normal * c.rows[0].den > 0.5 {
+            return;
+        }
+        for i in 0..3 {
+            c.lambda[i] = dot(hit.impulse, c.rows[i].dir);
+        }
+        project_tangent(c);
+        hit.normal = [0.; 3];
+    }
+}
+
+// A collider attached to a free assembly uses its owner's node. Articulated
+// links share one conservative node because joint reactions can travel
+// through the mass solve. Static supports have no degrees of freedom and
+// must never connect otherwise unrelated assemblies.
+fn root_of(parents: &mut [u16; MAX_COLLIDERS], mut i: usize) -> usize {
+    while parents[i] != 0 {
+        let j = parents[i] as usize - 1;
+        if parents[j] != 0 {
+            parents[i] = parents[j];
+        }
+        i = j;
+    }
+    i
+}
+fn islands(rows: &mut [Constraint], mounts: &[Mount], bodies: &[Body]) -> [u64; WORDS] {
+    let mut coupled = [0u64; WORDS];
+    if rows.is_empty() {
+        return coupled;
+    }
+    let mut parents = [0u16; MAX_COLLIDERS];
+    let robot = bodies.iter().position(|b| b.link.is_some());
+    let node = |k: usize| {
+        let i = mounts[k].owner;
+        if bodies[i].link.is_some() {
+            robot
+        } else if bodies[i].mass > 0. {
+            Some(i)
+        } else {
+            None
+        }
+    };
+    for c in rows.iter_mut() {
+        let a = node(c.hit.a);
+        let b = node(c.hit.b);
+        // A zero-mobility normal was discarded during row construction.
+        let i = a.or(b).unwrap_or(0);
+        c.island = i;
+        if let Some(j) = b {
+            let u = root_of(&mut parents, i);
+            let v = root_of(&mut parents, j);
+            if u != v {
+                parents[u.max(v)] = (u.min(v) + 1) as u16;
+            }
+        }
+    }
+    for c in rows.iter_mut() {
+        let i = root_of(&mut parents, c.island);
+        c.island = i;
+        if bodies[mounts[c.hit.a].owner].mass > 0. && bodies[mounts[c.hit.b].owner].mass > 0. {
+            coupled[i / 64] |= 1u64 << (i % 64);
+        }
+    }
+    coupled
+}
 fn resolve(
     m: &Equations,
     f: &[Frame],
@@ -593,6 +734,8 @@ fn resolve(
                     return Err("contact capacity");
                 }
                 constraints.push(Constraint {
+                    island: 0,
+                    tangent_step: tangent_step(&rows[1], &rows[2]),
                     rows,
                     mu: root64(bodies[a].friction * bodies[b].friction),
                     lambda: [0.; 3],
@@ -610,9 +753,31 @@ fn resolve(
             }
         }
     }
-    for _ in 0..24 {
-        let mut change = 0.0_f64;
+    if !contacts.is_empty() && matches!(compliance, Response::Rigid) {
         for c in constraints.iter_mut() {
+            seed_contact(c, contacts, mounts, bodies, v, h);
+        }
+        for c in constraints.iter() {
+            if c.lambda[0] == 0. {
+                continue;
+            }
+            let pair = [mounts[c.hit.a].owner, mounts[c.hit.b].owner];
+            for i in 0..3 {
+                c.rows[i].apply(bodies, pair, v, c.lambda[i]);
+            }
+        }
+    }
+    let extended = islands(constraints, mounts, bodies);
+    let mut active = [u64::MAX; WORDS];
+    for sweep in 0..96 {
+        let mut next = [0u64; WORDS];
+        for c in constraints.iter_mut() {
+            let word = c.island / 64;
+            let bit = 1u64 << (c.island % 64);
+            if active[word] & bit == 0 {
+                continue;
+            }
+            let mut change = 0f64;
             let previous = c.lambda;
             let pair = [mounts[c.hit.a].owner, mounts[c.hit.b].owner];
             let r = &c.rows[0];
@@ -624,25 +789,23 @@ fn resolve(
             let old = c.lambda;
             for i in 1..3 {
                 let r = &c.rows[i];
-                if r.den > 1e-12 {
-                    c.lambda[i] -= r.speed(bodies, pair, v) / r.den
-                }
+                c.lambda[i] -= r.speed(bodies, pair, v) * c.tangent_step;
             }
-            let length = tangent_norm(c.lambda[1], c.lambda[2]);
-            let bound = c.mu * c.lambda[0];
+            project_tangent(c);
             for i in 1..3 {
-                if length > bound {
-                    c.lambda[i] *= bound / length
-                }
                 c.rows[i].apply(bodies, pair, v, c.lambda[i] - old[i])
             }
             for i in 0..3 {
                 change = change.max((c.lambda[i] - previous[i]).abs())
             }
+            if change >= 1e-12 && (sweep < 23 || extended[word] & bit != 0) {
+                next[word] |= bit;
+            }
         }
-        if change < 1e-12 {
+        if next.iter().all(|&mask| mask == 0) {
             break;
         }
+        active = next;
     }
     contacts.clear();
     for c in constraints.iter_mut() {
