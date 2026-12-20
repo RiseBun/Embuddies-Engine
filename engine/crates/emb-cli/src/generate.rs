@@ -1,4 +1,6 @@
 //! Independent native episodes with a per-episode publication boundary.
+#[path = "imitate.rs"]
+pub mod imitate;
 use crate::{ppo::contract, simulate::Sensors};
 use emb_agent::ppo::Policy;
 use emb_runtime::{
@@ -17,8 +19,9 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 type R<T> = Result<T, Box<dyn std::error::Error>>;
-const HELP:&str="emb episodes FAMILY.json DIR --episodes N [--seed N] [--workers N] [--shooting | --policy RUN | --actions FILE --stride N [--servo FILE]] [--frames [--visual] [--studio]] [--resume]";
+const HELP:&str="emb episodes FAMILY.json DIR --episodes N [--seed N] [--workers N] [--shooting | --policy RUN | --imitation MODEL | --actions FILE --stride N [--servo FILE]] [--frames [--visual] [--studio]] [--resume]";
 enum Mode {
+    Imitation(imitate::Model),
     Goal,
     Shooting,
     Replay(Vec<Vec<f64>>, usize),
@@ -174,6 +177,7 @@ impl Run {
         let doc: Value = serde_json::from_str(&raw)?;
         let spec = &doc["task"];
         let (stride, horizon) = match &self.mode {
+            Mode::Imitation(model) => (model.stride, model.phases.len() as u64),
             Mode::Replay(actions, n) => (*n, actions.len() as u64),
             _ => (
                 usize::try_from(number(spec, "decimation", 10)?)?,
@@ -183,7 +187,7 @@ impl Run {
         if !(1..=100000).contains(&stride) || !(1..=1_000_000).contains(&horizon) {
             return Err("invalid decimation or horizon".into());
         }
-        let goal: Vec<f64> = if matches!(self.mode, Mode::Replay(..)) {
+        let goal: Vec<f64> = if matches!(self.mode, Mode::Replay(..) | Mode::Imitation(_)) {
             vec![]
         } else {
             serde_json::from_value(spec["goal"].clone())?
@@ -202,6 +206,11 @@ impl Run {
                 return Err("invalid replay command".into());
             }
         }
+        let sensors_bc = if let Mode::Imitation(model) = &self.mode {
+            model.bind(&t, &doc)?
+        } else {
+            vec![]
+        };
         let mut pads = bind(&self.servo, &t)?;
         let mut previous = vec![[0.; 3]; t.labels.len()];
         let tmp = self.stage(index);
@@ -222,7 +231,7 @@ impl Run {
         };
         save(&tmp.join("scene.json"), raw.as_bytes())?;
         let mut runtime = NativeRuntime::new(t.world);
-        let mut task = if matches!(self.mode, Mode::Replay(..)) {
+        let mut task = if matches!(self.mode, Mode::Replay(..) | Mode::Imitation(_)) {
             None
         } else {
             Some(
@@ -259,6 +268,7 @@ impl Run {
             }
             let mut proposal = None;
             let mut action = match &self.mode {
+                Mode::Imitation(model) => model.act(count as usize, &row, &sensors_bc)?,
                 Mode::Replay(actions, _) => actions[count as usize].clone(),
                 Mode::Goal => goal.clone(),
                 Mode::Policy(..) => control
@@ -378,6 +388,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> R<()> {
     let mut resume = false;
     let mut stride = None;
     let mut actions = None;
+    let mut imitation = None;
     let mut servo = Value::Null;
     let mut policy = None;
     let mut shooting = false;
@@ -401,6 +412,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> R<()> {
                     return Err("invalid servo file".into());
                 }
             }
+            "--imitation" => imitation = Some(PathBuf::from(value()?)),
             "--actions" => actions = Some(value()?),
             "--stride" => stride = Some(value()?.to_str().ok_or(HELP)?.parse::<usize>()?),
             "--policy" => policy = Some(PathBuf::from(value()?)),
@@ -411,13 +423,21 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> R<()> {
     if !(1..=64).contains(&workers)
         || !(1..=1_000_000).contains(&n)
         || (!frames && (visual || studio))
-        || (actions.is_some() as u8 + shooting as u8 + policy.is_some() as u8 > 1)
+        || (imitation.is_some() as u8
+            + actions.is_some() as u8
+            + shooting as u8
+            + policy.is_some() as u8
+            > 1)
         || (actions.is_none() && (stride.is_some() || !servo.is_null()))
     {
         return Err(HELP.into());
     }
     let raw = fs::read_to_string(input)?;
-    let (mode, controller) = if let Some(path) = actions {
+    let (mode, controller) = if let Some(path) = imitation {
+        let model = imitate::Model::load(&path)?;
+        let spec = json!({"type":"replay","planner":"imitation","stride":model.stride,"sha256":model.digest});
+        (Mode::Imitation(model), spec)
+    } else if let Some(path) = actions {
         let bytes = fs::read(path)?;
         let stride = stride.unwrap_or(1);
         (

@@ -24,10 +24,10 @@ def matched(scene,traj,base):
         w.close()
 
 
-def replay(root):
+def replay(root, modes):
     assert mj.__version__=="3.3.1"
     results = {}
-    for mode in ("fixed","medium","strong","feedback"):
+    for mode in modes:
         rows=[]
         for i in range(128):
             directory=root/mode/f"episode-{i:06}"
@@ -64,4 +64,7 @@ def replay(root):
 if __name__=="__main__":
     ap=argparse.ArgumentParser()
     ap.add_argument("root",type=Path)
-    replay(ap.parse_args().root)
+    ap.add_argument("--imitation",action="store_true")
+    args=ap.parse_args()
+    modes=("blind-touch","blind_ood-touch") if args.imitation else ("fixed","medium","strong","feedback")
+    replay(args.root,modes)

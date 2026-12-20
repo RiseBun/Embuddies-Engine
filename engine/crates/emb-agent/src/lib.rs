@@ -1,4 +1,5 @@
 pub mod curriculum;
+pub mod imitation;
 pub mod manipulation;
 pub mod metrics;
 pub mod ppo;

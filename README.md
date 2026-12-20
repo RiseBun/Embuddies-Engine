@@ -36,6 +36,22 @@ does not establish lateral, joint-force, or real-hardware accuracy.
 新功能见 [机器人训练与实拍数据工作流](ROBOTICS.md) 和 [L40S 验证报告](VALIDATION.md)。
 用于具身研究的环境编译、编辑、仿真和轨迹采集工具。输入是带稳定 ID 的零件和关节描述，输出是可编辑场景、可执行 MJCF、批量评测和控制步对齐的 HDF5 数据。
 
+## Rust 原生模仿学习
+
+```sh
+emb episodes examples/transfer.json demos --episodes 16 --workers 4 --seed 73 --actions examples/transfer-actions.json --stride 20 --servo examples/transfer-servo.json
+emb imitate demos skill --sensor left left_shape --sensor right right_shape
+emb episodes examples/transfer.json eval --episodes 8 --workers 4 --seed 8071 --imitation skill --frames --visual --studio
+```
+
+上述命令使用 CPU 和原生可执行文件。固定场景仅用于接口检查。要验证物理参数变化，请使用带 variations 的场景族，或运行下方审计。推理只需策略目录和新场景。
+
+- 训练读取已完成的原生轨迹目录。每批至少两轮，允许重复指定 `--add OTHER_RUN` 合并不同采集批次。批次之间要求关节顺序、父节点、关节类型及轴、时间步、控制步长和序列长度相同，传感器按物体和部件名匹配。训练校验清单、场景和状态哈希。文件校验不能替代可信的数据来源。
+- 每个控制阶段独立学习标准化的岭回归反馈律。默认正则项 `--ridge 0.02`。输入为执行前的关节位置、速度、上一步动作以及可选部件上一周期的三轴平均接触力。第一个周期缺失的动作和力填零。不读取自由物体真值、专家内部状态或未来观测。输出裁剪到该阶段各关节的示范范围，仍受引擎关节限位约束。
+- policy.json 和 report.json 用于推理，mean.json 是逐步平均动作基线。未筛除失败示范。固定时长、阶段对齐是当前假设，不支持不同长度轨迹的自动对齐或视觉策略。所有示范特征和拟合参数放在内存中。HDF5 导出保留实际动作并标记 planner=imitation，不推断成功标签。
+- `python scripts/audit_imitation.py /path/to/emb NEW_DIR` 训练并对照平均动作、关节反馈、触觉反馈和专家反馈，比较等量多批示范。相同场景族使用未参与训练的种子，另测更重且低摩擦的条件。种子 134981 用于最后一次留出对照。判据见多世界采集章节，不能据此推断真机成功。
+- 在安装原生 wheel 和 MuJoCo 3.3.1 的环境运行 `python scripts/reference_feedback.py NEW_DIR --imitation`，用实发动作对比两种原生接触设置与参考垂直轨迹。
+
 ## 原生接触反馈控制
 
 ```sh

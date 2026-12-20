@@ -46,7 +46,7 @@ def _episode(group, root, index, run, checksum):
         owners = [bodies.index(owner) for owner,_ in slots]
         stride = first["stride"]
         group.attrs.update(seed=cfg["seed"], world_index=index, attempt=entry["attempt"],
-                           num_samples=count, outcome=entry["outcome"], planner=mode,
+                           num_samples=count, outcome=entry["outcome"], planner=cfg["controller"].get("planner",mode),
                            interval_parts=json.dumps(slots), interval_steps=stride,
                            impulse_units="N s", bodies=json.dumps(bodies),
                            joints=json.dumps(first["joints"]), free_bodies=json.dumps(first["free_bodies"]))
