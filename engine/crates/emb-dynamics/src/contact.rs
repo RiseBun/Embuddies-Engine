@@ -240,6 +240,10 @@ pub struct Contact {
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(target_arch = "nvptx64", derive(Default))]
 pub struct Mount {
+    pub contype: u32,
+    pub conaffinity: u32,
+    pub exclusion_mask: u32,
+    pub normal_only: bool,
     pub owner: usize,
     pub part: usize,
     pub exclude_link: Option<usize>,
@@ -485,6 +489,10 @@ impl World {
                 .map(|i| Mount {
                     owner: i,
                     part: i,
+                    contype: 1,
+                    conaffinity: 1,
+                    exclusion_mask: 0,
+                    normal_only: false,
                     exclude_link: None,
                     offset: [0.; 3],
                     quat: [1., 0., 0., 0.],
@@ -614,6 +622,11 @@ impl World {
         world.compliance = Response::Pyramid(time, ratio);
         Ok(world)
     }
+    pub fn with_elliptic(self, time: f64, ratio: f64) -> Result<Self, &'static str> {
+        let mut world = self.with_relaxation(time, ratio)?;
+        world.compliance = Response::Elliptic(time, ratio);
+        Ok(world)
+    }
     /// Tight world-axis bounds of each authored part, merging its convex cells.
     pub fn part_bounds(&self) -> Vec<[V; 2]> {
         let mut bounds = vec![[[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]]; self.part_count()];
@@ -738,7 +751,11 @@ impl World {
         let mut shapes = Vec::with_capacity(bodies.len());
         let mut constraints = Vec::new();
         let m = &self.model;
-        let mut rk = if matches!(m.integrator, Integrator::Rk4 | Integrator::Implicit) {
+        let mut rk = if matches!(m.integrator, Integrator::Rk4 | Integrator::Implicit)
+            || matches!(
+                self.compliance,
+                Response::Elliptic(..) | Response::Pyramid(..)
+            ) {
             vec![RkBody::default(); bodies.len()]
         } else {
             Vec::new()
@@ -786,6 +803,12 @@ impl World {
     }
 }
 fn excluded(mounts: &[Mount], bodies: &[Body], i: usize, j: usize) -> bool {
+    let (x, y) = (&mounts[i], &mounts[j]);
+    if x.exclusion_mask & y.exclusion_mask != 0
+        || (x.contype & y.conaffinity == 0 && y.contype & x.conaffinity == 0)
+    {
+        return true;
+    }
     [(i, j), (j, i)].iter().any(|&(a, b)| {
         mounts[a]
             .exclude_link
@@ -819,12 +842,14 @@ enum Response {
     Spring([f64; 2]),
     Relaxation(f64, f64),
     Pyramid(f64, f64),
+    Elliptic(f64, f64),
 }
 include!("broadphase.rs");
 include!("contact/rk.rs");
 include!("mj_port.rs");
 include!("pins.rs");
 include!("pyramid.rs");
+include!("elliptic.rs");
 #[cfg(target_arch = "nvptx64")]
 include!("local_contact.rs");
 // The tangent update is a projected gradient step on a circular Coulomb
@@ -994,9 +1019,10 @@ fn resolve(
     let fourth = m.integrator == Integrator::Rk4;
     let full = m.integrator == Integrator::Implicit;
     let euler = euler || fourth || full;
-    if full {
+    if !fourth {
         for (state, b) in rk.iter_mut().zip(bodies.iter()) {
             state.stage_w = b.w;
+            state.stage_v = b.v;
         }
     }
     if fourth {
@@ -1008,6 +1034,8 @@ fn resolve(
         }
     }
     let pyramidal = matches!(compliance, Response::Pyramid(..));
+    let elliptic = matches!(compliance, Response::Elliptic(..));
+    let regularized = pyramidal || elliptic;
     // Capture endpoint velocities before any external force, gyro or warm start.
     let mut old_omega = [[[0.; 3]; 2]; MAX_PINS];
     for (i, e) in pins.iter().enumerate() {
@@ -1054,7 +1082,7 @@ fn resolve(
         }
         let implicit = !fourth
             && !full
-            && ((pins.is_empty() && pyramidal)
+            && ((pins.is_empty() && regularized)
                 || (!pins.is_empty() && pins.iter().all(|p| p.soft.is_some())))
             && !impact
             && !q.is_empty()
@@ -1090,7 +1118,7 @@ fn resolve(
                 for (point, n, depth) in hits(&shapes[a], &shapes[b]) {
                     // With zero inclusion margin, a touching pair belongs to
                     // the broad phase but has no active compliant rows yet.
-                    if pyramidal && depth <= 0. {
+                    if regularized && depth <= 0. {
                         continue;
                     }
                     let t = cross(n, if n[0].abs() < 0.8 { ID[0] } else { ID[1] });
@@ -1102,7 +1130,10 @@ fn resolve(
                     // Implicit Kelvin-Voigt normal response. Use the accumulated
                     // impulse in the residual so iterations do not harden the spring.
                     let mut pyramid = Pyramid::default();
-                    let friction = if pyramidal || max_friction {
+                    let normal_only = mounts[a].normal_only && mounts[b].normal_only;
+                    let friction = if normal_only {
+                        0.
+                    } else if regularized || max_friction {
                         bodies[a].friction.max(bodies[b].friction)
                     } else {
                         root64(bodies[a].friction * bodies[b].friction)
@@ -1111,7 +1142,7 @@ fn resolve(
                         Response::Spring([k, d]) => {
                             (depth * k / (d + h * k), 1. / (h * (d + h * k)))
                         }
-                        Response::Pyramid(time, ratio) => {
+                        Response::Pyramid(time, ratio) | Response::Elliptic(time, ratio) => {
                             // For box pairs use distance to the shared contact
                             // mid-plane. Reports still carry full geometric overlap.
                             let depth = if !shapes[a].sphere
@@ -1128,15 +1159,20 @@ fn resolve(
                             if !impact {
                                 for k in 0..3 {
                                     let row = &rows[k];
-                                    let external =
-                                        row.free_acceleration(bodies, [i, j], m.gravity, loads);
-                                    let acc = row
+                                    // Evaluate damping before the gyroscopic and external kicks.
+                                    let mut pre = row
                                         .j
                                         .iter()
-                                        .zip(scratch.iter())
-                                        .map(|(j, a)| j * a)
+                                        .zip(v.iter().zip(scratch.iter()))
+                                        .map(|(j, (vel, a))| j * (vel - h * a))
                                         .sum::<f64>();
-                                    let pre = row.speed(bodies, [i, j], v) - h * (external + acc);
+                                    for (side, id) in [i, j].into_iter().enumerate() {
+                                        if bodies[id].mass > 0. {
+                                            let sign = if side == 0 { -1. } else { 1. };
+                                            pre += dot(row.arms[side], rk[id].stage_w)
+                                                + sign * dot(row.dir, rk[id].stage_v);
+                                        }
+                                    }
                                     pyramid.target[k] = (1. - 2. * h * scale) * pre;
                                 }
                                 pyramid.target[0] +=
@@ -1144,7 +1180,14 @@ fn resolve(
                             }
                             let mass = inverse_weight(m, f, l, x) + inverse_weight(m, f, l, y);
 
-                            (0., pyramid_r(friction, mass, impedance, impratio))
+                            if elliptic || normal_only {
+                                // Four identical normal edges share the impulse under
+                                // a frictionless pyramidal contact. Each needs 4R.
+                                let r = ((1. - impedance) * mass / impedance).max(1e-15);
+                                (0., if elliptic { r } else { 4. * r })
+                            } else {
+                                (0., pyramid_r(friction, mass, impedance, impratio))
+                            }
                         }
                         Response::Relaxation(time, ratio) => {
                             // Normal acceleration target. Undo the free bodies' external kick;
@@ -1265,10 +1308,14 @@ fn resolve(
         let mut active = [u64::MAX; WORDS];
         if pyramidal {
             prepare_edges(constraints);
+        } else if elliptic {
+            prepare_ellipses(constraints, impratio);
         }
-        let rounds = if stops != 0 || !pins.is_empty() {
+        let rounds = if elliptic {
+            1024
+        } else if stops != 0 || !pins.is_empty() {
             256
-        } else if pyramidal {
+        } else if regularized {
             192
         } else {
             96
@@ -1284,7 +1331,7 @@ fn resolve(
             rounds
         };
         // Begin on the equality solution before applying cone impulses.
-        let joint_cone = pyramidal && !blocks.is_empty() && !constraints.is_empty();
+        let joint_cone = regularized && !blocks.is_empty() && !constraints.is_empty();
         if joint_cone {
             schur.project(blocks, v, bodies, &mut accumulated)?;
         }
@@ -1307,12 +1354,17 @@ fn resolve(
                 let mut change = 0f64;
                 let previous = c.lambda;
                 let pair = [mounts[c.hit.a].owner, mounts[c.hit.b].owner];
-                if pyramidal {
+                if regularized {
                     let before = c.pyramid;
-                    if solve_edges(c, bodies, pair, v, momentum) > 1e-12 {
+                    let residual = if elliptic {
+                        solve_ellipse(c, bodies, pair, v, impratio, momentum)
+                    } else {
+                        solve_edges(c, bodies, pair, v, momentum)
+                    };
+                    if residual > if elliptic { 1e-15 } else { 1e-12 } {
                         next[word] |= bit;
                     }
-                    if joint_cone {
+                    if joint_cone || elliptic {
                         for e in 0..4 {
                             let x = c.pyramid.previous[e];
                             correlation += (before.edges[e] - x) * (x - before.previous[e]);
@@ -1343,7 +1395,7 @@ fn resolve(
                     next[word] |= bit;
                 }
             }
-            if pyramidal {
+            if regularized {
                 for c in constraints.iter_mut() {
                     if active[c.island / 64] & (1u64 << (c.island % 64)) == 0 {
                         continue;

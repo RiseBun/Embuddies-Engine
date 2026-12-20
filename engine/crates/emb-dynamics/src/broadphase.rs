@@ -181,6 +181,10 @@ mod broadphase_tests {
             mounts.push(Mount {
                 owner: i,
                 part: i,
+                contype: 1,
+                conaffinity: 1,
+                exclusion_mask: 0,
+                normal_only: false,
                 exclude_link: None,
                 offset: [0.; 3],
                 quat: [1., 0., 0., 0.],

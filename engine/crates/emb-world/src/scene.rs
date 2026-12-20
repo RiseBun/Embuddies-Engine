@@ -94,6 +94,7 @@ fn response(w: World, v: &Value) -> R<World> {
     let r = required(v, "damping_ratio")?;
     match (n, v.get("cone")) {
         (2, None) => Ok(w.with_relaxation(t, r)?),
+        (3, Some(cone)) if cone == "elliptic" => Ok(w.with_elliptic(t, r)?),
         (3, Some(cone)) if cone == "pyramid" => Ok(w.with_pyramid(t, r)?),
         _ => Err("invalid contact response".into()),
     }
@@ -367,7 +368,25 @@ pub fn compile(raw: &[u8]) -> R<Scene> {
                     w: array(b, "omega", ZERO)?,
                     inertial: None,
                 };
+                let mask = |key: &str, default: u32| -> R<u32> {
+                    match part.get(key) {
+                        None => Ok(default),
+                        Some(value) => value
+                            .as_u64()
+                            .and_then(|k| u32::try_from(k).ok())
+                            .ok_or_else(|| format!("invalid {key}")),
+                    }
+                };
+                let normal_only = match mask("condim", 3)? {
+                    1 => true,
+                    3 => false,
+                    _ => return Err("expected condim 1 or 3".into()),
+                };
                 let mut mount = Mount {
+                    contype: mask("contype", 1)?,
+                    conaffinity: mask("conaffinity", 1)?,
+                    exclusion_mask: mask("exclusion_mask", 0)?,
+                    normal_only,
                     owner: bodies.len(),
                     part: labels.len(),
                     offset: ZERO,
@@ -531,8 +550,13 @@ pub fn compile(raw: &[u8]) -> R<Scene> {
             }
         }
     }
-    if doc.get("impratio").is_some() && doc["contact_response"]["cone"] != "pyramid" {
-        return Err("impratio requires pyramid contact response".into());
+    if doc.get("impratio").is_some()
+        && !matches!(
+            doc["contact_response"]["cone"].as_str(),
+            Some("pyramid" | "elliptic")
+        )
+    {
+        return Err("impratio requires pyramid or elliptic contact response".into());
     }
     let max_friction = match doc.get("friction_mix").map(Value::as_str) {
         None => false,

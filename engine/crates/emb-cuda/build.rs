@@ -22,6 +22,7 @@ fn main() {
         "compliance.rs",
         "mj_port.rs",
         "pyramid.rs",
+        "elliptic.rs",
         "local_contact.rs",
         "broadphase.rs",
         "fixed.rs",

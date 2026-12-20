@@ -60,7 +60,7 @@ feedback to the joint, independently of the mechanical joint limits.
   ball bodies. Connect, weld and polynomial joint equalities. Ball coordinates
   use a constrained rigid body. Unlimited scalar travel has native bounds.
   Joint stops, exclusions and friction models differ from MuJoCo. Use
-  [Euler, implicitfast, implicit or RK4](time-integration.md) with pyramidal contacts. Gravity is per scene on CPU and
+  [Euler, implicitfast, implicit or RK4](time-integration.md) with [pyramidal or elliptic contacts and collision masks](elliptic.md). Gravity is per scene on CPU and
   per lane for CUDA contact simulation. The joint-only CUDA path retains
   the standard-gravity restriction.
 - Unsupported areas include floating-base articulated children, muscle

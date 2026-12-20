@@ -44,11 +44,63 @@ fn explicit_attachments_and_name_roundtrip() {
 #[test]
 fn reject_unsupported_physics() {
     for xml in [
-        r#"<mujoco><option integrator="RK4"/><worldbody/></mujoco>"#,
+        r#"<mujoco><option integrator="invalid"/><worldbody><geom size=".1"/></worldbody></mujoco>"#,
         r#"<mujoco><worldbody><body><joint type="hinge" stiffness="1"/><geom size=".1"/></body></worldbody></mujoco>"#,
         r#"<mujoco><worldbody><body><freejoint/><geom size=".1"/><body><joint/><geom size=".1"/></body></body></worldbody></mujoco>"#,
         r#"<mujoco><worldbody><geom type="sphere" size=".1"/></worldbody><actuator><motor joint="missing"/></actuator></mujoco>"#,
     ] {
         assert!(from_upload(xml, &HashMap::new()).is_err(), "{xml}");
+    }
+}
+
+#[test]
+fn masks_and_exclusions_apply_to_initial_geometry_and_steps() {
+    for (opts, floor, load, contacts, active) in [
+        ("", "", "", "", true),
+        (
+            "",
+            "contype='4' conaffinity='0'",
+            "contype='0' conaffinity='4'",
+            "",
+            true,
+        ),
+        (
+            "",
+            "contype='4' conaffinity='0'",
+            "contype='0' conaffinity='2'",
+            "",
+            false,
+        ),
+        (
+            "",
+            "",
+            "",
+            "<contact><exclude body1='load' body2='world'/></contact>",
+            false,
+        ),
+        ("<flag contact='disable'/>", "", "", "", false),
+    ] {
+        let xml = format!(
+            "<mujoco><option cone='elliptic'>{opts}</option>
+          <worldbody><geom type='box' size='.5 .5 .05' {floor}/></worldbody>
+          <worldbody><body name='load' pos='0 0 .099'><freejoint/>
+          <geom type='sphere' size='.05' {load}/></body></worldbody>{contacts}</mujoco>"
+        );
+        let data = from_upload(&xml, &HashMap::new()).unwrap();
+        let mut s = scene::compile(data.as_bytes()).unwrap();
+        assert_eq!(s.world.initial_penetration() > 0., active);
+        s.world.advance(&[], 1).unwrap();
+        assert_eq!(!s.world.contacts.is_empty(), active);
+    }
+}
+#[test]
+fn reject_ambiguous_contact_settings() {
+    for extra in [
+        "<option cone='unknown'/>",
+        "<option><flag gravity='none'/></option>",
+        "<contact><exclude body1='world' body2='missing'/></contact>",
+    ] {
+        let xml = format!("<mujoco>{extra}<worldbody><geom size='.2'/></worldbody></mujoco>");
+        assert!(from_upload(&xml, &HashMap::new()).is_err());
     }
 }

@@ -3,7 +3,7 @@
 // Validated by the CPU constructor. Prior contact slots seed persistent rigid contacts across launches.
 pub const MAX_COLLIDERS: usize = 512;
 pub const MAX_HITS: usize = 64;
-pub const BODY_WORDS: usize = 43;
+pub const BODY_WORDS: usize = 47;
 pub const HIT_WORDS: usize = 12;
 const SETTINGS: usize = 7 + MAX_PINS * 23;
 const FIXED: usize = 96 * 1024;
@@ -106,6 +106,7 @@ impl World {
             Response::Spring(kd) => kd,
             Response::Relaxation(t, r) => [-t, r],
             Response::Pyramid(t, r) => [-t, -r],
+            Response::Elliptic(t, r) => [t, -r],
         });
         x.extend([self.bodies.len() as f64, self.contacts.len() as f64]);
         for (b, m) in self.bodies.iter().zip(self.mounts.iter()) {
@@ -131,6 +132,12 @@ impl World {
             ]);
             x.extend(m.offset);
             x.extend(m.quat);
+            x.extend([
+                m.contype as f64,
+                m.conaffinity as f64,
+                m.exclusion_mask as f64,
+                m.normal_only as u8 as f64,
+            ]);
         }
         assert_eq!(
             x.len() + MAX_HITS * HIT_WORDS + SETTINGS,
@@ -200,12 +207,16 @@ fn simulate(
         Response::Pyramid(-k, -d)
     } else if k < 0. {
         Response::Relaxation(-k, d)
+    } else if k > 0. && d < 0. {
+        Response::Elliptic(k, -d)
     } else if k > 0. {
         Response::Spring([k, d])
     } else {
         Response::Rigid
     };
-    let nrk = if matches!(m.integrator, Integrator::Rk4 | Integrator::Implicit) {
+    let nrk = if matches!(m.integrator, Integrator::Rk4 | Integrator::Implicit)
+        || matches!(compliance, Response::Elliptic(..) | Response::Pyramid(..))
+    {
         count
     } else {
         0
@@ -242,6 +253,10 @@ fn simulate(
             exclude_link: (a[35] >= 0.).then_some(a[35] as usize),
             offset: triple(a, 36),
             quat: quat(a, 39),
+            contype: a[43] as u32,
+            conaffinity: a[44] as u32,
+            exclusion_mask: a[45] as u32,
+            normal_only: a[46] != 0.,
         });
     }
     let prior = x[2 * n + 3] as usize;

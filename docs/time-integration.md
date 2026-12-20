@@ -24,7 +24,7 @@ RK4 exports the last stage's contact sample, not an integrated force estimate.
 It uses discrete stage contacts without the rigid Euler path's swept impact
 subdivisions. Fast impacts and hard limits can be missed. Use smaller timesteps
 and verify contact behavior for the intended task. Unsupported MJCF actuator
-dynamics, non-pyramidal cones and floating-base joint trees remain outside
+dynamics, torsional and rolling friction and floating-base joint trees remain outside
 the comparison. The MuJoCo runtime is only used in the separate test harness.
 
 ## Examples

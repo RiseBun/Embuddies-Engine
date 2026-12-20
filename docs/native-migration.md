@@ -39,7 +39,7 @@ world owns its integration state. No FFI calls occur in the following path.
 4. pins.rs builds a coupled Schur system for bilateral rows. It factors
    once per contact interval, then projects against updated velocities
    alongside the contact and joint limit iterations. mj_port.rs supplies
-   quaternion and polynomial residuals and the default pyramid impedance.
+   quaternion and polynomial residuals and [pyramid and elliptic impedance](elliptic.md).
 
 ## Articulated inertia queries
 

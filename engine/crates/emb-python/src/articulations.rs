@@ -511,6 +511,10 @@ impl ContactBatch {
                 let (owner, part, offset, quat, exclude_link) = g.11;
                 emb_dynamics::contact::Mount {
                     owner,
+                    contype: 1,
+                    conaffinity: 1,
+                    exclusion_mask: 0,
+                    normal_only: false,
                     exclude_link,
                     part,
                     offset,

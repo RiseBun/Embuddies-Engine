@@ -221,6 +221,8 @@ struct Compiler {
     mesh_bytes: usize,
     frames: Map<String, Frame>,
     sensor_frames: Map<String, Value>,
+    excluded: Map<String, u32>,
+    no_contacts: bool,
 }
 fn overlay(a: &mut Attr, b: &Attr) {
     for keys in [
@@ -361,12 +363,6 @@ fn diag([x, y, z]: V) -> [V; 3] {
 impl Compiler {
     fn geom(&mut self, a: Attr, frame0: Frame, owner: usize, dynamic: bool) -> R<Option<Piece>> {
         attrs(&a,"name class type size rgba material pos quat euler zaxis axisangle fromto density mass friction mesh group condim contype conaffinity")?;
-        if get(&a, "condim", "3") != "3"
-            || get(&a, "contype", "1") != "1"
-            || get(&a, "conaffinity", "1") != "1"
-        {
-            return Err("unsupported contact dimension or filter".into());
-        }
         let kind = get(
             &a,
             "type",
@@ -537,8 +533,44 @@ impl Compiler {
             match child.tag.as_str() {
                 "geom" => {
                     let a = self.resolve(child, base)?;
+                    let mask = |key: &str| -> R<u32> {
+                        let raw = get(&a, key, "1");
+                        let x = raw.parse::<i64>().map_err(|_| format!("invalid {key}"))?;
+                        if !(i32::MIN as i64..=u32::MAX as i64).contains(&x) {
+                            return Err(format!("out of range {key}"));
+                        }
+                        Ok(if self.no_contacts { 0 } else { x as u32 })
+                    };
+                    let contype = mask("contype")?;
+                    let conaffinity = mask("conaffinity")?;
+                    let dim = match get(&a, "condim", "3") {
+                        "1" => 1,
+                        "3" => 3,
+                        _ => return Err("unsupported contact dimension".into()),
+                    };
+                    let scope = if n.tag == "worldbody" {
+                        "world"
+                    } else {
+                        get(&n.a, "name", "")
+                    };
+                    let exclusions = self.excluded.get(scope).copied().unwrap_or(0);
+                    let start = self.bodies[owner]["parts"].as_array().unwrap().len();
                     if let Some(p) = self.geom(a, frame0, owner, moving && explicit.is_empty())? {
                         pieces.push(p)
+                    }
+                    for part in &mut self.bodies[owner]["parts"].as_array_mut().unwrap()[start..] {
+                        if contype != 1 {
+                            part["contype"] = json!(contype);
+                        }
+                        if conaffinity != 1 {
+                            part["conaffinity"] = json!(conaffinity);
+                        }
+                        if dim != 3 {
+                            part["condim"] = json!(dim);
+                        }
+                        if exclusions != 0 {
+                            part["exclusion_mask"] = json!(exclusions);
+                        }
                     }
                 }
                 "body" => self.body(child, base, owner, frame0, moving, pieces)?,
@@ -697,7 +729,10 @@ fn compile(xml: &str, read: &dyn Fn(&str) -> R<Vec<u8>>) -> R<String> {
     let mut gravity = [0., 0., -9.81];
     let mut ratio = 1.;
     let mut dir = "";
-    let mut world = None;
+    let mut disable_gravity = false;
+    let mut exclude_count = 0;
+    let mut worlds = Vec::new();
+    let mut cone = "pyramidal";
     for n in &root.kids {
         match n.tag.as_str() {
             "compiler" => {
@@ -723,12 +758,38 @@ fn compile(xml: &str, read: &dyn Fn(&str) -> R<Vec<u8>>) -> R<String> {
                     &n.a,
                     "timestep magnetic gravity integrator cone impratio iterations tolerance solver",
                 )?;
-                integrator = get(&n.a, "integrator", "Euler");
+                integrator = get(&n.a, "integrator", integrator);
                 if !matches!(integrator, "Euler" | "RK4" | "implicitfast" | "implicit") {
                     return Err(format!("unsupported integrator {integrator}"));
                 }
-                if get(&n.a, "cone", "pyramidal") != "pyramidal" || !n.kids.is_empty() {
-                    return Err("requires pyramidal contact options".into());
+                cone = get(&n.a, "cone", cone);
+                if !matches!(cone, "pyramidal" | "elliptic") {
+                    return Err(format!("unsupported cone {cone}"));
+                }
+                for flag in &n.kids {
+                    if flag.tag != "flag" || !flag.kids.is_empty() {
+                        return Err("invalid option flag".into());
+                    }
+                    for (name, value) in &flag.a {
+                        let enabled = match value.as_str() {
+                            "enable" => true,
+                            "disable" => false,
+                            _ => return Err(format!("invalid flag {name}")),
+                        };
+                        match name.as_str() {
+                            "gravity" => disable_gravity = !enabled,
+                            "contact" => c.no_contacts = !enabled,
+                            "island" if enabled => {}
+                            "energy" | "multiccd" => {
+                                if enabled {
+                                    c.warnings.insert(format!(
+                                        "Native engine uses its own {name} settings."
+                                    ));
+                                }
+                            }
+                            _ => return Err(format!("unsupported option flag {name}")),
+                        }
+                    }
                 }
                 if ["solver", "iterations", "tolerance"]
                     .iter()
@@ -743,10 +804,26 @@ fn compile(xml: &str, read: &dyn Fn(&str) -> R<Vec<u8>>) -> R<String> {
                 magnetic = arr(&n.a, "magnetic", magnetic)?;
                 ratio = num(&n.a, "impratio", ratio)?;
             }
-            "worldbody" => {
-                if world.replace(n).is_some() {
-                    return Err("duplicate worldbody".into());
+            "contact" => {
+                for pair in &n.kids {
+                    if pair.tag != "exclude" {
+                        return Err(format!("unsupported contact {}", pair.tag));
+                    }
+                    attrs(&pair.a, "name body1 body2")?;
+                    let a = req(&pair.a, "body1")?;
+                    let b = req(&pair.a, "body2")?;
+                    if a == b || exclude_count >= 32 {
+                        return Err("invalid or excessive body exclusions".into());
+                    }
+                    for id in [a, b] {
+                        *c.excluded.entry(id.to_owned()).or_default() |= 1u32 << exclude_count;
+                    }
+                    exclude_count += 1;
                 }
+            }
+            "worldbody" => {
+                attrs(&n.a, "")?;
+                worlds.push(n);
             }
             "default" => c.defaults(n, Map::new(), true)?,
             "asset" | "actuator" | "equality" | "sensor" => {}
@@ -833,14 +910,20 @@ fn compile(xml: &str, read: &dyn Fn(&str) -> R<Vec<u8>>) -> R<String> {
     }
     c.bodies.push(json!({"id":"__world","parts":[]}));
     c.names.insert("__world".into());
-    c.walk(
-        world.ok_or("missing worldbody")?,
-        "main",
-        0,
-        Frame(Z, ID),
-        false,
-        &mut vec![],
-    )?;
+    if worlds.is_empty() {
+        return Err("missing worldbody".into());
+    }
+    for world in worlds {
+        c.walk(world, "main", 0, Frame(Z, ID), false, &mut vec![])?;
+    }
+    if disable_gravity {
+        gravity = Z;
+    }
+    for key in c.excluded.keys() {
+        if key != "world" && !c.names.contains(key) {
+            return Err(format!("unknown excluded body {key}"));
+        }
+    }
     if !c.servos.is_empty() {
         return Err("unresolved actuator".into());
     }
@@ -868,7 +951,7 @@ fn compile(xml: &str, read: &dyn Fn(&str) -> R<Vec<u8>>) -> R<String> {
         .retain(|name, _| used.contains(name.as_str()));
     let mut doc = json!({"integrator":integrator,"magnetic":magnetic,"sensors":sensors,"sensor_frames":c.sensor_frames,"name":get(&root.a,"model","MJCF"),"dt":dt,"gravity":gravity,"bodies":c.bodies,
  "mjcf":{"joints":c.joints,"warnings":c.warnings},"rotation_integrator":"euler","friction_mix":"max",
- "contact_response":{"time_constant":0.02_f64.max(2.*dt),"damping_ratio":1.,"cone":"pyramid"},"impratio":ratio,
+ "contact_response":{"time_constant":0.02_f64.max(2.*dt),"damping_ratio":1.,"cone":if cone=="elliptic"{"elliptic"}else{"pyramid"}},"impratio":ratio,
  "task":{"goal":c.goal,"horizon":100,"tolerance":0.01},"collision_proxies":proxies});
     let mut eqs = vec![];
     for s in root.kids.iter().filter(|n| n.tag == "equality") {
