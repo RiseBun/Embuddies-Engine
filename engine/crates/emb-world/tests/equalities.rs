@@ -51,3 +51,39 @@ fn ball_offset_and_pivot_validation() {
     v["bodies"][0]["joint"]["pivot"] = json!([0, 0, 0]);
     assert!(parse(&v).is_err());
 }
+
+#[test]
+fn compliance_rejects_inconsistent_parameters() {
+    for bad in [
+        json!({"solref":[0.02,-1.]}),
+        json!({"solref":[0.02]}),
+        json!({"solimp":[0.9,0.95,-0.1,0.5,2]}),
+        json!({"solimp":[0.9,0.95,0.1,0.5,0.5]}),
+        json!({"torquescale":-1.}),
+    ] {
+        let mut v: Value = serde_json::from_slice(CHAIN).unwrap();
+        for (key, val) in bad.as_object().unwrap() {
+            v["equalities"][0][key] = val.clone();
+        }
+        assert!(parse(&v).is_err());
+    }
+    let mut v: Value = serde_json::from_slice(CHAIN).unwrap();
+    v["rotation_integrator"] = json!("unknown");
+    assert!(parse(&v).is_err());
+}
+#[test]
+fn compliant_weld_deflects_and_replays() {
+    let scene = include_bytes!("../../../../examples/compliant-chain.json");
+    let mut world = compile(scene).unwrap().world;
+    world.advance(&[0.], 100).unwrap();
+    let mut replay = world.clone();
+    world.advance(&[0.], 300).unwrap();
+    for _ in 0..30 {
+        replay.advance(&[0.], 10).unwrap();
+    }
+    assert_eq!(world.equality_residuals(), replay.equality_residuals());
+    assert!(world.pin_errors().iter().any(|e| *e > 1e-4));
+    let mut rigid = compile(CHAIN).unwrap().world;
+    rigid.advance(&[0.], 400).unwrap();
+    assert!(rigid.pin_errors().iter().all(|e| *e < 1e-5));
+}

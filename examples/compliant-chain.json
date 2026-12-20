@@ -1,0 +1,196 @@
+{
+  "bodies": [
+    {
+      "id": "shaft",
+      "pos": [
+        0,
+        0,
+        1
+      ],
+      "joint": {
+        "type": "hinge",
+        "axis": [
+          0,
+          0,
+          1
+        ],
+        "range": [
+          -2,
+          2
+        ],
+        "kp": 3,
+        "damping": 0.2,
+        "armature": 0.015
+      },
+      "parts": [
+        {
+          "id": "solid",
+          "kind": "box",
+          "size": [
+            0.06,
+            0.08,
+            0.1
+          ],
+          "pos": [
+            0,
+            0,
+            0
+          ],
+          "density": 500,
+          "friction": 0.5
+        }
+      ]
+    },
+    {
+      "id": "segment1",
+      "pos": [
+        0.18,
+        0,
+        1
+      ],
+      "joint": {
+        "type": "free"
+      },
+      "parts": [
+        {
+          "id": "solid",
+          "kind": "box",
+          "size": [
+            0.06,
+            0.08,
+            0.1
+          ],
+          "pos": [
+            0,
+            0,
+            0
+          ],
+          "density": 500,
+          "friction": 0.5
+        }
+      ],
+      "quat": [
+        0.992197667229329,
+        0,
+        0,
+        0.12467473338522769
+      ]
+    },
+    {
+      "id": "segment2",
+      "pos": [
+        0.36,
+        0,
+        1
+      ],
+      "joint": {
+        "type": "free"
+      },
+      "parts": [
+        {
+          "id": "solid",
+          "kind": "box",
+          "size": [
+            0.06,
+            0.08,
+            0.1
+          ],
+          "pos": [
+            0,
+            0,
+            0
+          ],
+          "density": 500,
+          "friction": 0.5
+        }
+      ],
+      "quat": [
+        0.9689124217106447,
+        0,
+        0,
+        0.24740395925452294
+      ]
+    },
+    {
+      "id": "segment3",
+      "pos": [
+        0.54,
+        0,
+        1
+      ],
+      "joint": {
+        "type": "free"
+      },
+      "parts": [
+        {
+          "id": "solid",
+          "kind": "box",
+          "size": [
+            0.06,
+            0.08,
+            0.1
+          ],
+          "pos": [
+            0,
+            0,
+            0
+          ],
+          "density": 500,
+          "friction": 0.5
+        }
+      ],
+      "quat": [
+        0.9305076219123143,
+        0,
+        0,
+        0.36627252908604757
+      ]
+    }
+  ],
+  "equalities": [
+    {
+      "type": "weld",
+      "a": "shaft",
+      "b": "segment1",
+      "local_a": [
+        0.18,
+        -0.0,
+        0
+      ],
+      "solref": [
+        0.02,
+        1.0
+      ]
+    },
+    {
+      "type": "weld",
+      "a": "segment1",
+      "b": "segment2",
+      "local_a": [
+        0.17440423590791604,
+        -0.04453271266581413,
+        0
+      ],
+      "solref": [
+        0.02,
+        1.0
+      ]
+    },
+    {
+      "type": "weld",
+      "a": "segment2",
+      "b": "segment3",
+      "local_a": [
+        0.1579648611402671,
+        -0.08629659694875653,
+        0
+      ],
+      "solref": [
+        0.02,
+        1.0
+      ]
+    }
+  ],
+  "dt": 0.001,
+  "rotation_integrator": "euler"
+}

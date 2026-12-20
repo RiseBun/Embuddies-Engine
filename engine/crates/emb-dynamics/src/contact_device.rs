@@ -5,7 +5,7 @@ pub const MAX_COLLIDERS: usize = 512;
 pub const MAX_HITS: usize = 64;
 pub const BODY_WORDS: usize = 43;
 pub const HIT_WORDS: usize = 12;
-const SETTINGS: usize = 3 + MAX_PINS * 14;
+const SETTINGS: usize = 4 + MAX_PINS * 23;
 const FIXED: usize = 96 * 1024;
 const PER_BODY: usize = 704;
 pub fn scratch_bytes(n: usize, stride: usize) -> Option<usize> {
@@ -143,6 +143,7 @@ impl World {
         x.resize(end - SETTINGS, 0.);
         x.extend([self.max_friction as u8 as f64, self.pins.len() as f64]);
         x.push(self.impratio);
+        x.push(self.euler as u8 as f64);
         for e in self.pins.iter() {
             let p = e.pin;
             x.extend([p.a as f64, p.b.map_or(-1., |i| i as f64)]);
@@ -150,9 +151,17 @@ impl World {
             x.extend(p.local_b);
             x.extend(match e.law {
                 Law::Point => [0.; 6],
-                Law::Rotation([w, a, b, c]) => [1., w, a, b, c, 0.],
+                Law::Rotation([w, a, b, c], scale) => [1., w, a, b, c, scale],
                 Law::Joint([a, b, c, d, e]) => [2., a, b, c, d, e],
             });
+            if let Some(s) = e.soft {
+                x.push(1.);
+                x.extend(s.solref);
+                x.extend(s.solimp);
+                x.push(s.weight);
+            } else {
+                x.extend([0.; 9])
+            }
         }
         x.resize(end, 0.);
         Ok((&self.model, x))
@@ -243,9 +252,10 @@ fn simulate(
         return Err("invalid closures");
     }
     let impratio = extra[2];
+    let euler = extra[3] != 0.;
     let mut pins = [Equality::default(); MAX_PINS];
     for i in 0..num {
-        let row = &extra[3 + 14 * i..];
+        let row = &extra[4 + 23 * i..];
         let a = row[0] as usize;
         let b = if row[1] < 0. {
             None
@@ -257,13 +267,26 @@ fn simulate(
         }
         let law = match row[8] as u32 {
             0 => Law::Point,
-            1 => Law::Rotation(quat(row, 9)),
+            1 if row[13].is_finite() && row[13] >= 0. => Law::Rotation(quat(row, 9), row[13]),
             2 if a < n && b.map_or(true, |j| j < n) => {
                 Law::Joint([row[9], row[10], row[11], row[12], row[13]])
             }
             _ => return Err("bad device equality"),
         };
         pins[i] = Equality {
+            soft: if row[14] == 0. {
+                None
+            } else {
+                let mut soft = Compliance::new(
+                    [row[15], row[16]],
+                    [row[17], row[18], row[19], row[20], row[21]],
+                )?;
+                if !row[22].is_finite() || row[22] < 0. {
+                    return Err("invalid equality weight");
+                }
+                soft.weight = row[22];
+                Some(soft)
+            },
             law,
             pin: Pin {
                 a,
@@ -305,6 +328,7 @@ fn simulate(
             &pins[..num],
             max_friction,
             impratio,
+            euler,
             contacts,
             proxies,
             shapes,

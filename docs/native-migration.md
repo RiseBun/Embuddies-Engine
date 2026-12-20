@@ -72,7 +72,7 @@ The Rust tests independently form the dense P^T M P for cross-tree mimics.
 | Upstream area | Current native path | Work needed for parity |
 |---|---|---|
 | core_smooth, inverse | Tree recursion, hinge and slide coordinates, floating rigid bodies | Minimal ball and free coordinates inside arbitrary articulated trees, larger trees beyond the 64-axis CPU and 12-axis CUDA limits |
-| core_constraint, solver, island | Coupled bilateral blocks and velocity impulses | Compliant welds, tendon and flex equalities, global convex solve, island scheduling |
+| core_constraint, solver, island | Coupled rigid and compliant constraints with velocity impulses | Site welds, tendon and flex equalities, global convex solve, island scheduling |
 | collision_driver, collision_convex, collision_sdf | Native primitive and convex contacts | Broader mesh manifolds, height fields and SDF parity |
 | forward, passive, sensor | Semi-implicit stepping, drives, native tactile and cameras | Actuator state dynamics, additional integrators, sensor noise and latency |
 | user, xml, io | Native scene compiler and import paths | MJCF defaults, includes, assets and full model round-trip |

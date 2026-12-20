@@ -6,10 +6,12 @@ Apache License 2.0. Upstream https://github.com/google-deepmind/mujoco/tree/a209
 Modified for Embuddies: selected routines were translated and adapted to
 Rust fixed-size arrays and shared CPU/NVPTX execution in
 engine/crates/emb-dynamics/src/mj_port.rs, smooth.rs and sparse.rs. The sparse solver uses packed row masks and symbolic fill. Composite rigid body and recursive Newton-Euler passes use world axes and moving joint origins. The angular Jacobian uses
-world-frame angular velocities. The impedance helper specializes the
-default quadratic profile. The engine uses its own impulse solve.
+world-frame angular velocities. The contact impedance helper specializes the
+default quadratic profile. compliance.rs adapts equality impedance, reference
+acceleration and home inverse weights to the native impulse formulation. The engine uses its own impulse solve.
 
 Upstream files and Git blob IDs:
+- src/engine/engine_setconst.c eece506c164b1abed8ad625e7025a655517b8156
 - src/engine/engine_core_smooth.c 0bb97dc7a3bed2f09a244f09225104f595212a0a
 - src/engine/engine_util_spatial.c dda47cf6dc63a61abbbf8b619faa9829804b2d84
 - src/engine/engine_core_constraint.c 47918d48713e8775aa4fd5f76abbf85e2da5f663

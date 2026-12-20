@@ -119,6 +119,16 @@ def compare(binary, root, name, scene, xml, eq, n, steps, cuda):
             total += wrench[0]
         forces.append(total)
     ref = np.array(ref)
+    if scene.get("rotation_integrator") == "euler":
+        report.update(peak_coordinate=float(abs(q-ref).max()))
+        if name.startswith("load"):
+            force = np.array([r["normal_load_N"][-1] for r in host])
+            baseline = np.array(forces)
+            report.update(steady_error_N=float(abs(force[-100:].mean()-baseline[-100:].mean())),
+                          peak_force_error_N=float(abs(force-baseline).max()))
+        if name.startswith(("weld", "connect")):
+            report.update(reference_tip_m=float(np.linalg.norm(q[:, -7:-4]-ref[:, -7:-4], axis=1).max()))
+        return report
     if name.startswith("load"):
         force = np.array([r["normal_load_N"][-1] for r in host])
         baseline = np.array(forces)

@@ -397,7 +397,7 @@ pub fn compile(raw: &[u8]) -> R<Scene> {
         World::new(model, bodies)?.with_mounts(mounts)?,
         &doc["contact_response"],
     )?;
-    use emb_dynamics::contact::{Equality, Law, Pin};
+    use emb_dynamics::contact::{Compliance, Equality, Law, Pin};
     let mut pins = vec![];
     let n = joints.len();
     let endpoint = |key: &str| -> R<usize> {
@@ -425,6 +425,7 @@ pub fn compile(raw: &[u8]) -> R<Scene> {
             let a = endpoint(text(b, "id")?)?;
             let pivot = world.matching_anchor(a, local_a, None)?;
             pins.push(Equality {
+                soft: None,
                 pin: Pin {
                     a,
                     b: None,
@@ -455,8 +456,9 @@ pub fn compile(raw: &[u8]) -> R<Scene> {
                         .unwrap()
                         .keys()
                         .any(|key| match key.as_str() {
-                            "type" | "a" | "b" => false,
+                            "type" | "a" | "b" | "solref" | "solimp" => false,
                             "polycoef" => kind != "joint",
+                            "torquescale" => kind != "weld",
                             "local_a" | "local_b" => kind == "joint",
                             _ => true,
                         })
@@ -475,20 +477,31 @@ pub fn compile(raw: &[u8]) -> R<Scene> {
                     local_a,
                     local_b,
                 };
+                let soft = if item.get("solref").is_some() || item.get("solimp").is_some() {
+                    Some(Compliance::new(
+                        array(item, "solref", [0.02, 1.])?,
+                        array(item, "solimp", [0.9, 0.95, 0.001, 0.5, 2.])?,
+                    )?)
+                } else {
+                    None
+                };
                 match kind {
                     "connect" | "weld" => {
                         pins.push(Equality {
+                            soft,
                             pin,
                             law: Law::Point,
                         });
                         if kind == "weld" {
                             pins.push(Equality {
+                                soft,
                                 pin,
-                                law: Law::Rotation(ID),
+                                law: Law::Rotation(ID, num(item, "torquescale", 1.)?),
                             });
                         }
                     }
                     "joint" => pins.push(Equality {
+                        soft,
                         pin,
                         law: Law::Joint(array(item, "polycoef", [0., 1., 0., 0., 0.])?),
                     }),
@@ -505,7 +518,13 @@ pub fn compile(raw: &[u8]) -> R<Scene> {
         Some(Some("max")) => true,
         _ => return Err("friction_mix must be max or omitted".into()),
     };
+    let euler = match doc.get("rotation_integrator").map(Value::as_str) {
+        None | Some(Some("midpoint")) => false,
+        Some(Some("euler")) => true,
+        _ => return Err("expected rotation_integrator midpoint or euler".into()),
+    };
     let world = world
+        .with_euler_rotation(euler)
         .with_equalities(pins)?
         .with_max_friction(max_friction)
         .with_impedance_ratio(num(&doc, "impratio", 1.)?)?;

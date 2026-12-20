@@ -1,5 +1,6 @@
 // A bilateral block has up to three scalar rows. Index [0,n) refers to
 // articulated links, n+owner to a dynamic rigid body, and None to the world.
+include!("compliance.rs");
 const MAX_PINS: usize = 8;
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Pin {
@@ -12,11 +13,12 @@ pub struct Pin {
 pub enum Law {
     #[default]
     Point,
-    Rotation(Q),
+    Rotation(Q, f64),
     Joint([f64; 5]),
 }
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Equality {
+    pub soft: Option<Compliance>,
     pub pin: Pin,
     pub law: Law,
 }
@@ -55,7 +57,7 @@ fn residual(e: &Equality, m: &Equations, q: &[f64], f: &[Frame], bodies: &[Body]
     let a = pose(Some(p.a), m, q, f, bodies);
     let b = pose(p.b, m, q, f, bodies);
     match e.law {
-        Law::Rotation(rel) => weld_axes(a.1, b.1, rel).0,
+        Law::Rotation(rel, scale) => mul(weld_axes(a.1, b.1, rel).0, scale),
         _ => sub(point(a, p.local_a), point(b, p.local_b)),
     }
 }
@@ -83,6 +85,7 @@ struct Block {
     rigid: [RigidRows; 2],
     matrix: [f64; 9],
     bias: V,
+    regularizer: f64,
 }
 impl Block {
     const EMPTY: Self = Self {
@@ -91,6 +94,7 @@ impl Block {
         rigid: [RigidRows::EMPTY; 2],
         matrix: [0.; 9],
         bias: [0.; 3],
+        regularizer: 0.,
     };
     fn prepare(
         &mut self,
@@ -110,14 +114,15 @@ impl Block {
                 self.jac[0][k] = -polynomial(q[k] - m.links[k].home, c).1;
             }
         } else {
-            let axes = if let Law::Rotation(rel) = e.law {
+            let axes = if let Law::Rotation(rel, scale) = e.law {
                 Some(
                     weld_axes(
                         pose(Some(p.a), m, q, f, bodies).1,
                         pose(p.b, m, q, f, bodies).1,
                         rel,
                     )
-                    .1,
+                    .1
+                    .map(|a| mul(a, scale)),
                 )
             } else {
                 None
@@ -185,6 +190,9 @@ impl Block {
                 }
             }
         }
+        if e.soft.is_some() {
+            return Ok(());
+        }
         let scale = self.matrix[0].max(self.matrix[4]).max(self.matrix[8]);
         if !scale.is_finite() {
             return Err("invalid equality inertia");
@@ -239,6 +247,7 @@ impl Schur {
         blocks: &[Block],
         v: &mut [f64],
         bodies: &mut [Body],
+        impulse: &mut [f64; DIM],
     ) -> Result<f64, &'static str> {
         let size = blocks.len() * 3;
         let mut rhs = [0.; DIM];
@@ -254,9 +263,12 @@ impl Schur {
                     z += dot(r.linear[row], bodies[k].v) + dot(r.angular[row], bodies[k].w);
                 }
             }
-            rhs[i] = z;
+            rhs[i] = z - b.regularizer * impulse[i];
         }
         crate::ld_solve(&self.0, &mut rhs, size);
+        for i in 0..size {
+            impulse[i] += rhs[i];
+        }
         let mut change = 0f64;
         for j in 0..v.len() {
             let mut dv = 0.;
@@ -332,6 +344,7 @@ impl World {
             pins.into_iter()
                 .map(|pin| Equality {
                     pin,
+                    soft: None,
                     law: Law::Point,
                 })
                 .collect(),
@@ -365,7 +378,10 @@ impl World {
                         return Err("invalid joint polynomial");
                     }
                 }
-                Law::Rotation(rel) => {
+                Law::Rotation(rel, scale) => {
+                    if !scale.is_finite() || *scale < 0. {
+                        return Err("invalid weld torquescale");
+                    }
                     let rot =
                         |id| pose(id, &self.model.equations(), &self.state.q, &f, &self.bodies).1;
                     *rel = product(conjugate(rot(Some(p.a))), rot(p.b));
@@ -373,11 +389,26 @@ impl World {
                 Law::Point => {}
             }
         }
+        if eq.iter().any(|e| e.soft.is_some()) {
+            let op = self.model.mass_operator(&self.state.q)?;
+            for e in &mut eq {
+                if let Some(s) = &mut e.soft {
+                    *s = Compliance::new(s.solref, s.solimp)?;
+                    for id in [Some(e.pin.a), e.pin.b].into_iter().flatten() {
+                        s.weight += home_weight(&self, &f, &op, id, e.law)?;
+                    }
+                }
+            }
+        }
         self.pins = eq.into();
         if self
-            .pin_errors()
+            .equality_residuals()
             .iter()
-            .any(|e| !e.is_finite() || *e > 1e-6)
+            .zip(self.pins.iter())
+            .any(|(v, e)| {
+                let len = root64(dot(*v, *v));
+                !len.is_finite() || (e.soft.is_none() && matches!(e.law, Law::Point) && len > 1e-6)
+            })
         {
             return Err("anchors must coincide at home within 1 um");
         }

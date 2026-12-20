@@ -174,9 +174,37 @@ impl Body {
         }
         Err("rigid rotation did not converge; reduce the timestep")
     }
+    fn gyro(&self) -> V {
+        let r = basis(self.quat);
+        let w = r.map(|a| dot(a, self.w));
+        let momentum = if let Some((_, tensor)) = self.inertial {
+            rotate(tensor, w)
+        } else {
+            let d = self.inertia();
+            core::array::from_fn(|i| w[i] * d[i])
+        };
+        rotate(r, self.inverse_local(cross(momentum, w)))
+    }
+    #[cfg(test)]
     fn integrate(&mut self, h: f64) -> Result<(), &'static str> {
+        self.drift(h, false)
+    }
+    fn drift(&mut self, h: f64, euler: bool) -> Result<(), &'static str> {
         let center = self.center();
-        self.drift_rotation(h)?;
+        if euler {
+            let speed = root64(dot(self.w, self.w));
+            if !(speed * h < 1e6) {
+                return Err("invalid Euler rotation");
+            }
+            if speed > 0. {
+                let (s, c) = trig(0.5 * h * speed);
+                let [x, y, z] = mul(self.w, s / speed);
+                self.quat = product([c, x, y, z], self.quat);
+                normalize(&mut self.quat)?;
+            }
+        } else {
+            self.drift_rotation(h)?;
+        }
         self.p = add(center, mul(self.v, h));
         if let Some((c, _)) = self.inertial {
             self.p = sub(self.p, rotate(basis(self.quat), c))
@@ -288,6 +316,7 @@ pub struct World {
     pins: std::sync::Arc<[Equality]>,
     max_friction: bool,
     impratio: f64,
+    euler: bool,
 }
 #[cfg_attr(target_arch = "nvptx64", derive(Clone, Copy, Default))]
 struct Row {
@@ -465,6 +494,7 @@ impl World {
             pins: Default::default(),
             max_friction: false,
             impratio: 1.,
+            euler: false,
         })
     }
     pub fn with_mounts(mut self, mut mounts: Vec<Mount>) -> Result<Self, &'static str> {
@@ -624,6 +654,10 @@ impl World {
         }
         depth
     }
+    pub fn with_euler_rotation(mut self, enabled: bool) -> Self {
+        self.euler = enabled;
+        self
+    }
     pub fn bodies(&self) -> &[Body] {
         &self.bodies
     }
@@ -716,6 +750,7 @@ impl World {
                 &self.pins,
                 self.max_friction,
                 self.impratio,
+                self.euler,
                 &mut contacts,
                 &mut proxies,
                 &mut shapes,
@@ -924,6 +959,7 @@ fn resolve(
     pins: &[Equality],
     max_friction: bool,
     impratio: f64,
+    euler: bool,
     contacts: &mut SceneList<Contact, MAX_HITS>,
     proxies: &mut SceneList<Proxy>,
     shapes: &mut SceneList<Shape>,
@@ -931,12 +967,28 @@ fn resolve(
 ) -> Result<(), &'static str> {
     let h = m.dt;
     let pyramidal = matches!(compliance, Response::Pyramid(..));
+    // Capture endpoint velocities before any external force, gyro or warm start.
+    let mut old_omega = [[[0.; 3]; 2]; MAX_PINS];
+    for (i, e) in pins.iter().enumerate() {
+        if e.soft.is_some() {
+            for (side, id) in [Some(e.pin.a), e.pin.b].into_iter().enumerate() {
+                if let Some(k) = id.filter(|&k| k >= q.len()) {
+                    old_omega[i][side] = bodies[k - q.len()].w;
+                }
+            }
+        }
+    }
     for (i, b) in bodies.iter_mut().enumerate() {
         if b.mass > 0. {
             let (linear, angular) = b.acceleration(m.gravity, loads, i);
             b.v = add(b.v, mul(linear, h));
-            if !loads.is_empty() {
-                b.w = add(b.w, mul(angular, h));
+            if !loads.is_empty() || euler {
+                let accel = if euler {
+                    add(angular, b.gyro())
+                } else {
+                    angular
+                };
+                b.w = add(b.w, mul(accel, h));
                 if !b.v.iter().chain(&b.w).all(|x| x.is_finite()) {
                     return Err("nonfinite wrench response");
                 }
@@ -954,8 +1006,11 @@ fn resolve(
         // Acceleration constraints use the undamped mass matrix. Integrate
         // the resulting net joint impulse implicitly after the solve.
         let mut initial = [0.; STOP_CAPACITY];
-        let implicit =
-            pins.is_empty() && pyramidal && !impact && !q.is_empty() && m.stops(q, true) == 0;
+        let implicit = ((pins.is_empty() && pyramidal)
+            || (!pins.is_empty() && pins.iter().all(|p| p.soft.is_some())))
+            && !impact
+            && !q.is_empty()
+            && m.stops(q, true) == 0;
         if implicit {
             for k in 0..v.len() {
                 v[k] -= h * scratch[k];
@@ -984,6 +1039,11 @@ fn resolve(
                     continue;
                 }
                 for (point, n, depth) in hits(&shapes[a], &shapes[b]) {
+                    // With zero inclusion margin, a touching pair belongs to
+                    // the broad phase but has no active compliant rows yet.
+                    if pyramidal && depth <= 0. {
+                        continue;
+                    }
                     let t = cross(n, if n[0].abs() < 0.8 { ID[0] } else { ID[1] });
                     let t = mul(t, 1. / root64(dot(t, t)));
                     let rows = [n, t, cross(n, t)].map(|d| Row::new(m, f, l, [x, y], point, d));
@@ -1081,6 +1141,60 @@ fn resolve(
                 }
             }
         }
+        // Only the outer tick owns a soft force. CCD substeps can add
+        // rigid impact impulses but must not integrate a spring twice.
+        let mut blocks = [Block::EMPTY; MAX_PINS];
+        let mut count = 0;
+        for (idx, pin) in pins.iter().enumerate() {
+            if impact && pin.soft.is_some() {
+                continue;
+            }
+            let block = &mut blocks[count];
+            count += 1;
+            block.prepare(pin, m, q, f, l, bodies)?;
+            if let Some(s) = pin.soft {
+                let error = residual(pin, m, q, f, bodies);
+                let mut square = dot(error, error);
+                let partner = match pin.law {
+                    Law::Point => pins
+                        .get(idx + 1)
+                        .filter(|p| matches!(p.law, Law::Rotation(..))),
+                    Law::Rotation(..) => idx
+                        .checked_sub(1)
+                        .and_then(|k| pins.get(k))
+                        .filter(|p| matches!(p.law, Law::Point)),
+                    _ => None,
+                };
+                if let Some(other) =
+                    partner.filter(|e| e.pin.a == pin.pin.a && e.pin.b == pin.pin.b)
+                {
+                    let r = residual(other, m, q, f, bodies);
+                    square += dot(r, r);
+                }
+                let (stiff, damp, reg) = s.coefficients(root64(square), h);
+                block.regularizer = reg;
+                for row in 0..3 {
+                    let mut speed = 0.;
+                    for k in 0..v.len() {
+                        speed += block.jac[row][k] * (v[k] - h * scratch[k]);
+                    }
+                    for (side_index, side) in block.rigid.iter().enumerate() {
+                        if let Some(id) = side.body {
+                            let body = &bodies[id];
+                            let (a, _) = body.acceleration(m.gravity, loads, id);
+                            speed += dot(side.linear[row], sub(body.v, mul(a, h)))
+                                + dot(side.angular[row], old_omega[idx][side_index]);
+                        }
+                    }
+                    block.bias[row] = (h * damp - 1.) * speed + h * stiff * error[row];
+                    block.matrix[4 * row] += reg;
+                }
+            }
+        }
+        let blocks = &blocks[..count];
+        let mut schur = Schur([0.; DIM * DIM]);
+        schur.factor(blocks, q.len())?;
+        let mut accumulated = [0.; DIM];
         if !impact && !contacts.is_empty() && matches!(compliance, Response::Rigid) {
             for c in constraints.iter_mut() {
                 seed_contact(c, contacts, mounts, bodies, v, h);
@@ -1095,13 +1209,6 @@ fn resolve(
                 }
             }
         }
-        let mut blocks = [Block::EMPTY; MAX_PINS];
-        for (block, pin) in blocks.iter_mut().zip(pins) {
-            block.prepare(pin, m, q, f, l, bodies)?;
-        }
-        let blocks = &blocks[..pins.len()];
-        let mut schur = Schur([0.; DIM * DIM]);
-        schur.factor(blocks, q.len())?;
         let stops = m.stops(q, !impact);
         let goals = m.stop_goals(q, v, scratch, stops);
         let mut stop_impulses = [0.; STOP_CAPACITY];
@@ -1127,12 +1234,20 @@ fn resolve(
         } else {
             rounds
         };
+        // Begin on the equality solution before applying cone impulses.
+        let joint_cone = pyramidal && !blocks.is_empty() && !constraints.is_empty();
+        if joint_cone {
+            schur.project(blocks, v, bodies, &mut accumulated)?;
+        }
+        let mut age = 0;
         for sweep in 0..rounds {
             let momentum = if sweep + 1 == rounds {
                 0.
             } else {
-                sweep as f64 / (sweep + 3) as f64
+                age as f64 / (age + 3) as f64
             };
+            age += 1;
+            let mut correlation = 0.;
             let mut next = [0u64; WORDS];
             for c in constraints.iter_mut() {
                 let word = c.island / 64;
@@ -1144,8 +1259,15 @@ fn resolve(
                 let previous = c.lambda;
                 let pair = [mounts[c.hit.a].owner, mounts[c.hit.b].owner];
                 if pyramidal {
+                    let before = c.pyramid;
                     if solve_edges(c, bodies, pair, v, momentum) > 1e-12 {
                         next[word] |= bit;
+                    }
+                    if joint_cone {
+                        for e in 0..4 {
+                            let x = c.pyramid.previous[e];
+                            correlation += (before.edges[e] - x) * (x - before.previous[e]);
+                        }
                     }
                     continue;
                 }
@@ -1183,10 +1305,14 @@ fn resolve(
                     }
                 }
             }
+            // A positive gradient/displacement product signals overshoot.
+            if correlation > 0. {
+                age = 0;
+            }
             let mut projected = if pins.is_empty() {
                 0.
             } else {
-                schur.project(blocks, v, bodies)?
+                schur.project(blocks, v, bodies, &mut accumulated)?
             };
             if stops != 0 {
                 projected = projected.max(m.project_stops(
@@ -1297,7 +1423,7 @@ fn resolve(
             (drift, false)
         };
         let time = if fast {
-            first_impact(m, f, v, shapes, bodies, mounts, window, predicted)
+            first_impact(euler, m, f, v, shapes, bodies, mounts, window, predicted)
         } else {
             None
         };
@@ -1309,7 +1435,7 @@ fn resolve(
         m.travel(q, v, advance)?;
         for b in bodies.iter_mut() {
             if b.mass > 0. {
-                b.integrate(advance)?
+                b.drift(advance, euler)?
             }
         }
         remaining -= advance;
@@ -1451,11 +1577,18 @@ fn extent(a: &Shape) -> f64 {
 // Probe the same drift used by integrate, without consuming momentum or
 // modifying solver caches. Prismatic chains translate exactly here. Rotating
 // articulated chains retain the ordinary cast and angular drift limit.
-fn drift_probe(root: &Body, mount: &Mount, shape: &Shape, velocity: V, t: f64) -> Option<Shape> {
+fn drift_probe(
+    euler: bool,
+    root: &Body,
+    mount: &Mount,
+    shape: &Shape,
+    velocity: V,
+    t: f64,
+) -> Option<Shape> {
     let mut probe = shape.clone();
     if root.mass > 0. {
         let mut next = root.clone();
-        next.integrate(t).ok()?;
+        next.drift(t, euler).ok()?;
         let r = basis(next.quat);
         probe.p = add(next.p, rotate(r, mount.offset));
         probe.r = basis(mount.quat).map(|e| rotate(r, e));
@@ -1466,6 +1599,7 @@ fn drift_probe(root: &Body, mount: &Mount, shape: &Shape, velocity: V, t: f64) -
 }
 
 fn first_impact(
+    euler: bool,
     m: &Equations,
     f: &[Frame],
     v: &[f64],
@@ -1533,8 +1667,8 @@ fn first_impact(
                         && (y.link.is_none() || wy == 0.)
                     {
                         let overlap = |at| -> Option<bool> {
-                            let pa = drift_probe(x, &mounts[i], a, velocity, at)?;
-                            let pb = drift_probe(y, &mounts[j], b, vy, at)?;
+                            let pa = drift_probe(euler, x, &mounts[i], a, velocity, at)?;
+                            let pb = drift_probe(euler, y, &mounts[j], b, vy, at)?;
                             Some(!hits(&pa, &pb).is_empty())
                         };
                         match overlap(span) {

@@ -17,6 +17,7 @@ fn main() {
         "device_link.rs",
         "contact.rs",
         "pins.rs",
+        "compliance.rs",
         "mj_port.rs",
         "pyramid.rs",
         "local_contact.rs",
