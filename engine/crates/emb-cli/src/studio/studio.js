@@ -43,18 +43,21 @@ function selectBody(id,part){
  partChanged();
  for(const btn of el('tree').children)btn.classList.toggle('selected',btn.dataset.id===id);
 }
+function tracking(){return S.driver==='servo'||S.driver==='ppo'||S.driver==='residual'}
 function refresh(full){
  if(full){
-  el('name').textContent=S.scene.name||'Untitled';el('total').textContent=S.scene.bodies.length;
+  el('load').hidden=el('samples').hidden=S.driver!=='servo';
+  el('name').textContent=S.scene.name||'Engine JSON';el('total').textContent=S.scene.bodies.length;
   el('tree').replaceChildren(...S.scene.bodies.map(b=>{
     const btn=document.createElement('button');btn.className='node'+(b.parent?' child':'');btn.dataset.id=b.id;btn.textContent=b.id;
     btn.onclick=()=>selectBody(b.id);return btn
   }));
   el('joints').replaceChildren(...S.joints.map((name,i)=>{
     const label=document.createElement('label'),inp=document.createElement('input');inp.type='number';inp.step='.001';
-    inp.disabled=S.driver!=='manual';inp.value=S.row.qpos[i];label.append(name,inp);return label
+    inp.disabled=S.driver!=='manual'&&!tracking();inp.value=tracking()?(S.scene.task?.goal?.[i]??S.row.qpos[i]):S.row.qpos[i];label.append(name,inp);return label
   }));
-  el('apply').hidden=S.driver!=='manual'||!S.joints.length;
+  el('apply').hidden=(S.driver!=='manual'&&!tracking())||!S.joints.length;
+  el('apply').textContent=tracking()?'应用目标并复位':'执行一个控制周期';
   selectBody(body()?.id||S.scene.bodies.find(b=>b.joint)?.id||S.scene.bodies[0].id);
  }
  el('driver').textContent=S.driver.toUpperCase();
@@ -63,6 +66,11 @@ function refresh(full){
  el('index').textContent=S.at+' / '+S.length;
  el('metrics').textContent=S.physics.toUpperCase()+' · T '+(S.row.time||0).toFixed(3)+' s　·　'+S.row.ncon+' contacts　·　r'+S.rev;
  [...el('joints').querySelectorAll('input')].forEach((x,i)=>{if(x.disabled)x.value=S.row.qpos[i].toFixed(5)});
+ if(tracking()&&S.joints.length){
+  const err=S.joints.map((_,i)=>Math.abs(S.row.qpos[i]-(S.scene.task?.goal?.[i]??0)));
+  el('metrics').textContent+=' · max |Δq| '+Math.max(...err).toFixed(5);
+  [...el('joints').querySelectorAll('label')].forEach((label,i)=>{label.firstChild.textContent=S.joints[i]+' '+S.row.qpos[i].toFixed(3)});
+ }
  el('play').disabled=!S.length;el('step').disabled=S.at>=S.length;
 }
 function options(){
@@ -133,6 +141,22 @@ el('add').onclick=safe(async()=>{
 el('remove').onclick=()=>patch([{op:'remove_body',body:selected}]);
 el('edit').onclick=safe(()=>patch(JSON.parse(el('ops').value)));
 for(const k of ['undo','redo'])el(k).onclick=()=>{pause();change(k)};
+el('samples').onchange=safe(async()=>{
+ const builtin=el('samples').value;el('samples').value='';
+ if(!builtin)return;
+ pause();await change('load',{builtin})
+});
+el('load').onclick=()=>el('file').click();
+el('file').onchange=safe(async()=>{
+ const file=el('file').files[0];el('file').value='';
+ if(!file)return;
+ pause();
+ if(file.size>1000000)throw Error('请打开 1 MB 以内的 Engine JSON 文件');
+ const rev=S.rev;
+ const scene=JSON.parse(await file.text());
+ if(rev!==S.rev)throw Error('场景已更新，请重新打开文件');
+ await change('load',{scene})
+});
 el('save').onclick=()=>{
  const a=document.createElement('a');a.download='scene-r'+S.rev+'.json';
  a.href=URL.createObjectURL(new Blob([JSON.stringify(S.scene,null,2)],{type:'application/json'}));a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000)
@@ -141,7 +165,11 @@ function seek(to,action){pause();return change('seek',{to,action})}
 el('time').onchange=()=>seek(+el('time').value);
 el('reset').onclick=()=>seek(0);
 el('step').onclick=()=>seek(S.at+1);
-el('apply').onclick=safe(()=>seek(S.at+1,[...el('joints').querySelectorAll('input')].map(x=>x.valueAsNumber)));
+el('apply').onclick=safe(()=>{
+ const values=[...el('joints').querySelectorAll('input')].map(x=>x.valueAsNumber);
+ if(!values.every(Number.isFinite))throw Error('请填写有效的关节目标');
+ return tracking()?patch([{op:'goal',value:values}]):seek(S.at+1,values)
+});
 el('play').onclick=async()=>{
  if(playing){pause();frame();return}
  if(busy)return;
@@ -189,5 +217,6 @@ el('home').onclick=()=>{cam=startCam.slice();frame()};
 window.onresize=settle;
 el('gpu').onclick=()=>{useGPU=!useGPU;frame()};
 safe(async()=>{S=await request('state');
+ if(S.driver==='servo'){startCam.splice(0,3,113,-28,.78);cam=startCam.slice()}
  if(S.cuda){useGPU=true;el('gpu').disabled=false;el('gpu').title=S.cuda.device+' · 点击切换 CPU / CUDA'}
  refresh(true);status('本机 · 已连接');await frame()})();

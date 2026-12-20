@@ -46,19 +46,30 @@ impl Task {
         }
         Ok(())
     }
+    /// Reference controller with the same drives, perturbations and scoring.
+    pub fn servo(&self, b: &mut dyn Batch) -> Result<Summary, String> {
+        self.run_controller(b, None)
+    }
     pub fn evaluate(&self, b: &mut dyn Batch, p: &Policy) -> Result<Summary, String> {
         self.execute(b, Controller::Eval(p))
     }
     pub(crate) fn execute(
         &self,
         b: &mut dyn Batch,
-        mut controller: Controller<'_>,
+        controller: Controller<'_>,
+    ) -> Result<Summary, String> {
+        self.run_controller(b, Some(controller))
+    }
+    fn run_controller(
+        &self,
+        b: &mut dyn Batch,
+        mut controller: Option<Controller<'_>>,
     ) -> Result<Summary, String> {
         let (n, d) = b.shape();
         self.validate(n, d)?;
         match &controller {
-            Controller::Eval(p) if p.dof() != d => return Err("policy shape".into()),
-            Controller::Train(p, _) if !p.ready(n, d, self.horizon) => {
+            Some(Controller::Eval(p)) if p.dof() != d => return Err("policy shape".into()),
+            Some(Controller::Train(p, _)) if !p.ready(n, d, self.horizon) => {
                 return Err("expected empty matching trainer".into())
             }
             _ => {}
@@ -102,7 +113,7 @@ impl Task {
                 }
             }
             if t > 0 {
-                if let Controller::Train(p, _) = &mut controller {
+                if let Some(Controller::Train(p, _)) = &mut controller {
                     p.reward(&rewards)?;
                 }
                 summary.mean_reward += rewards.iter().sum::<f64>() / (n * self.horizon) as f64;
@@ -111,8 +122,9 @@ impl Task {
                 break;
             }
             let u = match &mut controller {
-                Controller::Train(p, std) => p.act(&x, *std)?,
-                Controller::Eval(p) => p.predict(&x)?,
+                Some(Controller::Train(p, std)) => p.act(&x, *std)?,
+                Some(Controller::Eval(p)) => p.predict(&x)?,
+                None => self.goals.iter().copied().map(f64::from).collect(),
             };
             for (i, a) in actions.iter_mut().flatten().enumerate() {
                 let val = match &self.drive {

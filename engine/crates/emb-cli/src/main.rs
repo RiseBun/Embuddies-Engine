@@ -7,6 +7,45 @@ mod ppo;
 mod simulate;
 mod studio;
 fn main() {
+    let mut argv = std::env::args_os().skip(1);
+    let first = argv.next();
+    match first.as_deref().and_then(|s| s.to_str()) {
+        Some("-V" | "--version") => {
+            println!(
+                "Embuddies Engine {} (native Rust)",
+                env!("CARGO_PKG_VERSION")
+            );
+            return;
+        }
+        Some("-h" | "--help") => {
+            println!("Embuddies Engine / Native Rust\nRun with no arguments to open the built-in Studio.\nemb desktop [--open] [--port N] [--cuda auto|N] [--cuda-physics N]\nemb studio SCENE.json [--open] [--policy DIR | --actions FILE | --imitation DIR]\nCommands: simulate batch capture edit urdf urdf-normalize mesh mass episodes imitate ppo rollout assess");
+            return;
+        }
+        Some("desktop") | None => {
+            if first.as_ref().is_some_and(|f| f.to_str().is_none()) {
+                eprintln!("Invalid command");
+                std::process::exit(2);
+            }
+            let args = first
+                .is_none()
+                .then(|| std::ffi::OsString::from("--open"))
+                .into_iter()
+                .chain(argv);
+            if let Err(e) = studio::desktop(args) {
+                eprintln!("Embuddies Studio: {e}");
+                std::process::exit(2)
+            }
+            return;
+        }
+        _ => {}
+    }
+    if std::env::args_os().nth(1).is_some_and(|s| s == "assess") {
+        if let Err(e) = ppo::assess(std::env::args_os().skip(2)) {
+            eprintln!("emb assess: {e}");
+            std::process::exit(2)
+        }
+        return;
+    }
     if std::env::args_os().nth(1).is_some_and(|s| s == "batch") {
         if let Err(e) = batch::run(std::env::args_os().skip(2)) {
             eprintln!("emb batch: {e}");
@@ -22,11 +61,11 @@ fn main() {
         return;
     }
     if std::env::args_os().nth(1).is_some_and(|s| s == "imitate") {
-       if let Err(e)=generate::imitate::train(std::env::args_os().skip(2)){
-          eprintln!("emb imitate: {e}");
-          std::process::exit(2)
-       }
-       return;
+        if let Err(e) = generate::imitate::train(std::env::args_os().skip(2)) {
+            eprintln!("emb imitate: {e}");
+            std::process::exit(2)
+        }
+        return;
     }
     if std::env::args_os().nth(1).is_some_and(|s| s == "episodes") {
         if let Err(e) = generate::run(std::env::args_os().skip(2)) {
@@ -126,11 +165,6 @@ fn main() {
         }
         return;
     }
-    let status =
-        std::process::Command::new(std::env::var("EMB_PYTHON").unwrap_or_else(|_| "python".into()))
-            .args(["-m", "embuddies"])
-            .args(std::env::args_os().skip(1))
-            .status()
-            .expect("start embuddies");
-    std::process::exit(status.code().unwrap_or(1))
+    eprintln!("Unknown native command. Run emb --help for the built-in commands.");
+    std::process::exit(2)
 }

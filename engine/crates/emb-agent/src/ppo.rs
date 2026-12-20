@@ -91,8 +91,15 @@ impl Net {
 }
 
 #[derive(Clone)]
-pub struct Policy(Net);
+pub struct Policy(Net, bool);
 impl Policy {
+    pub fn residual(&self) -> bool {
+        self.1
+    }
+    pub fn with_residual(mut self, residual: bool) -> Self {
+        self.1 = residual;
+        self
+    }
     pub fn dof(&self) -> usize {
         self.0.sizes[3]
     }
@@ -103,7 +110,12 @@ impl Policy {
         }
         let mut out = Vec::with_capacity(x.len() / 3);
         for row in x.chunks_exact(3 * n) {
-            out.extend(self.0.run(row).y[..n].iter().map(|v| v.tanh()));
+            out.extend(
+                self.0.run(row).y[..n]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| emb_dynamics::tracking_command(row[2 * n + i], v.tanh(), self.1)),
+            );
         }
         if !valid(&out) {
             return Err("non-finite policy");
@@ -111,7 +123,7 @@ impl Policy {
         Ok(out)
     }
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = b"EMBPPO01".to_vec();
+        let mut out = if self.1 { b"EMBRSD01" } else { b"EMBPPO01" }.to_vec();
         out.push(self.dof() as u8);
         for w in &self.0.w {
             out.extend(w.to_le_bytes());
@@ -119,8 +131,9 @@ impl Policy {
         out
     }
     pub fn decode(data: &[u8]) -> Result<Self> {
-        if !data.starts_with(b"EMBPPO01") || data.len() < 9 {
-            return Err("expected EMBPPO01");
+        let residual = data.starts_with(b"EMBRSD01");
+        if (!residual && !data.starts_with(b"EMBPPO01")) || data.len() < 9 {
+            return Err("expected EMBPPO01 or EMBRSD01");
         }
         let n = data[8] as usize;
         if !(1..=H).contains(&n) {
@@ -136,7 +149,7 @@ impl Policy {
         if !valid(&net.w) {
             return Err("invalid policy weights");
         }
-        Ok(Self(net))
+        Ok(Self(net, residual))
     }
 }
 
@@ -229,7 +242,7 @@ impl Ppo {
             return Err("invalid PPO dimensions or rollout budget");
         }
         let mut rng = Rng(seed);
-        let actor = Policy(Net::new(3 * dof, dof, &mut rng));
+        let actor = Policy(Net::new(3 * dof, dof, &mut rng), false);
         let critic = Net::new(3 * dof, 1, &mut rng);
         let pi_opt = Optim::new(actor.0.w.len());
         let v_opt = Optim::new(critic.w.len());
@@ -267,6 +280,23 @@ impl Ppo {
         }
         result
     }
+    /// A residual trainer begins with exact direct servo commands.
+    pub fn new_tracking(
+        dof: usize,
+        worlds: usize,
+        horizon: usize,
+        seed: u64,
+        residual: bool,
+    ) -> Result<Self> {
+        let mut trainer = Self::new(dof, worlds, horizon, seed)?;
+        if residual {
+            let actor = &mut trainer.learner.actor;
+            let offset = actor.0.w.len() - (H + 1) * dof;
+            actor.0.w[offset..].fill(0.);
+            actor.1 = true;
+        }
+        Ok(trainer)
+    }
     pub fn policy(&self) -> &Policy {
         &self.learner.actor
     }
@@ -297,7 +327,9 @@ impl Ppo {
             b.z.extend_from_slice(z);
             b.old.push(logp(z, &p.y, std));
             b.values.push(self.learner.critic.run(row).y[0]);
-            out.extend(z.iter().map(|v| v.tanh()));
+            out.extend(z.iter().enumerate().map(|(i, v)| {
+                emb_dynamics::tracking_command(row[2 * d + i], v.tanh(), self.learner.actor.1)
+            }));
         }
         Ok(out)
     }
@@ -439,6 +471,7 @@ fn pack_net(out: &mut Vec<f64>, net: &Net) {
 
 /// Temporary sampling state. Discarding this value leaves the trainer untouched.
 pub struct DeviceRollout<'a> {
+    pub residual: bool,
     trainer: Option<&'a mut Ppo>,
     rng: Rng,
     std: f64,
@@ -460,6 +493,10 @@ impl<'a> DeviceRollout<'a> {
         }
         let h = task.horizon;
         let mut params = Vec::new();
+        let residual = match &c {
+            crate::tracking::Controller::Train(p, _) => p.policy().residual(),
+            crate::tracking::Controller::Eval(p) => p.residual(),
+        };
         let (trainer, mut rng, std) = match c {
             crate::tracking::Controller::Train(p, std) => {
                 if !p.ready(n, d, h) || !(1e-4..=10.).contains(&std) {
@@ -493,6 +530,7 @@ impl<'a> DeviceRollout<'a> {
         }
         Ok(Self {
             trainer,
+            residual,
             rng,
             std,
             d,
@@ -725,6 +763,7 @@ fn device_retry_is_transactional() {
 /// plan on a clone and commits only after all kernels and copies succeed.
 #[derive(Clone)]
 pub struct Schedule {
+    pub residual: bool,
     pub worlds: usize,
     pub dof: usize,
     pub horizon: usize,
@@ -733,10 +772,19 @@ pub struct Schedule {
 }
 impl Schedule {
     pub fn new(dof: usize, worlds: usize, horizon: usize, seed: u64) -> Result<(Self, Vec<f64>)> {
+        Self::tracking(dof, worlds, horizon, seed, false)
+    }
+    pub fn tracking(
+        dof: usize,
+        worlds: usize,
+        horizon: usize,
+        seed: u64,
+        residual: bool,
+    ) -> Result<(Self, Vec<f64>)> {
         if !(1..=12).contains(&dof) || horizon < 5 {
             return Err("invalid resident PPO shape");
         }
-        let t = Ppo::new(dof, worlds, horizon, seed)?.learner;
+        let t = Ppo::new_tracking(dof, worlds, horizon, seed, residual)?.learner;
         let mut bank = vec![0.; 4];
         bank.extend_from_slice(&t.actor.0.w);
         bank.extend_from_slice(&t.critic.w);
@@ -748,6 +796,7 @@ impl Schedule {
                 horizon,
                 step: 0,
                 rng: t.rng,
+                residual,
             },
             bank,
         ))
@@ -797,5 +846,30 @@ fn resident_schedule_matches_sequential_rng() {
             })
             .unwrap();
         assert_eq!(schedule.step, learner.learner.pi_opt.step);
+    }
+}
+
+#[cfg(test)]
+mod residual_tests {
+    use super::*;
+    #[test]
+    fn zero_correction_and_codec_are_explicit() {
+        let trainer = Ppo::new_tracking(2, 1, 32, 7, true).unwrap();
+        let original = trainer.policy();
+        let encoded = original.encode();
+        assert_eq!(&encoded[..8], b"EMBRSD01");
+        let restored = Policy::decode(&encoded).unwrap();
+        assert!(restored.residual());
+        assert_eq!(
+            restored.predict(&[0., 0., 0., 0., 0.34, -0.5]).unwrap(),
+            vec![0.34, -0.5]
+        );
+        assert_eq!(restored.encode(), encoded);
+        let raw = Ppo::new(2, 1, 32, 7).unwrap().policy().encode();
+        assert_eq!(&raw[..8], b"EMBPPO01");
+        assert_eq!(Policy::decode(&raw).unwrap().encode(), raw);
+        assert!(Policy::decode(&encoded[..encoded.len() - 1]).is_err());
+        assert_eq!(emb_dynamics::tracking_command(0.95, 1., true), 1.);
+        assert_eq!(emb_dynamics::tracking_command(-0.95, -1., true), -1.);
     }
 }

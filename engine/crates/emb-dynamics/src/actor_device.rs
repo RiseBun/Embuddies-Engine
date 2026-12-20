@@ -50,6 +50,7 @@ pub unsafe extern "ptx-kernel" fn actor_step(
     tick: u32,
     std: f64,
     phase: u32,
+    residual: u32,
 ) {
     let thread: u32;
     let block: u32;
@@ -151,7 +152,8 @@ pub unsafe extern "ptx-kernel" fn actor_step(
             };
             *row.add(3 * d + j) = mu;
             *row.add(4 * d + j) = z;
-            let u = tanh(z) * *gain.add(idx) + *bias.add(idx);
+            let cmd = crate::tracking_command(*goal.add(idx), tanh(z), residual != 0);
+            let u = cmd * *gain.add(idx) + *bias.add(idx);
             let target = *center.add(j) + u.clamp(-1., 1.) * *scale.add(j);
             bad |= !u.is_finite() || !target.is_finite();
             *commands.add(2 * d * i + j) = if bad { 0. } else { target };

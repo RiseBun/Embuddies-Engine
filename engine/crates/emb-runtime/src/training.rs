@@ -1,5 +1,6 @@
 //! Joint tracking with persistent CPU workers or GPU-resident physics and PPO.
 //! Curriculum, held-out evaluation tasks and policy serialization are shared.
+pub mod goals;
 use emb_agent::{
     curriculum::{Curriculum, Reset},
     ppo::{Policy, Ppo},
@@ -176,6 +177,7 @@ pub struct Training {
     pub training_download: usize,
     /// Seconds measured on the host, including driver synchronization.
     pub timing: TrainingTiming,
+    pub screened: goals::Screen,
 }
 #[derive(Default)]
 pub struct TrainingTiming {
@@ -187,12 +189,14 @@ pub struct TrainingTiming {
     pub evaluation: f64,
 }
 fn evaluate(pool: &mut dyn Batch, policy: &Policy, task: &Task) -> R<Metrics> {
+    score(task.evaluate(pool, policy)?, task, pool.shape().0)
+}
+fn score(summary: Summary, task: &Task, n: usize) -> R<Metrics> {
     let Summary {
         mean_reward,
         tail,
         positions,
-    } = task.evaluate(pool, policy)?;
-    let n = pool.shape().0;
+    } = summary;
     let held = (0..n)
         .filter(|&i| tail.chunks_exact(n).all(|row| row[i] != 0))
         .count();
@@ -229,8 +233,26 @@ pub fn train_with(
     updates: usize,
     seed: u64,
     cuda: Option<i32>,
+    log: impl FnMut(Round) -> R<()>,
+) -> R<Training> {
+    train_configured(
+        scenes, evaluation, n, workers, updates, seed, cuda, false, false, log,
+    )
+}
+#[allow(clippy::too_many_arguments)]
+pub fn train_configured(
+    scenes: &[Scene],
+    evaluation: &Scene,
+    n: usize,
+    workers: usize,
+    updates: usize,
+    seed: u64,
+    cuda: Option<i32>,
+    screened_goals: bool,
+    residual: bool,
     mut log: impl FnMut(Round) -> R<()>,
 ) -> R<Training> {
+    let mut screened = goals::Screen::default();
     let limit = if cuda.is_some() { 4096 } else { 256 };
     if !(1..=limit).contains(&n)
         || !(1..=64).contains(&workers)
@@ -247,11 +269,25 @@ pub fn train_with(
         }
     }
     let d = layout.joints.len();
-    let learner = Ppo::new(d, n, HORIZON, seed)?;
+    let learner = Ppo::new_tracking(d, n, HORIZON, seed, residual)?;
     let mut course = Curriculum::new(n, d, scenes.len(), seed)?;
     let probe = Curriculum::new(n, d, 1, seed.wrapping_add(10000))?;
-    let normal = layout.task(probe.stress(), false);
-    let stress = layout.task(probe.stress(), true);
+    let mut check = probe.stress();
+    if screened_goals {
+        goals::screen(
+            std::slice::from_ref(evaluation),
+            &layout,
+            &mut check,
+            seed,
+            u32::MAX,
+            &[8],
+            true,
+        )?;
+    }
+    let mut disturbed = probe.stress();
+    disturbed.goals.clone_from(&check.goals);
+    let normal = layout.task(check, false);
+    let stress = layout.task(disturbed, true);
     let start = std::time::Instant::now();
     let module = cuda.map(ContactModule::load).transpose()?;
     let mut timing = TrainingTiming {
@@ -287,7 +323,7 @@ pub fn train_with(
     let mut engine = if let Some(m) = &module {
         drop(learner);
         let worlds = scenes.iter().map(|s| &s.world).collect::<Vec<_>>();
-        let run = ResidentPpo::new(m.batch(&worlds, n)?, HORIZON, seed)?;
+        let run = ResidentPpo::tracking(m.batch(&worlds, n)?, HORIZON, seed, residual)?;
         gpu = Some(run.name().to_owned());
         Engine::Cuda(run)
     } else {
@@ -299,7 +335,16 @@ pub fn train_with(
     let start = std::time::Instant::now();
     for i in 0..updates {
         let levels = course.levels();
-        let task = layout.task(course.begin()?, true);
+        let mut reset = course.begin()?;
+        if screened_goals {
+            let s = goals::screen(scenes, &layout, &mut reset, seed, i as u32, &levels, true)?;
+            screened.tested += s.tested;
+            screened.blocked += s.blocked;
+            screened.replacements += s.replacements;
+            screened.endpoint_overlap += s.endpoint_overlap;
+            screened.attempts += s.attempts;
+        }
+        let task = layout.task(reset, true);
         let t = i as f64;
         let total = updates as f64;
         let std = 0.32 * (1. - 0.85 * t / total);
@@ -348,6 +393,7 @@ pub fn train_with(
         training_upload,
         training_download,
         timing,
+        screened,
     })
 }
 
@@ -414,4 +460,144 @@ impl<'a> TrackingControl<'a> {
         }
         Ok(u)
     }
+}
+
+pub struct AuditScore {
+    pub completed: usize,
+    pub failures: Vec<(usize, String)>,
+    pub metrics: Option<Metrics>,
+}
+struct Single(World);
+impl Batch for Single {
+    fn shape(&self) -> (usize, usize) {
+        (1, self.0.state.q.len())
+    }
+    fn joints(&self, lane: usize) -> (&[f64], &[f64]) {
+        assert_eq!(lane, 0);
+        (&self.0.state.q, &self.0.state.v)
+    }
+    fn advance(&mut self, actions: &[Vec<f64>], steps: usize) -> R<()> {
+        Ok(self.0.advance(&actions[0], steps)?)
+    }
+}
+fn audit_score(
+    world: &World,
+    task: &Task,
+    p: Option<&Policy>,
+    n: usize,
+    workers: usize,
+) -> R<AuditScore> {
+    let d = world.state.q.len();
+    task.validate(n, d)?;
+    if p.is_some_and(|x| x.dof() != d) {
+        return Err("invalid policy dimensions".into());
+    }
+    // Each trial owns its own state. One invalid trajectory cannot discard
+    // its peers or be counted as a success. Reduce in deterministic lane order.
+    let trial = |lane: usize| -> R<Metrics> {
+        let r = lane * d..(lane + 1) * d;
+        let single = Task {
+            center: task.center.clone(),
+            scale: task.scale.clone(),
+            goals: task.goals[r.clone()].to_vec(),
+            drive: task
+                .drive
+                .as_ref()
+                .map(|(g, b)| (g[r.clone()].to_vec(), b[r].to_vec())),
+            steps: task.steps,
+            horizon: task.horizon,
+        };
+        let mut pool = Single(world.clone());
+        match p {
+            Some(policy) => evaluate(&mut pool, policy, &single),
+            None => score(single.servo(&mut pool)?, &single, 1),
+        }
+    };
+    let chunk = n.div_ceil(workers);
+    let rows = thread::scope(|scope| -> R<Vec<R<Metrics>>> {
+        let mut joins = Vec::new();
+        for start in (0..n).step_by(chunk) {
+            let range = start..(start + chunk).min(n);
+            joins.push(
+                thread::Builder::new()
+                    .spawn_scoped(scope, move || range.map(trial).collect::<Vec<_>>())
+                    .map_err(|e| e.to_string())?,
+            );
+        }
+        let mut results = vec![];
+        for j in joins {
+            results.extend(j.join().map_err(|_| "audit worker panic")?);
+        }
+        Ok(results)
+    })?;
+    let mut failures = vec![];
+    let mut total = Metrics {
+        held: 0,
+        mae: 0.,
+        reward: 0.,
+    };
+    for (lane, row) in rows.into_iter().enumerate() {
+        match row {
+            Ok(m) => {
+                total.held += m.held;
+                total.mae += m.mae;
+                total.reward += m.reward;
+            }
+            Err(reason) => failures.push((lane, reason)),
+        }
+    }
+    let completed = n - failures.len();
+    let metrics = if completed == 0 {
+        None
+    } else {
+        total.mae /= completed as f64;
+        total.reward /= completed as f64;
+        Some(total)
+    };
+    Ok(AuditScore {
+        completed,
+        failures,
+        metrics,
+    })
+}
+pub struct Audit {
+    pub screen: goals::Screen,
+    pub goals: Vec<f32>,
+    pub servo: [AuditScore; 2],
+    pub policies: Vec<[AuditScore; 2]>,
+}
+/// Always use an independent CPU pool and identical initial states for
+/// direct servo and all checkpoints, including device-trained policies.
+pub fn audit(
+    scene: &Scene,
+    policies: &[Policy],
+    n: usize,
+    workers: usize,
+    seed: u64,
+    replace: bool,
+) -> R<Audit> {
+    if !(1..=256).contains(&n) || !(1..=64).contains(&workers) {
+        return Err("invalid audit size".into());
+    }
+    let layout = Layout::read(scene)?;
+    let scenes = std::slice::from_ref(scene);
+    let probe = Curriculum::new(n, layout.joints.len(), 1, seed.wrapping_add(10000))?;
+    let mut normal = probe.stress();
+    let screen = goals::screen(scenes, &layout, &mut normal, seed, u32::MAX, &[8], replace)?;
+    let mut perturb = probe.stress();
+    perturb.goals.clone_from(&normal.goals);
+    let a = layout.task(normal, false);
+    let b = layout.task(perturb, true);
+    let run = |task: &Task, p: Option<&Policy>| audit_score(&scene.world, task, p, n, workers);
+    let servo = [run(&a, None)?, run(&b, None)?];
+    let mut results = vec![];
+    for p in policies {
+        results.push([run(&a, Some(p))?, run(&b, Some(p))?]);
+    }
+    Ok(Audit {
+        screen,
+        goals: a.goals,
+        servo,
+        policies: results,
+    })
 }

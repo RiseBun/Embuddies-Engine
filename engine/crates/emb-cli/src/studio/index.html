@@ -8,6 +8,9 @@
 <svg width="28" height="30" viewBox="0 0 28 30" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2 26 9V21L14 28 2 21V9ZM2 9 14 16 26 9M14 16V28M8 6 20 13V18"/></svg>
 <strong>EMBUDDIES</strong><span class="tag">STUDIO</span><i></i>
 <span id="name"></span><span class="stretch"></span>
+<select id="samples" aria-label="示例场景" hidden>
+<option value="">内置场景</option><option value="stage">双轴检测台</option><option value="transfer">平行夹爪</option><option value="hinge">三关节机械臂</option><option value="linear">线性滑台</option></select>
+<input id="file" type="file" accept=".json,application/json" hidden><button hidden id="load">打开场景</button>
 <button id="undo" disabled>↶ 撤销</button><button id="redo" disabled>↷ 重做</button>
 <button id="save">导出场景 ↓</button>
 </header>

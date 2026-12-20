@@ -1,17 +1,30 @@
 //! Loopback editor and deterministic playback hosted by the native CLI.
 use crate::generate::imitate::Model;
+use emb_agent::ppo::Policy;
 use emb_dynamics::camera::{orbit::Orbit, Image};
+use emb_runtime::training::{Layout, TrackingControl, HORIZON, STRIDE};
 use emb_world::{edit, native::coordinates, scene, visual};
 use serde_json::{json, Value};
 use std::{ffi::OsString, fs, path::PathBuf};
 mod server;
 type R<T> = Result<T, Box<dyn std::error::Error>>;
 const HELP: &str =
-    "emb studio SCENE.json [--port 8121] [--cuda auto|N] [--cuda-physics N] [--open] [--actions FILE --stride N | --imitation DIR]";
+    "emb studio SCENE.json [--port 8121] [--cuda auto|N] [--cuda-physics N] [--open] [--actions FILE --stride N | --imitation DIR | --policy DIR]";
+fn builtin(id: &str) -> R<&'static str> {
+    match id {
+        "stage" => Ok(include_str!("../../../../examples/inspection-stage.json")),
+        "transfer" => Ok(include_str!("../../../../examples/transfer.json")),
+        "hinge" => Ok(include_str!("../../../../examples/three-hinge.json")),
+        "linear" => Ok(include_str!("../../../../examples/linear.json")),
+        _ => Err("unknown built-in scene".into()),
+    }
+}
 enum Driver {
+    Desktop,
     Manual(usize),
     Replay(Vec<Vec<f64>>, usize),
     Learned(Model),
+    Policy(Policy, Value),
 }
 struct View {
     ordinal: Option<i32>,
@@ -38,12 +51,35 @@ impl View {
     ) -> R<Self> {
         let t = scene::compile(raw.as_bytes())?;
         let doc: Value = serde_json::from_str(&raw)?;
+        if doc["bodies"].as_array().map_or(true, Vec::is_empty) {
+            return Err("Studio needs at least one scene body".into());
+        }
         let crate::simulate::Palette {
             colors: rgb,
             finishes: finish,
             visuals: skin,
         } = crate::simulate::palette(&doc, &t, true, true)?;
         let ids = match driver {
+            Driver::Desktop => {
+                if let Some(goal) = doc["task"].get("goal") {
+                    if !t
+                        .world
+                        .valid_target(&serde_json::from_value::<Vec<f64>>(goal.clone())?)
+                    {
+                        return Err("invalid scene goal".into());
+                    }
+                }
+                vec![]
+            }
+            Driver::Policy(p, expected) => {
+                let layout = Layout::read(&t)?;
+                if crate::ppo::contract(&layout) != *expected {
+                    return Err("edited scene violates policy layout".into());
+                }
+                let target: Vec<f64> = serde_json::from_value(doc["task"]["goal"].clone())?;
+                TrackingControl::new(&layout, &target, p)?;
+                vec![]
+            }
             Driver::Learned(m) => m.bind(&t, &doc)?,
             Driver::Replay(rows, _)
                 if rows.is_empty() || rows.iter().any(|r| !t.world.valid_target(r)) =>
@@ -176,7 +212,35 @@ impl View {
     fn goto(&mut self, to: usize, driver: &Driver, manual: Option<Vec<f64>>) -> R<()> {
         let stride = match driver {
             Driver::Learned(m) => m.stride,
+            Driver::Policy(..) | Driver::Desktop => STRIDE,
             Driver::Manual(n) | Driver::Replay(_, n) => *n,
+        };
+        let desktop = if matches!(driver, Driver::Desktop) {
+            if to > HORIZON {
+                return Err("end of servo rollout".into());
+            }
+            self.doc["task"]
+                .get("goal")
+                .cloned()
+                .map(serde_json::from_value::<Vec<f64>>)
+                .transpose()?
+                .unwrap_or_else(|| self.start.state.q.clone())
+        } else {
+            vec![]
+        };
+        let control = if let Driver::Policy(p, _) = driver {
+            if to > HORIZON {
+                return Err("end of policy rollout".into());
+            }
+            let target: Vec<f64> = serde_json::from_value(self.doc["task"]["goal"].clone())?;
+            let layout = Layout {
+                joints: self.t.joints.clone(),
+                limits: self.start.drive_limits(),
+                dt: self.t.dt,
+            };
+            Some(TrackingControl::new(&layout, &target, p)?)
+        } else {
+            None
         };
         let from = if to < self.at || self.dirty {
             0
@@ -208,6 +272,8 @@ impl View {
         }
         for i in from..to {
             let u = match driver {
+                Driver::Policy(..) => control.as_ref().ok_or("policy not bound")?.action(&w)?,
+                Driver::Desktop => desktop.clone(),
                 Driver::Replay(rows, _) => rows.get(i).ok_or("end of recording")?.clone(),
                 Driver::Learned(m) => m.act(i, &row, &self.ids)?,
                 Driver::Manual(_) => manual
@@ -270,9 +336,11 @@ impl Studio {
     fn state(&self, full: bool) -> Value {
         let v = &self.view;
         let (driver, len) = match &self.driver {
+            Driver::Desktop => ("servo", HORIZON),
             Driver::Manual(_) => ("manual", v.history.len()),
             Driver::Replay(rows, _) => ("actions", rows.len()),
             Driver::Learned(m) => ("imitation", m.phases.len()),
+            Driver::Policy(p, _) => (if p.residual() { "residual" } else { "ppo" }, HORIZON),
         };
         let mut state = json!({"physics":if v.solver.is_some(){"cuda"}else{"cpu"},"physics_device":v.ordinal,"rev":self.rev,"at":v.at,"length":len,"driver":driver,"row":v.row,"undo":self.undo.len(),"redo":self.redo.len(),"joints":v.t.joints});
         if full {
@@ -297,8 +365,18 @@ impl Studio {
                 let manual = serde_json::from_value(v["action"].clone())?;
                 self.view.goto(to, &self.driver, manual)?;
             }
-            "/edit" | "/undo" | "/redo" => {
+            "/load" | "/edit" | "/undo" | "/redo" => {
                 let raw = match op {
+                    "/load" if matches!(self.driver, Driver::Desktop) => {
+                        if let Some(id) = v["builtin"].as_str() {
+                            builtin(id)?.to_owned()
+                        } else if v["scene"].is_object() {
+                            v["scene"].to_string()
+                        } else {
+                            return Err("expected an Engine JSON scene".into());
+                        }
+                    }
+                    "/load" => return Err("scene loading requires desktop mode".into()),
                     "/edit" => edit::edit(&self.view.raw, &json!({"ops":v["ops"]}).to_string())?.0,
                     "/undo" => self.undo.last().ok_or("nothing to undo")?.clone(),
                     _ => self.redo.last().ok_or("nothing to redo")?.clone(),
@@ -333,6 +411,33 @@ impl Studio {
         Ok(self.state(op != "/seek"))
     }
 }
+pub fn desktop(mut args: impl Iterator<Item = OsString>) -> R<()> {
+    let mut open = false;
+    let mut port = 0u16;
+    let mut cuda = None;
+    let mut ordinal = None;
+    while let Some(k) = args.next() {
+        if k == "--open" {
+            open = true;
+            continue;
+        }
+        let v = args.next().ok_or("missing desktop argument")?;
+        match k.to_str() {
+            Some("--port") => port = v.to_str().ok_or("invalid port")?.parse()?,
+            Some("--cuda") => cuda = Some(v),
+            Some("--cuda-physics") => ordinal = Some(v.to_str().ok_or("invalid device")?.parse()?),
+            _ => return Err("unknown desktop argument".into()),
+        }
+    }
+    launch(
+        builtin("stage")?.to_owned(),
+        Driver::Desktop,
+        port,
+        open,
+        cuda,
+        ordinal,
+    )
+}
 pub fn run(mut args: impl Iterator<Item = OsString>) -> R<()> {
     let file = args.next().ok_or(HELP)?;
     if file == "--help" {
@@ -343,6 +448,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> R<()> {
     let mut stride = None;
     let mut actions = None;
     let mut model = None;
+    let mut policy = None;
     let mut cuda = None;
     let mut ordinal = None;
     let mut open = false;
@@ -360,25 +466,43 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> R<()> {
             "--port" => port = v.to_str().ok_or(HELP)?.parse()?,
             "--stride" => stride = Some(v.to_str().ok_or(HELP)?.parse::<usize>()?),
             "--actions" => actions = Some(v),
+            "--policy" if policy.is_none() => policy = Some(PathBuf::from(v)),
             "--imitation" => model = Some(PathBuf::from(v)),
             _ => return Err(HELP.into()),
         }
     }
-    if model.is_some() && (actions.is_some() || stride.is_some()) {
+    if (model.is_some() || policy.is_some())
+        && (actions.is_some() || stride.is_some() || (model.is_some() && policy.is_some()))
+    {
         return Err(HELP.into());
     }
     let n = stride.unwrap_or(10);
     if !(1..=100000).contains(&n) {
         return Err("invalid stride".into());
     }
-    let driver = if let Some(p) = model {
+    let raw = fs::read_to_string(file)?;
+    let driver = if let Some(dir) = policy {
+        let (p, contract, _) =
+            crate::ppo::checkpoint(&dir, &Layout::read(&scene::compile(raw.as_bytes())?)?)?;
+        Driver::Policy(p, contract)
+    } else if let Some(p) = model {
         Driver::Learned(Model::load(&p)?)
     } else if let Some(path) = actions {
         Driver::Replay(serde_json::from_slice(&fs::read(path)?)?, n)
     } else {
         Driver::Manual(n)
     };
-    let view = View::new(fs::read_to_string(file)?, &driver, ordinal, None)?;
+    launch(raw, driver, port, open, cuda, ordinal)
+}
+fn launch(
+    raw: String,
+    driver: Driver,
+    port: u16,
+    open: bool,
+    cuda: Option<OsString>,
+    ordinal: Option<i32>,
+) -> R<()> {
+    let view = View::new(raw, &driver, ordinal, None)?;
     let gpu = match cuda {
         None => None,
         Some(s) if s == "auto" => match emb_cuda::CudaCamera::new(0) {

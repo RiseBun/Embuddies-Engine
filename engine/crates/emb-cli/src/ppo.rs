@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 type R<T> = Result<T, Box<dyn std::error::Error>>;
-const HELP:&str="emb ppo TRAIN.json EVAL.json NEW_DIR [--also TRAIN2.json] [--updates 240] [--worlds 32] [--workers 4 | --cuda-physics N] [--seed 7]\nemb rollout SCENE.json RUN_DIR NEW_ACTIONS.json [--steps 32]";
+const HELP:&str="emb ppo TRAIN.json EVAL.json NEW_DIR [--also TRAIN2.json] [--updates 240] [--worlds 32] [--workers 4 | --cuda-physics N] [--seed 7] [--goals raw|screened] [--controller absolute|residual]\nemb assess SCENE.json [--policy DIR]... [--worlds N] [--workers N] [--seed N]\nemb rollout SCENE.json RUN_DIR NEW_ACTIONS.json [--steps 32]";
 fn digest(raw: &[u8]) -> String {
     format!("{:x}", Sha256::digest(raw))
 }
@@ -49,16 +49,10 @@ pub fn run(mut args: impl Iterator<Item = OsString>, replay: bool) -> R<()> {
         }
         let raw = fs::read(first)?;
         let mut scene = scene::compile(&raw)?;
-        let report: Value = serde_json::from_slice(&fs::read(second.join("report.json"))?)?;
-        let checkpoint = fs::read(second.join("policy.emb"))?;
-        if report["policy_sha256"] != digest(&checkpoint)
-            || report["contract"] != contract(&Layout::read(&scene)?)
-        {
-            return Err("policy checksum or tracking contract mismatch".into());
-        }
+        let (policy, _, _) = checkpoint(&second, &Layout::read(&scene)?)?;
         let doc: Value = serde_json::from_slice(&raw)?;
         let goal: Vec<f64> = serde_json::from_value(doc["task"]["goal"].clone())?;
-        let actions = training::rollout(&mut scene, &goal, &Policy::decode(&checkpoint)?, steps)?;
+        let actions = training::rollout(&mut scene, &goal, &policy, steps)?;
         publish(&out, &serde_json::to_vec(&actions)?)?;
         println!(
             "{}",
@@ -67,6 +61,8 @@ pub fn run(mut args: impl Iterator<Item = OsString>, replay: bool) -> R<()> {
         return Ok(());
     }
     let mut cuda = None;
+    let mut screened = false;
+    let mut residual = false;
     let mut explicit_workers = false;
     let mut paths = vec![PathBuf::from(first)];
     let (mut n, mut workers, mut seed, mut updates) = (32, 4, 7, 240);
@@ -78,6 +74,20 @@ pub fn run(mut args: impl Iterator<Item = OsString>, replay: bool) -> R<()> {
         }
         let v = val.to_str().ok_or(HELP)?;
         match opt.to_str().ok_or(HELP)? {
+            "--controller" => {
+                residual = match v {
+                    "absolute" => false,
+                    "residual" => true,
+                    _ => return Err(HELP.into()),
+                }
+            }
+            "--goals" => {
+                screened = match v {
+                    "raw" => false,
+                    "screened" => true,
+                    _ => return Err(HELP.into()),
+                }
+            }
             "--worlds" => n = v.parse()?,
             "--workers" => {
                 workers = v.parse()?;
@@ -105,12 +115,23 @@ pub fn run(mut args: impl Iterator<Item = OsString>, replay: bool) -> R<()> {
     fs::create_dir(&out)?;
     let mut history = fs::File::create_new(out.join("rounds.jsonl"))?;
     let mut last = Value::Null;
-    let result = training::train_with(&scenes, &eval, n, workers, updates, seed, cuda, |row| {
-        let [policy_loss, value_loss, approx_kl, clip_fraction] = row.loss;
-        last = json!({"done":row.number,"total":updates,"reward":row.reward,"levels":row.levels,"next_levels":row.next,
+    let result = training::train_configured(
+        &scenes,
+        &eval,
+        n,
+        workers,
+        updates,
+        seed,
+        cuda,
+        screened,
+        residual,
+        |row| {
+            let [policy_loss, value_loss, approx_kl, clip_fraction] = row.loss;
+            last = json!({"done":row.number,"total":updates,"reward":row.reward,"levels":row.levels,"next_levels":row.next,
    "held5":row.wins,"policy_loss":policy_loss,"value_loss":value_loss,"approx_kl":approx_kl,"clip_fraction":clip_fraction});
-        writeln!(history, "{last}").map_err(|e| e.to_string())
-    })?;
+            writeln!(history, "{last}").map_err(|e| e.to_string())
+        },
+    )?;
     history.sync_all()?;
     let raw = result.policy;
     publish(&out.join("policy.emb"), &raw)?;
@@ -123,6 +144,10 @@ pub fn run(mut args: impl Iterator<Item = OsString>, replay: bool) -> R<()> {
  "before":metric(&result.before[0]),"after":metric(&result.after[0]),
  "stress_before":metric(&result.before[1]),"stress_after":metric(&result.after[1]),
  "curriculum":{"groups":paths.len(),"levels":last["next_levels"],"stress_before":metric(&result.before[1]),"stress_after":metric(&result.after[1])},"last":last});
+    report["controller"] = json!(if residual { "residual" } else { "absolute" });
+    report["training_goals"] = json!(if screened { "screened" } else { "raw" });
+    report["evaluation_goals"] = report["training_goals"].clone();
+    report["screen"] = stats(&result.screened);
     let t = result.timing;
     report["timing_s"] = json!({"module":t.module,"baseline":t.baseline,"setup":t.setup,
         "rounds":t.rounds,"checkpoint":t.checkpoint,"evaluation":t.evaluation});
@@ -143,4 +168,68 @@ pub fn run(mut args: impl Iterator<Item = OsString>, replay: bool) -> R<()> {
     fs::rename(out.join("report.tmp"), out.join("report.json"))?;
     println!("{report}");
     Ok(())
+}
+fn stats(s: &training::goals::Screen) -> Value {
+    json!({"tested":s.tested,"blocked":s.blocked,"endpoint_overlap":s.endpoint_overlap,"path_only":s.blocked-s.endpoint_overlap,"replacements":s.replacements,"attempts":s.attempts})
+}
+fn audited(a: &training::AuditScore) -> Value {
+    let mut row = a
+        .metrics
+        .as_ref()
+        .map(metric)
+        .unwrap_or_else(|| json!({"held5":0,"mae":null,"mean_reward":null}));
+    row["completed"] = json!(a.completed);
+    row["failures"] = json!(a.failures);
+    row
+}
+pub fn assess(mut args: impl Iterator<Item = OsString>) -> R<()> {
+    let (scene, hash) = input(&PathBuf::from(args.next().ok_or(HELP)?))?;
+    let layout = Layout::read(&scene)?;
+    let (mut n, mut workers, mut seed) = (32, 4, 7);
+    let mut policies = vec![];
+    let mut ids = vec![];
+    while let Some(k) = args.next() {
+        let value = args.next().ok_or(HELP)?;
+        if k == "--policy" {
+            let dir = PathBuf::from(value);
+            let (policy, _, id) = checkpoint(&dir, &layout)?;
+            policies.push(policy);
+            ids.push(id);
+            continue;
+        }
+        let v = value.to_str().ok_or(HELP)?;
+        match k.to_str().ok_or(HELP)? {
+            "--worlds" => n = v.parse()?,
+            "--workers" => workers = v.parse()?,
+            "--seed" => seed = v.parse()?,
+            _ => return Err(HELP.into()),
+        }
+    }
+    let mut report = json!({"schema":"emb.tracking.audit.v1","scene_sha256":hash,"seed":seed,"worlds":n,"contract":contract(&layout),"horizon":HORIZON});
+    for (key, replace) in [("raw", false), ("screened", true)] {
+        let a = training::audit(&scene, &policies, n, workers, seed, replace)?;
+        let rows: Vec<_> = a
+            .policies
+            .iter()
+            .zip(&ids)
+            .map(|(m, id)| json!({"sha256":id,"normal":audited(&m[0]),"stress":audited(&m[1])}))
+            .collect();
+        report[key] = json!({"screen":stats(&a.screen),"normalized_goals":a.goals.chunks_exact(layout.joints.len()).collect::<Vec<_>>(),"servo":{"normal":audited(&a.servo[0]),"stress":audited(&a.servo[1])},"policies":rows});
+    }
+    println!("{report}");
+    Ok(())
+}
+
+pub(crate) fn checkpoint(dir: &Path, layout: &Layout) -> R<(Policy, Value, String)> {
+    let report: Value = serde_json::from_slice(&fs::read(dir.join("report.json"))?)?;
+    let data = fs::read(dir.join("policy.emb"))?;
+    let id = digest(&data);
+    if report["policy_sha256"] != id || report["contract"] != contract(layout) {
+        return Err("policy checksum or tracking contract mismatch".into());
+    }
+    let policy = Policy::decode(&data)?;
+    if policy.dof() != layout.joints.len() {
+        return Err("policy dimension mismatch".into());
+    }
+    Ok((policy, report["contract"].clone(), id))
 }

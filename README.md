@@ -1,5 +1,16 @@
 # Embuddies Engine
 
+## Windows 单文件版
+
+双击 `Embuddies.exe` 即可启动。内置的 Rust 仿真与渲染服务只监听本机随机端口，界面由系统浏览器打开。关闭启动窗口或按 Ctrl+C 结束服务。关闭网页不会自动关闭进程。默认使用 CPU，无需安装 Python、Rust 工具链、Blender、MuJoCo、Isaac Lab 或 CUDA Toolkit。
+
+- 使用“内置场景”切换双轴检测台、平行夹爪、三关节机械臂和线性滑台。设置目标后点击“应用目标并复位”，再播放或单步执行。
+- “打开场景”读取 1 MB 以内的 Engine JSON。切换场景可以撤销。使用“导出场景”保存修改。不会自动覆盖源文件。该入口不导入 .blend 或 MJCF。
+- `Embuddies.exe desktop --cuda auto --open` 尝试 GPU 相机。额外指定 `--cuda-physics 0` 请求 GPU 物理求解，需兼容的 NVIDIA 驱动。无参数启动不加载 GPU 驱动。
+- `Embuddies.exe --help` 列出独立程序支持的命令。未知命令直接报错。需要 Python 扩展的研究功能可用 `python -m embuddies` 单独启动。
+
+开发者可从仓库根目录用 PowerShell 运行 `./scripts/build-portable.ps1`，在 Windows x64 MSVC 目标上静态链接 C 运行库。可用 `-Cuda` 加入 GPU 内核。运行 `python scripts/audit_desktop.py <EXE路径>` 在空目录和空 PATH 下核对内置场景。构建工具和测试工具均无需分发。
+
 ## 选择物理后端
 
 | 入口 | 实际执行 | 依赖 |
@@ -71,6 +82,21 @@ emb ppo examples/transfer.json examples/transfer.json new-gpu --seed 7 --worlds 
 - 该训练使用随机关节目标，held5 表示最后五次观察均达到跟踪要求的世界数。请另用任务级判据评估抓取、保持和放置。比较速度时应固定硬件、场景、种子、世界数和轮数，单独记录首次运行和缓存已热的结果，避免其他 GPU 作业同时运行。
 
 - CUDA 接触求解按世界数调整每块线程数，关节专用内核保持原有布局。在 Windows RTX 4070 Laptop 上用上面的 transfer 配置改为 8 轮，固定 64 线程与自适应两版交替按 A/B/B/A 运行。相同接触修复、热缓存下，进程总耗时分别为 14.78、8.02、8.08、14.30 秒，四次策略 SHA-256 相同。此处只比较两种 GPU 调度，未验证其他显卡上的收益。
+
+### 在 Studio 中运行关节跟踪策略
+
+```sh
+emb ppo examples/transfer.json examples/transfer.json residual-run --worlds 32 --updates 240 --workers 4 --seed 7 --goals screened --controller residual
+emb assess examples/transfer.json --policy residual-run --worlds 32 --seed 31
+emb studio examples/transfer.json --policy residual-run --open
+```
+
+- 训练使用 CPU 或将 `--workers 4` 替换为 `--cuda-physics 0`。默认参数仍为 `--goals raw --controller absolute`。控制模式和目标采样可以分别切换。报告中 training_goals、evaluation_goals 标明所用分布，screen 记录训练重采样次数。
+- `screened` 固定初始自由物体，沿初始关节位置到候选目标的直线检查 32 个离散位姿。若最大穿透比初态多 1e-8 米以上，按随机种子、轮次、世界编号和课程难度重新采样整组关节。每个世界限 128 次，失败会报告错误。筛查不能保证连续路径或动态可达性，也可能排除需要主动推开障碍物的任务。仅用于关节跟踪。
+- `residual` 把目标作为初始位置指令，网络在目标上叠加最多关节全行程的 10% 作为修正。输出层零初始化。增益和偏置扰动在合成指令后作用。保留原 PPO 的潜变量概率和误差判据。新策略文件头 EMBRSD01，绝对控制仍用 EMBPPO01。运行前校验策略散列、关节顺序、限位、步长与控制间隔。
+- `assess` 可以重复指定 `--policy DIR`。所有策略与直接位置控制均在独立 CPU 世界上比较。分别输出原始和筛查后目标、对应的常规和扰动结果。held5 要求所有关节连续五次的归一化绝对误差小于 0.1。失败轮次列在 failures 中，计入总世界数，均值只基于 completed。精度指标是归一化关节误差，不代表末端空间距离或抓取成功率。
+- Studio 从场景 task.goal 读取目标，每 10 个物理步根据最新关节状态计算动作，显示当前值、目标及最大关节误差。修改目标后点击“应用目标并重置策略”，可撤销或导出。支持 `--cuda-physics 0`，策略推理在 CPU。与动作回放和模仿模式互斥。
+- 运行 `python scripts/audit_tracking.py target/release/emb` 测试训练、重载、目标编辑、撤销和错误处理，附加 `--cuda` 检查设备训练与回放。详见[跟踪实验记录](docs/tracking-evaluation.md)。
 
 ## 原生 Studio
 

@@ -103,7 +103,16 @@ impl RawDevice {
         // any driver or validation failure, including a failed final download.
         let initial = self.buffers;
         let result = (|| -> ResultD<Summary> {
-            self.sample(n, d, stride, task, pending.std(), dt, reduce)?;
+            self.sample(
+                n,
+                d,
+                stride,
+                task,
+                pending.std(),
+                dt,
+                reduce,
+                pending.residual,
+            )?;
             unsafe {
                 api.check(
                     (api.cuMemcpyDtoH_v2)(
@@ -313,7 +322,9 @@ impl RawDevice {
         std: f64,
         dt: f64,
         reduce: bool,
+        residual: bool,
     ) -> ResultD<()> {
+        let residual = residual as u32;
         let api = self.api.clone();
         let count = n as u32;
         let dof = d as u32;
@@ -331,7 +342,7 @@ impl RawDevice {
                     let blocks = if hidden { count } else { count.div_ceil(128) };
                     let mut params = args![
                         a[1], a[3], a[PARAMS], a[HISTORY], a[TEMP], count, dof, width, t, std,
-                        phase
+                        phase, residual
                     ];
                     api.check(
                         (api.cuLaunchKernel)(
@@ -487,7 +498,7 @@ impl RawDevice {
         let transaction = (|| -> ResultD<()> {
             bridge(0, output, start)?;
             bridge(1, n * d, start)?;
-            self.sample(l, d, state.len() / l, task, std, dt, true)?;
+            self.sample(l, d, state.len() / l, task, std, dt, true, plan.residual)?;
             bridge(2, n, start)?;
             self.dispatch_update(n, l, d, std, plan.step, lr)?;
             bridge(3, 256, dest)?;
@@ -586,12 +597,20 @@ pub struct ResidentPpo {
     active: usize,
 }
 impl ResidentPpo {
-    pub fn new(mut batch: ContactBatch, horizon: usize, seed: u64) -> ResultD<Self> {
+    pub fn new(batch: ContactBatch, horizon: usize, seed: u64) -> ResultD<Self> {
+        Self::tracking(batch, horizon, seed, false)
+    }
+    pub fn tracking(
+        mut batch: ContactBatch,
+        horizon: usize,
+        seed: u64,
+        residual: bool,
+    ) -> ResultD<Self> {
         if batch.elapsed() != 0 {
             return Err("expected a fresh CUDA batch".into());
         }
         let (n, d) = batch.shape();
-        let (plan, init) = Schedule::new(d, n, horizon, seed)?;
+        let (plan, init) = Schedule::tracking(d, n, horizon, seed, residual)?;
         let lease = Arc::new(());
         batch.device.bind_learner(&lease, &init)?;
         Ok(Self {
@@ -623,8 +642,12 @@ impl ResidentPpo {
         )
     }
     pub fn checkpoint(&self) -> ResultD<Vec<u8>> {
-        self.batch
+        let raw = self
+            .batch
             .device
-            .checkpoint(self.plan.dof, self.active, self.output)
+            .checkpoint(self.plan.dof, self.active, self.output)?;
+        Ok(emb_agent::ppo::Policy::decode(&raw)?
+            .with_residual(self.plan.residual)
+            .encode())
     }
 }

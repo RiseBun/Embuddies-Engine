@@ -139,11 +139,14 @@ pub(super) fn serve(port: u16, open: bool, app: Studio) -> R<()> {
     std::io::stdout().flush()?;
     if open {
         let opener = if cfg!(windows) {
-            "explorer.exe"
+            std::path::PathBuf::from(
+                std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()),
+            )
+            .join("explorer.exe")
         } else if cfg!(target_os = "macos") {
-            "open"
+            "open".into()
         } else {
-            "xdg-open"
+            "xdg-open".into()
         };
         if let Err(error) = std::process::Command::new(opener)
             .arg(format!("http://{addr}/"))
