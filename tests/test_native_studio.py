@@ -60,6 +60,24 @@ class NativeStudio(unittest.TestCase):
             self.assertEqual(h["rgb"].shape,(48,120,160,3))
             np.testing.assert_allclose(h["qpos"][:],[f["q"] for f in trace["frames"][1:]])
 
+    def test_joint_response(self):
+        axis = self.state["limit_joints"][0]
+        name = axis["id"]
+        params = dict(time_constant=0.02,damping_ratio=0.8)
+        self.post("limit_response",dict(id=name,response=params))
+        key = self.state["key"]
+        bodies = self.get("/file/physics.json").json()["bodies"]
+        joints = {b["id"]:b.get("joint",{}) for b in bodies}
+        for member in [name,*axis["followers"]]:
+            self.assertEqual(joints[member]["limit_response"],params)
+        self.post("limit_response",dict(id=name,response=dict(params,time_constant=1e-9)),422)
+        self.post("limit_response",dict(id="missing",response=params),422)
+        self.assertEqual(self.client.get("/state").json()["key"],key)
+        self.post("limit_response",dict(id=name,response=None))
+        self.assertIsNone(self.state["limit_joints"][0]["response"])
+        self.post("restore",dict(revision=key))
+        self.assertEqual(self.state["limit_joints"][0]["response"],params)
+
     def test_native_edit_view(self):
         from embuddies.cuda_contact_audit import box
         self.assertNotIn(b"/three.js", self.get("/").content)

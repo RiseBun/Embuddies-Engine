@@ -117,10 +117,19 @@ def mechanism(scene):
         m,c,I = body_properties(b)
         offset = (fixed.get(parent,np.zeros(3))+b.get("pos",[0]*3)).tolist()
         coupling = names[j["coupled"]] if "coupled" in j else None
+        drive = (j.get("home",0.),j.get("kd",0.),j.get("effort",np.finfo(float).max),coupling)
+        if "limit_response" in j:
+            params = j["limit_response"]
+            keys = ("time_constant","damping_ratio")
+            if (not isinstance(params,dict) or set(params)!=set(keys)
+                    or any(isinstance(params[k],bool) or not isinstance(params[k],(int,float))
+                           for k in keys)):
+                raise ValueError("expected numeric time_constant and damping_ratio for limit_response")
+            drive += ([float(params[k]) for k in keys],)
         links.append((names.get(parent),kind=="slide",offset,j["axis"],c,
                       b.get("quat",[1,0,0,0]),I,[m,j.get("armature",0),j.get("damping",2),
                       j["kp"],b.get("gravcomp",0)],
-                      (j.get("home",0.),j.get("kd",0.),j.get("effort",np.finfo(float).max),coupling),
+                      drive,
                       j["range"]))
         names[key] = len(links)-1
     if not links:

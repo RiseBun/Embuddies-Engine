@@ -347,3 +347,29 @@ barrier, near misses, varied orientation, contact time and speed. It checks
 the final coordinate against an analytic, perfectly inelastic stop for a
 single unconstrained servo kick. The synthetic high speeds stress the
 integrator and do not specify achievable hardware speeds.
+
+## Joint limit response (native runtime)
+
+Omit `joint.limit_response` for the default inelastic stop. In Studio, open
+the joint limit panel, choose an independent hinge or slide and save a soft
+response to allow temporary travel beyond its range. This edits all coupled
+followers and creates a restorable revision. The equivalent scene edit is:
+
+```python
+joint["limit_response"] = {"time_constant": 0.02, "damping_ratio": 1.0}
+```
+
+Use finite values with time constant in seconds >= 2 * dt and ratio >= 0.5.
+This is separate from contact_response. Do not use compliant stops as safety
+bounds. A penetrated stop adds a unilateral regularized impulse at the next
+tick, with impedance rising from 0.90 to 0.95 over 0.001 m or rad. The solver
+uses the current inverse mass and pre-kick velocity. Splitting a drift for a
+hard stop does not reapply compliance. Rebuild the CUDA kernel with the host
+library when upgrading the link layout. Rust Link literals need the new field
+(limit_response: None for the default).
+
+Run scripts/verify_soft_limits.py DIR/soft.json then scripts/compare_soft_limits.py
+DIR with MuJoCo installed for the second command only. The comparison starts
+with matched velocities after an impulse and measures two constant-inertia
+axes over 200 ticks of 10 microseconds without external collisions. It does
+not establish parity for changing inertia, loaded arms or grasping.

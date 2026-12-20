@@ -405,6 +405,23 @@ def create(root, endpoint="http://127.0.0.1:8000/v1", model="Qwen/Qwen3.8-27B-FP
                 changes[body["id"]] = dict(pos=origin.tolist())
             s, _ = change(d.scene, changes)
             d.publish(s, None, "编辑 " + p["id"])
+        elif op == "limit_response":
+            from copy import deepcopy
+            if not d.native:
+                raise ValueError("仅原生后端支持关节限位编辑")
+            s = deepcopy(d.scene)
+            master = p["id"]
+            joints = {b["id"]: b.get("joint",{}) for b in s["bodies"]}
+            if (not isinstance(master,str) or joints.get(master,{}).get("type") not in ("slide","hinge")
+                    or "coupled" in joints[master]):
+                raise ValueError("请选择独立关节或主关节")
+            for name,joint in joints.items():
+                if name == master or joint.get("coupled") == master:
+                    if p["response"] is None:
+                        joint.pop("limit_response",None)
+                    else:
+                        joint["limit_response"] = p["response"]
+            d.publish(s,d.meta["plan"],"关节限位")
         elif op == "response":
             if not d.native:
                 raise ValueError("仅原生后端支持接触响应编辑")

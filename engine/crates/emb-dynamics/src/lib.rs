@@ -38,6 +38,7 @@ impl Model {
                 if j >= i
                     || links[j].coupled.is_some()
                     || links[j].limits != l.limits
+                    || links[j].limit_response != l.limit_response
                     || links[j].home != l.home
                     || links[j].slide != l.slide
                 {
@@ -76,6 +77,13 @@ impl Model {
                 || !l.effort.is_finite()
                 || l.effort <= 0.
                 || l.limits[0] >= l.limits[1]
+                || l.limit_response.is_some_and(|[time, ratio]| {
+                    !time.is_finite()
+                        || time < 2. * dt
+                        || !ratio.is_finite()
+                        || ratio < 0.5
+                        || !(1. / (time * time)).is_finite()
+                })
             {
                 return Err("invalid link or parent order");
             }

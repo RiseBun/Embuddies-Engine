@@ -20,8 +20,9 @@ pub struct DeviceLink {
     kd: f64,
     effort: f64,
     limits: [f64; 2],
+    response: [f64; 2],
 }
-const _: () = assert!(core::mem::size_of::<DeviceLink>() == 35 * 8);
+const _: () = assert!(core::mem::size_of::<DeviceLink>() == 37 * 8);
 pub const GPU_LIMIT: usize = 12;
 #[cfg(target_arch = "nvptx64")]
 impl DeviceLink {
@@ -44,6 +45,7 @@ impl DeviceLink {
             kd: self.kd,
             effort: self.effort,
             limits: self.limits,
+            limit_response: (self.response[0] > 0.).then_some(self.response),
         }
     }
 }
@@ -83,6 +85,7 @@ impl Model {
                 kd: l.kd,
                 effort: l.effort,
                 limits: l.limits,
+                response: l.limit_response.unwrap_or([0.; 2]),
             })
             .collect())
     }

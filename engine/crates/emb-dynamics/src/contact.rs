@@ -784,7 +784,8 @@ fn resolve(
                 }
             }
         }
-        let stops = m.stops(q);
+        let stops = m.stops(q, !impact);
+        let goals = m.stop_goals(q, v, scratch, stops);
         let mut stop_impulses = [0.; STOP_CAPACITY];
         let extended = islands(constraints, mounts, bodies);
         let mut active = [u64::MAX; WORDS];
@@ -822,7 +823,9 @@ fn resolve(
                     next[word] |= bit;
                 }
             }
-            if stops != 0 && m.project_stops(q, v, l, scratch, stops, &mut stop_impulses)? > 1e-12 {
+            if stops != 0
+                && m.project_stops(q, v, l, scratch, stops, &mut stop_impulses, &goals)? > 1e-12
+            {
                 // Only the articulated island can respond to a joint stop.
                 for c in constraints.iter() {
                     if bodies[mounts[c.hit.a].owner].link.is_some()
@@ -843,7 +846,7 @@ fn resolve(
             active = next;
         }
         if stops != 0 {
-            m.enforce_stops(q, v, l, scratch)?;
+            m.enforce_stops(q, v, l, scratch, false)?;
         }
         if !impact {
             contacts.clear();

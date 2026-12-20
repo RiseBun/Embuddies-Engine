@@ -104,6 +104,14 @@ function setState(state){
  $('armRow').hidden=!S.arm_demo;
  $('armRow').style.display=S.arm_demo?'flex':'none';
  $('response').hidden=!rust;
+ $('limit-response').hidden=!rust||!S.limit_joints?.length;
+ if(rust&&S.limit_joints?.length){
+   const axis=$('limit-axis'), prev=axis.value;
+   axis.replaceChildren(...S.limit_joints.map(j=>new Option(
+     [j.id,...j.followers].join(' + ')+(j.type==='slide'?' · 平移':' · 转动'),j.id)));
+   if(S.limit_joints.some(j=>j.id===prev)) axis.value=prev;
+   axis.onchange();
+ }
  $('law').value=S.response?.time_constant?'relax':S.response?'soft':'rigid';
  $('law').onchange();
  $('tau').value=S.response?.time_constant??0.02;
@@ -314,6 +322,21 @@ $('generate').onclick=()=>action('generate',{prompt:$('prompt').value},'EUA 正�
 $('history').onchange=e=>action('restore',{revision:e.target.value});
 $('save').onclick=()=>action('edit',{id:selected.id,finish:$('finish').value,pos:[...$('position').querySelectorAll('input')].map(x=>+x.value),origin:[...$('origin').querySelectorAll('input')].map(x=>+x.value),scale:+$('scale').value,density:+$('density').value,color:$('color').value,friction:+$('friction').value});
 $('apply').onclick=()=>action('goal',{goal:[...$('joints').querySelectorAll('input')].map(x=>+x.value)});
+$('limit-mode').onchange=()=>{$('limit-params').hidden=$('limit-mode').value!=='soft'};
+$('limit-axis').onchange=()=>{
+ const params=S.limit_joints.find(j=>j.id===$('limit-axis').value).response;
+ $('limit-mode').value=params?'soft':'hard';
+ $('limit-mode').onchange();
+ $('limit-tau').min=2*S.dt;
+ $('limit-tau').value=params?.time_constant??Math.max(.02,2*S.dt);
+ $('limit-ratio').value=params?.damping_ratio??1;
+};
+$('save-limit').onclick=()=>{
+ const soft=$('limit-mode').value==='soft', tau=$('limit-tau'), ratio=$('limit-ratio');
+ if(soft&&(!tau.reportValidity()||!ratio.reportValidity())) return;
+ action('limit_response',{id:$('limit-axis').value,response:soft?{
+   time_constant:tau.valueAsNumber,damping_ratio:ratio.valueAsNumber}:null});
+};
 $('law').onchange=()=>{
  $('coefficients').hidden=$('law').value!=='soft';
  $('relaxation').hidden=$('law').value!=='relax';

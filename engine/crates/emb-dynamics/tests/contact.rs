@@ -58,6 +58,7 @@ fn slide(axis: [f64; 3], offset: [f64; 3]) -> Link {
         kd: 0.,
         effort: f64::MAX,
         coupled: None,
+        limit_response: None,
         limits: [-0.1, 0.3],
     }
 }

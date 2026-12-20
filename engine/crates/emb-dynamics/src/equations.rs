@@ -51,6 +51,8 @@ pub struct Link {
     pub effort: f64,
     pub coupled: Option<usize>,
     pub limits: [f64; 2],
+    /// Positive [time constant (s), damping ratio] or an inelastic stop.
+    pub limit_response: Option<[f64; 2]>,
 }
 #[derive(Clone, Copy)]
 struct Frame {
@@ -235,7 +237,7 @@ impl Equations<'_> {
         let mut first = None;
         let mut end = h;
         for (i, l) in self.links.iter().enumerate() {
-            if l.coupled.is_some() || v[i] == 0. {
+            if l.coupled.is_some() || l.limit_response.is_some() || v[i] == 0. {
                 continue;
             }
             let d = l.limits[usize::from(v[i] > 0.)] - q[i];
@@ -266,7 +268,12 @@ impl Equations<'_> {
             if !v[i].is_finite() || !next.is_finite() {
                 return Err("unstable integration");
             }
-            q[i] = if t >= 0. && t <= h {
+            q[i] = if l.limit_response.is_some() {
+                if !l.slide && next.abs() > 64. {
+                    return Err("soft hinge outside angular domain");
+                }
+                next
+            } else if t >= 0. && t <= h {
                 end
             } else {
                 bound(next, l.limits[0], l.limits[1])
@@ -275,14 +282,55 @@ impl Equations<'_> {
         self.sync_followers(q, v);
         Ok(())
     }
-    fn stops(&self, q: &[f64]) -> u64 {
+    fn stops(&self, q: &[f64], soft: bool) -> u64 {
         let mut mask = 0;
         for (i, l) in self.links.iter().enumerate() {
-            if l.coupled.is_none() && (q[i] <= l.limits[0] || q[i] >= l.limits[1]) {
+            let active = if l.limit_response.is_some() {
+                soft && (q[i] < l.limits[0] || q[i] > l.limits[1])
+            } else {
+                q[i] <= l.limits[0] || q[i] >= l.limits[1]
+            };
+            if l.coupled.is_none() && active {
                 mask |= 1u64 << i;
             }
         }
         mask
+    }
+    // Capture the pre-kick velocity before the acceleration workspace is
+    // reused. Soft rows act once per outer tick, never on split drifts.
+    fn stop_goals(
+        &self,
+        q: &[f64],
+        v: &[f64],
+        acc: &[f64],
+        mut mask: u64,
+    ) -> [(f64, f64); STOP_CAPACITY] {
+        let mut goals = [(0., 1.); STOP_CAPACITY];
+        while mask != 0 {
+            let i = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            let link = &self.links[i];
+            if let Some([time, ratio]) = link.limit_response {
+                let error = bound(q[i], link.limits[0], link.limits[1]) - q[i];
+                let x = (error.abs() * 1000.).min(1.);
+                let ramp = if x < 0.5 {
+                    2. * x * x
+                } else {
+                    1. - 2. * (1. - x) * (1. - x)
+                };
+                let impedance = 0.90 + 0.05 * ramp;
+                let speed = v[i] - self.dt * acc[i];
+                let scale = 1. / (0.95 * time);
+                let frequency = scale / ratio;
+                goals[i] = (
+                    speed
+                        + self.dt
+                            * (frequency * frequency * impedance * error - 2. * scale * speed),
+                    impedance,
+                );
+            }
+        }
+        goals
     }
     // Project outward velocities using columns of (L L^T)^-1. Keep
     // signed impulses across iterations so later rows can unload a stop.
@@ -294,6 +342,7 @@ impl Equations<'_> {
         col: &mut [f64],
         mut mask: u64,
         lambda: &mut [f64],
+        goals: &[(f64, f64)],
     ) -> Result<f64, &'static str> {
         let n = v.len();
         let mut change = 0f64;
@@ -305,7 +354,8 @@ impl Equations<'_> {
             } else {
                 1.
             };
-            if lambda[i] == 0. && sign * v[i] >= 0. {
+            let (goal, weight) = goals[i];
+            if lambda[i] == 0. && sign * (v[i] - goal) >= 0. {
                 continue;
             }
             col.fill(0.);
@@ -326,7 +376,10 @@ impl Equations<'_> {
                 return Err("invalid stop inertia");
             }
             let old = lambda[i];
-            let target = sign * (old - v[i] / col[i]);
+            // The diagonal regularizer is (1-weight)/weight times
+            // the current inverse effective mass. Keep the accumulated
+            // impulse in the residual so more sweeps do not stiffen a spring.
+            let target = sign * weight * (old + (goal - v[i]) / col[i]);
             if !target.is_finite() {
                 return Err("nonfinite stop impulse");
             }
@@ -340,7 +393,7 @@ impl Equations<'_> {
                     return Err("nonfinite stop velocity");
                 }
             }
-            if target > 0. {
+            if target > 0. && weight == 1. {
                 v[i] = 0.;
             }
         }
@@ -352,14 +405,16 @@ impl Equations<'_> {
         v: &mut [f64],
         l: &[f64],
         scratch: &mut [f64],
+        soft: bool,
     ) -> Result<(), &'static str> {
-        let active = self.stops(q);
+        let active = self.stops(q, soft);
         if active == 0 {
             return Ok(());
         }
+        let goals = self.stop_goals(q, v, scratch, active);
         let mut impulses = [0.; STOP_CAPACITY];
         for _ in 0..256 {
-            if self.project_stops(q, v, l, scratch, active, &mut impulses)? <= 1e-12 {
+            if self.project_stops(q, v, l, scratch, active, &mut impulses, &goals)? <= 1e-12 {
                 self.sync_followers(q, v);
                 return Ok(());
             }
@@ -377,7 +432,7 @@ impl Equations<'_> {
         effort: Option<&[f64]>,
     ) -> Result<(), &'static str> {
         let mut h = self.dt;
-        self.enforce_stops(q, v, l, scratch)?;
+        self.enforce_stops(q, v, l, scratch, true)?;
         for _ in 0..=128 {
             let hit = self.stop_time(q, v, h);
             let step = hit.unwrap_or(h);
@@ -386,7 +441,7 @@ impl Equations<'_> {
                 return Ok(());
             }
             self.factor(q, v, ctrl, effort, f, l, scratch)?;
-            self.enforce_stops(q, v, l, scratch)?;
+            self.enforce_stops(q, v, l, scratch, false)?;
             h -= step;
             if h <= 0. {
                 return Ok(());

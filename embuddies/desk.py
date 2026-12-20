@@ -443,6 +443,13 @@ class Desk:
             name=str(self.scene.get("name", "导入场景"))[:48],
             runtime="rust" if self.native else "reference",
             proxies=m.proxies if self.native else {},
+            limit_joints=[
+                dict(id=b["id"],type=j["type"],response=j.get("limit_response"),
+                     followers=[c["id"] for c in self.scene["bodies"]
+                                if c.get("joint",{}).get("coupled")==b["id"]])
+                for b in self.scene["bodies"]
+                if (j:=b.get("joint",{})).get("type") in ("slide","hinge") and "coupled" not in j
+            ] if self.native else [],
             response=self.scene.get("contact_response") if self.native else None,
             dt=m.dt if self.native else m.opt.timestep,
             contact=(

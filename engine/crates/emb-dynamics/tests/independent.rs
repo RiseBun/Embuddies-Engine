@@ -17,6 +17,7 @@ fn slider() -> Link {
         kd: 0.,
         effort: f64::MAX,
         coupled: None,
+        limit_response: None,
         limits: [-1., 1.],
     }
 }
@@ -136,4 +137,34 @@ fn joint_stop_at_tick_end_and_mimic() {
     assert_eq!(s.q, [0., 0.003, 0.003]);
     assert!((s.v[0] - 2.25).abs() < 1e-12);
     assert_eq!(s.v[1..], [0., 0.]);
+}
+
+#[test]
+fn compliant_stop_rebounds_and_conserves_momentum() {
+    for hinge in [false, true] {
+        let mut links = chain(3., hinge);
+        links[1].limit_response = Some([0.0002, 1.]);
+        let m = Model::new(links, 1e-5, [0.; 3]).unwrap();
+        let mut s = m.zero();
+        s.v[1] = 3.;
+        m.advance(&mut s, &[0.; 2], 110).unwrap();
+        assert!(s.q[1] > 0.003);
+        m.advance(&mut s, &[0.; 2], 90).unwrap();
+        assert!((s.q[1] - 0.0029353831528721236).abs() < 1e-11);
+        assert!((s.v[1] + 0.3743307160739525).abs() < 1e-10);
+        assert!((4. * s.v[0] + 3. * s.v[1] - 9.).abs() < 1e-10);
+    }
+}
+
+#[test]
+fn compliant_stop_validation() {
+    for params in [[0.003, 1.], [0.01, 0.49], [0.01, f64::NAN]] {
+        let mut link = slider();
+        link.limit_response = Some(params);
+        assert!(Model::new(vec![link], 0.002, [0.; 3]).is_err());
+    }
+    let mut follower = slider();
+    follower.coupled = Some(0);
+    follower.limit_response = Some([0.01, 1.]);
+    assert!(Model::new(vec![slider(), follower], 0.002, [0.; 3]).is_err());
 }

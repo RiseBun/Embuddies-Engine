@@ -45,6 +45,11 @@ impl VisualRig {
         .map_err(PyValueError::new_err)
     }
 }
+#[derive(FromPyObject, Clone)]
+enum DriveSpec {
+    Rigid(f64, f64, f64, Option<usize>),
+    Compliant(f64, f64, f64, Option<usize>, [f64; 2]),
+}
 type Spec = (
     Option<usize>,
     bool,
@@ -54,7 +59,7 @@ type Spec = (
     [f64; 4],
     [V; 3],
     [f64; 5],
-    (f64, f64, f64, Option<usize>),
+    DriveSpec,
     [f64; 2],
 );
 type View = (u64, Vec<f64>, Vec<f64>);
@@ -134,26 +139,35 @@ impl Articulations {
                         rest,
                         inertia,
                         [mass, armature, damping, kp, gravcomp],
-                        (home, kd, effort, coupled),
+                        drive,
                         limits,
-                    )| Link {
-                        parent,
-                        slide,
-                        offset,
-                        axis,
-                        com,
-                        rest,
-                        inertia,
-                        mass,
-                        armature,
-                        damping,
-                        kp,
-                        gravcomp,
-                        home,
-                        kd,
-                        effort,
-                        coupled,
-                        limits,
+                    )| {
+                        let (home, kd, effort, coupled, limit_response) = match drive {
+                            DriveSpec::Rigid(h, k, e, c) => (h, k, e, c, None),
+                            DriveSpec::Compliant(h, k, e, c, response) => {
+                                (h, k, e, c, Some(response))
+                            }
+                        };
+                        Link {
+                            parent,
+                            slide,
+                            offset,
+                            axis,
+                            com,
+                            rest,
+                            inertia,
+                            mass,
+                            armature,
+                            damping,
+                            kp,
+                            gravcomp,
+                            home,
+                            kd,
+                            effort,
+                            coupled,
+                            limits,
+                            limit_response,
+                        }
                     },
                 )
                 .collect();
