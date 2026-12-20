@@ -48,7 +48,7 @@ pub fn compile(doc: &Value, joints: &[String], parts: &[Label]) -> R<Option<Visu
         let name = b["id"].as_str().ok_or("body id")?;
         let link = joints.iter().position(|x| x == name);
         let mut offset = [0.; 3];
-        if link.is_none() && b["joint"]["type"] != "free" {
+        if link.is_none() && !matches!(b["joint"]["type"].as_str(), Some("free" | "ball")) {
             let parent = match b["parent"].as_str() {
                 Some(id) => *fixed.get(id).ok_or("invalid fixed visual parent")?,
                 None => [0.; 3],
@@ -57,7 +57,7 @@ pub fn compile(doc: &Value, joints: &[String], parts: &[Label]) -> R<Option<Visu
             offset = std::array::from_fn(|i| pos[i] + parent[i]);
             fixed.insert(name, offset);
         }
-        let floating = b["joint"]["type"] == "free";
+        let floating = matches!(b["joint"]["type"].as_str(), Some("free" | "ball"));
         if floating {
             ordinal += 1
         }
@@ -137,7 +137,7 @@ pub fn compile(doc: &Value, joints: &[String], parts: &[Label]) -> R<Option<Visu
     hidden.dedup();
     let rig = Rig::mounted(hidden, surfaces, &free, None)?;
     Ok(Some(Visuals {
-        rig:rig.into(),
+        rig: rig.into(),
         labels,
         colors,
         materials,

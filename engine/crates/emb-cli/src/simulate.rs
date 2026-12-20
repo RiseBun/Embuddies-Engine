@@ -69,7 +69,9 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::
         let hits = t.world.control_interval(&u, None, stride)?;
         let (q, v) = coordinates(&t.world);
         let tick = t.world.state.tick;
-        let row = json!({"action":u,"pin_error_m":t.world.pin_errors(),"tick":tick,"time":t.dt*tick as f64,"qpos":q,"qvel":v,"ncon":t.world.contacts.len(),
+        let row = json!({"action":u,"pin_error_m":t.world.pin_errors(),"equality_residuals":t.world.equality_residuals(),"tick":tick,"time":t.dt*tick as f64,"qpos":q,"qvel":v,"ncon":t.world.contacts.len(),
+  "part_force_N":hits.iter().map(|p|p.impulse.map(|x|x/(stride as f64*t.dt))).collect::<Vec<_>>(),
+  "normal_load_N":hits.iter().map(|p|p.normal_impulse/(stride as f64*t.dt)).collect::<Vec<_>>(),
   "part_impulse":hits.iter().map(|p|p.impulse).collect::<Vec<_>>(),
   "part_steps":hits.iter().map(|p|p.active_steps).collect::<Vec<_>>(),
   "part_first":hits.iter().map(|p|p.first.map_or(-1,i64::from)).collect::<Vec<_>>() });

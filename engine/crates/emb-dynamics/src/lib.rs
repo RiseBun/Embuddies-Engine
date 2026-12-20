@@ -8,6 +8,8 @@ pub mod mimic;
 pub mod pick;
 pub mod session;
 include!("equations.rs");
+#[cfg(test)]
+include!("tree_regression.rs");
 include!("tracking.rs");
 include!("device_link.rs");
 fn trig(q: f64) -> (f64, f64) {
@@ -181,18 +183,9 @@ impl Model {
             return Err("invalid dynamics query");
         }
         let mut f = vec![self.root(); n];
-        let mut m = vec![0.; n * n];
-        let mut b = vec![0.; n];
-        self.equations()
-            .assemble(&state.q, &state.v, &mut f, &mut m, &mut b);
-        let tau = (0..n)
-            .map(|i| {
-                (0..n)
-                    .map(|j| m[i.max(j) * n + i.min(j)] * acc[j])
-                    .sum::<f64>()
-                    - b[i]
-            })
-            .collect();
+        let tau = self
+            .equations()
+            .inverse_tree(&state.q, &state.v, acc, &mut f);
         let p = add(f[link].p, rotate(f[link].r, point));
         let mut jac = vec![[0.; 6]; n];
         let mut k = Some(link);

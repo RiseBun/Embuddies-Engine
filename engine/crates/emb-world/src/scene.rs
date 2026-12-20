@@ -250,7 +250,9 @@ pub fn compile(raw: &[u8]) -> R<Scene> {
                 origin = add(pos, base.ok_or("unsupported fixed parent")?);
                 fixed.insert(key, origin);
             }
-            "free" if parent.is_none() && !parts.is_empty() && num(b, "gravcomp", 0.)? == 0. => {
+            "free" | "ball"
+                if parent.is_none() && !parts.is_empty() && num(b, "gravcomp", 0.)? == 0. =>
+            {
                 mass = Some(properties(b, parts)?);
                 free.push((key.to_owned(), bodies.len()));
             }
@@ -395,33 +397,118 @@ pub fn compile(raw: &[u8]) -> R<Scene> {
         World::new(model, bodies)?.with_mounts(mounts)?,
         &doc["contact_response"],
     )?;
+    use emb_dynamics::contact::{Equality, Law, Pin};
     let mut pins = vec![];
-    if let Some(items) = doc.get("pins") {
-        for item in items.as_array().ok_or("expected pins array")? {
-            let lookup = |key: &str| {
-                drives
-                    .get(text(item, key)?)
-                    .copied()
-                    .ok_or_else(|| format!("unknown pin link {key}"))
-            };
-            pins.push(emb_dynamics::contact::Pin {
-                a: lookup("a")?,
-                b: if item.get("b").is_some() {
-                    Some(lookup("b")?)
-                } else {
-                    None
+    let n = joints.len();
+    let endpoint = |key: &str| -> R<usize> {
+        joints
+            .iter()
+            .position(|id| id == key)
+            .or_else(|| {
+                free.iter()
+                    .find(|(id, _)| id == key)
+                    .map(|(_, index)| n + *index)
+            })
+            .ok_or_else(|| format!("unknown equality endpoint {key}"))
+    };
+    for b in nodes {
+        let j = &b["joint"];
+        if j["type"] == "ball" {
+            if j.as_object()
+                .unwrap()
+                .keys()
+                .any(|s| !matches!(s.as_str(), "type" | "anchor" | "pivot"))
+            {
+                return Err("ball accepts local anchor and world pivot only".into());
+            }
+            let local_a = array(j, "anchor", ZERO)?;
+            let a = endpoint(text(b, "id")?)?;
+            let pivot = world.matching_anchor(a, local_a, None)?;
+            pins.push(Equality {
+                pin: Pin {
+                    a,
+                    b: None,
+                    local_a,
+                    local_b: array(j, "pivot", pivot)?,
                 },
-                local_a: array(item, "local_a", ZERO)?,
-                local_b: array(item, "local_b", ZERO)?,
+                law: Law::Point,
             });
         }
+    }
+    for section in ["pins", "equalities"] {
+        if let Some(items) = doc.get(section) {
+            for item in items.as_array().ok_or("expected equality array")? {
+                let kind = if section == "pins" {
+                    "connect"
+                } else {
+                    text(item, "type")?
+                };
+                let a = endpoint(text(item, "a")?)?;
+                let b = if item.get("b").is_some() {
+                    Some(endpoint(text(item, "b")?)?)
+                } else {
+                    None
+                };
+                if section == "equalities"
+                    && item
+                        .as_object()
+                        .unwrap()
+                        .keys()
+                        .any(|key| match key.as_str() {
+                            "type" | "a" | "b" => false,
+                            "polycoef" => kind != "joint",
+                            "local_a" | "local_b" => kind == "joint",
+                            _ => true,
+                        })
+                {
+                    return Err("unexpected equality field".into());
+                }
+                let local_a = array(item, "local_a", ZERO)?;
+                let local_b = if kind == "weld" && item.get("local_b").is_none() {
+                    world.matching_anchor(a, local_a, b)?
+                } else {
+                    array(item, "local_b", ZERO)?
+                };
+                let pin = Pin {
+                    a,
+                    b,
+                    local_a,
+                    local_b,
+                };
+                match kind {
+                    "connect" | "weld" => {
+                        pins.push(Equality {
+                            pin,
+                            law: Law::Point,
+                        });
+                        if kind == "weld" {
+                            pins.push(Equality {
+                                pin,
+                                law: Law::Rotation(ID),
+                            });
+                        }
+                    }
+                    "joint" => pins.push(Equality {
+                        pin,
+                        law: Law::Joint(array(item, "polycoef", [0., 1., 0., 0., 0.])?),
+                    }),
+                    _ => return Err("unknown equality type".into()),
+                }
+            }
+        }
+    }
+    if doc.get("impratio").is_some() && doc["contact_response"]["cone"] != "pyramid" {
+        return Err("impratio requires pyramid contact response".into());
     }
     let max_friction = match doc.get("friction_mix").map(Value::as_str) {
         None => false,
         Some(Some("max")) => true,
         _ => return Err("friction_mix must be max or omitted".into()),
     };
-    let world = world.with_pins(pins)?.with_max_friction(max_friction);
+    let world = world
+        .with_equalities(pins)?
+        .with_max_friction(max_friction)
+        .with_impedance_ratio(num(&doc, "impratio", 1.)?)?;
     Ok(Scene {
         world,
         dt,

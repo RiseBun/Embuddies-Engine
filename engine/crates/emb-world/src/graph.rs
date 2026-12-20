@@ -74,13 +74,14 @@ pub fn transaction(source: &str, edits: &str) -> Result<(String, String), String
         apply(b)?;
         let kind = b["joint"]["type"].as_str().unwrap_or("fixed");
         if !b["parent"].is_null()
-            && (kind == "free" || !parents.contains(b["parent"].as_str().ok_or("invalid parent")?))
+            && (matches!(kind, "free" | "ball")
+                || !parents.contains(b["parent"].as_str().ok_or("invalid parent")?))
         {
             return Err("invalid parent order or child joint".into());
         }
         parents.insert(name);
         match kind {
-            "free" | "fixed" => {}
+            "free" | "ball" | "fixed" => {}
             "slide" | "hinge" => {
                 let j = &b["joint"];
                 let limits = vector(&j["range"], 2)?;

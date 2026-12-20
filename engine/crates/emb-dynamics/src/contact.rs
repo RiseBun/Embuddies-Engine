@@ -1,5 +1,5 @@
 //! Two-way rigid/robot impulses. Contact reactions use the articulated
-//! Cholesky factors from the current velocity update, including damping.
+//! L^T D L factors from the current velocity update, including damping.
 pub mod policy;
 #[cfg(not(target_arch = "nvptx64"))]
 pub mod tactile;
@@ -220,6 +220,7 @@ pub struct Mount {
 #[derive(Clone, Debug, Default)]
 pub struct PartInterval {
     pub impulse: [f64; 3],
+    pub normal_impulse: f64,
     pub first: Option<u32>,
     pub active_steps: u32,
     last: Option<u32>,
@@ -284,8 +285,9 @@ pub struct World {
     mounts: std::sync::Arc<[Mount]>,
     pub contacts: Vec<Contact>,
     compliance: Response,
-    pins: std::sync::Arc<[Pin]>,
+    pins: std::sync::Arc<[Equality]>,
     max_friction: bool,
+    impratio: f64,
 }
 #[cfg_attr(target_arch = "nvptx64", derive(Clone, Copy, Default))]
 struct Row {
@@ -310,18 +312,7 @@ struct Constraint {
 }
 fn backsolve(l: &[f64], mut x: Vec<f64>) -> Vec<f64> {
     let n = x.len();
-    for i in 0..n {
-        for j in 0..i {
-            x[i] -= l[i * n + j] * x[j]
-        }
-        x[i] /= l[i * n + i]
-    }
-    for i in (0..n).rev() {
-        for j in i + 1..n {
-            x[i] -= l[j * n + i] * x[j]
-        }
-        x[i] /= l[i * n + i]
-    }
+    crate::ld_solve(l, &mut x, n);
     x
 }
 impl Row {
@@ -474,6 +465,7 @@ impl World {
             compliance: Response::Rigid,
             pins: Default::default(),
             max_friction: false,
+            impratio: 1.,
         })
     }
     pub fn with_mounts(mut self, mut mounts: Vec<Mount>) -> Result<Self, &'static str> {
@@ -670,6 +662,13 @@ impl World {
         let mut offset = 0;
         self.advance_measured(u, effort, &[], steps, |hits| {
             for c in hits {
+                let normal = dot(c.normal, c.impulse).max(0.);
+                for i in [c.a, c.b] {
+                    parts[i].normal_impulse += normal;
+                    if !parts[i].normal_impulse.is_finite() {
+                        return Err("nonfinite normal impulse");
+                    }
+                }
                 parts[c.a].add(offset, c.impulse, -1.)?;
                 parts[c.b].add(offset, c.impulse, 1.)?;
             }
@@ -717,6 +716,7 @@ impl World {
                 self.compliance,
                 &self.pins,
                 self.max_friction,
+                self.impratio,
                 &mut contacts,
                 &mut proxies,
                 &mut shapes,
@@ -765,6 +765,7 @@ enum Response {
     Pyramid(f64, f64),
 }
 include!("broadphase.rs");
+include!("mj_port.rs");
 include!("pins.rs");
 include!("pyramid.rs");
 #[cfg(target_arch = "nvptx64")]
@@ -921,8 +922,9 @@ fn resolve(
     bodies: &mut [Body],
     mounts: &[Mount],
     compliance: Response,
-    pins: &[Pin],
+    pins: &[Equality],
     max_friction: bool,
+    impratio: f64,
     contacts: &mut SceneList<Contact, MAX_HITS>,
     proxies: &mut SceneList<Proxy>,
     shapes: &mut SceneList<Shape>,
@@ -1012,13 +1014,7 @@ fn resolve(
                             } else {
                                 depth
                             };
-                            let u = (depth * 1000.).min(1.);
-                            let ramp = if u < 0.5 {
-                                2. * u * u
-                            } else {
-                                1. - 2. * (1. - u) * (1. - u)
-                            };
-                            let impedance = 0.90 + 0.05 * ramp;
+                            let impedance = impedance(depth);
                             let scale = 1. / (0.95 * time);
                             if !impact {
                                 for k in 0..3 {
@@ -1038,11 +1034,8 @@ fn resolve(
                                     h * (scale / ratio) * (scale / ratio) * impedance * depth;
                             }
                             let mass = inverse_weight(m, f, l, x) + inverse_weight(m, f, l, y);
-                            let mu2 = friction * friction;
-                            (
-                                0.,
-                                2. * mu2 * (1. + mu2) * mass * (1. - impedance) / impedance,
-                            )
+
+                            (0., pyramid_r(friction, mass, impedance, impratio))
                         }
                         Response::Relaxation(time, ratio) => {
                             // Normal acceleration target. Undo the free bodies' external kick;
@@ -1051,13 +1044,7 @@ fn resolve(
                                 rows[0].free_acceleration(bodies, [i, j], m.gravity, loads);
                             let speed = rows[0].speed(bodies, [i, j], v) - h * external;
                             // Smooth impedance ramp over the first millimetre.
-                            let u = (depth * 1000.).min(1.);
-                            let ramp = if u < 0.5 {
-                                2. * u * u
-                            } else {
-                                1. - 2. * (1. - u) * (1. - u)
-                            };
-                            let impedance = 0.90 + 0.05 * ramp;
+                            let impedance = impedance(depth);
                             let scale = 1. / (0.95 * time);
                             let omega = scale / ratio;
                             let target = speed
@@ -1110,8 +1097,11 @@ fn resolve(
         }
         let mut blocks = [Block::EMPTY; MAX_PINS];
         for (block, pin) in blocks.iter_mut().zip(pins) {
-            block.prepare(pin, m, f, l)?;
+            block.prepare(pin, m, q, f, l, bodies)?;
         }
+        let blocks = &blocks[..pins.len()];
+        let mut schur = Schur([0.; DIM * DIM]);
+        schur.factor(blocks, q.len())?;
         let stops = m.stops(q, !impact);
         let goals = m.stop_goals(q, v, scratch, stops);
         let mut stop_impulses = [0.; STOP_CAPACITY];
@@ -1193,10 +1183,11 @@ fn resolve(
                     }
                 }
             }
-            let mut projected = 0f64;
-            for block in &blocks[..pins.len()] {
-                projected = projected.max(block.project(v)?);
-            }
+            let mut projected = if pins.is_empty() {
+                0.
+            } else {
+                schur.project(blocks, v, bodies)?
+            };
             if stops != 0 {
                 projected = projected.max(m.project_stops(
                     q,
@@ -1211,9 +1202,10 @@ fn resolve(
             if projected > 1e-12 {
                 // Re-apply the regularized block even without contacts: a one-pass
                 // residual can accumulate into incompatible coincident limit rows.
-                // Only the articulated island can respond to a joint stop.
+                // Bilateral constraints can bridge separate contact islands.
                 for c in constraints.iter() {
-                    if bodies[mounts[c.hit.a].owner].link.is_some()
+                    if !pins.is_empty()
+                        || bodies[mounts[c.hit.a].owner].link.is_some()
                         || bodies[mounts[c.hit.b].owner].link.is_some()
                     {
                         next[c.island / 64] |= 1u64 << (c.island % 64);

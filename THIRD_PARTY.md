@@ -1,0 +1,18 @@
+# Third-party notices
+
+MuJoCo 3.3.1, Copyright 2021 DeepMind Technologies Limited.
+Apache License 2.0. Upstream https://github.com/google-deepmind/mujoco/tree/a209134315dda126a714529bfa80f7478902644d
+
+Modified for Embuddies: selected routines were translated and adapted to
+Rust fixed-size arrays and shared CPU/NVPTX execution in
+engine/crates/emb-dynamics/src/mj_port.rs and smooth.rs. Composite rigid body and recursive Newton-Euler passes use world axes and moving joint origins. The angular Jacobian uses
+world-frame angular velocities. The impedance helper specializes the
+default quadratic profile. The engine uses its own impulse solve.
+
+Upstream files and Git blob IDs:
+- src/engine/engine_core_smooth.c 0bb97dc7a3bed2f09a244f09225104f595212a0a
+- src/engine/engine_util_spatial.c dda47cf6dc63a61abbbf8b619faa9829804b2d84
+- src/engine/engine_core_constraint.c 47918d48713e8775aa4fd5f76abbf85e2da5f663
+
+The standalone executable includes this notice and the upstream license.
+Use emb --licenses to print them. See licenses/MuJoCo-3.3.1.txt in source.

@@ -16,7 +16,7 @@ python -m unittest discover -s tests -p test_dynamics.py
 The independent path reads Engine JSON (including for --train and the legacy
 --test-xml argument). Python computes composite mass properties for boxes,
 cylinders and spheres. Rust integrates each fixed-base joint tree in SI units
-using recursive acceleration bias, projected spatial inertia, dense Cholesky,
+using [composite rigid body and recursive Newton-Euler dynamics](native-migration.md), reverse LDL factorization,
 implicit joint damping and semi-implicit Euler. Each control interval commits
 all worlds or none. The Python GIL is released during integration. For CUDA batches use the device paths described in [cuda.md](cuda.md).
 

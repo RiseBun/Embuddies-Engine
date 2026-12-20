@@ -77,6 +77,7 @@ struct Equations<'a> {
     dt: f64,
     gravity: V,
 }
+include!("smooth.rs");
 impl Equations<'_> {
     fn root(&self) -> Frame {
         Frame {
@@ -125,43 +126,6 @@ impl Equations<'_> {
             f[i] = t;
         }
     }
-    fn assemble(&self, q: &[f64], v: &[f64], f: &mut [Frame], m: &mut [f64], b: &mut [f64]) {
-        let n = self.links.len();
-        m.fill(0.);
-        self.frames(q, v, f);
-        for (i, l) in self.links.iter().enumerate() {
-            let t = f[i];
-            let c = rotate(t.r, l.com);
-            let center = add(t.p, c);
-            let inertia = |x: V| rotate(t.r, rotate(l.inertia, t.r.map(|e| dot(e, x))));
-            let force = mul(add(t.at(c), mul(self.gravity, l.gravcomp)), l.mass);
-            let torque = add(inertia(t.alpha), cross(t.w, inertia(t.w)));
-            m[i * n + i] += l.armature;
-            b[i] = 0.;
-            // Project each COM wrench and spatial inertia onto ancestor Jacobians.
-            let jac = |j: usize| {
-                if self.links[j].slide {
-                    (f[j].axis, [0.; 3])
-                } else {
-                    (cross(f[j].axis, sub(center, f[j].p)), f[j].axis)
-                }
-            };
-            let mut row = Some(i);
-            while let Some(j) = row {
-                let (u, w) = jac(j);
-                let iw = inertia(w);
-                b[j] -= dot(u, force) + dot(w, torque);
-                let mut col = row;
-                while let Some(k) = col {
-                    let (x, y) = jac(k);
-                    m[j * n + k] += l.mass * dot(u, x) + dot(iw, y);
-                    col = self.links[k].parent;
-                }
-                row = self.links[j].parent;
-            }
-        }
-    }
-
     fn velocity(
         &self,
         q: &[f64],
@@ -360,18 +324,7 @@ impl Equations<'_> {
             }
             col.fill(0.);
             col[i] = 1.;
-            for j in i..n {
-                for k in i..j {
-                    col[j] -= l[j * n + k] * col[k];
-                }
-                col[j] /= l[j * n + j];
-            }
-            for j in (0..n).rev() {
-                for k in j + 1..n {
-                    col[j] -= l[k * n + j] * col[k];
-                }
-                col[j] /= l[j * n + j];
-            }
+            ld_solve(l,col,n);
             if !(col[i] > 0. && col[i].is_finite()) {
                 return Err("invalid stop inertia");
             }
@@ -454,37 +407,6 @@ impl Equations<'_> {
 const STOP_CAPACITY: usize = GPU_LIMIT;
 #[cfg(not(target_arch = "nvptx64"))]
 const STOP_CAPACITY: usize = 64;
-// Cholesky solve in place using only the lower triangle.
-fn solve(m: &mut [f64], b: &mut [f64], n: usize) -> Result<(), &'static str> {
-    for i in 0..n {
-        for j in 0..=i {
-            let mut x = m[i * n + j];
-            for k in 0..j {
-                x -= m[i * n + k] * m[j * n + k]
-            }
-            m[i * n + j] = if i == j {
-                if x <= 0. || !x.is_finite() {
-                    return Err("singular mass matrix");
-                }
-                root64(x)
-            } else {
-                x / m[j * n + j]
-            };
-        }
-        for j in 0..i {
-            b[i] -= m[i * n + j] * b[j]
-        }
-        b[i] /= m[i * n + i];
-    }
-    for i in (0..n).rev() {
-        for j in i + 1..n {
-            b[i] -= m[j * n + i] * b[j]
-        }
-        b[i] /= m[i * n + i];
-    }
-    Ok(())
-}
-
 // Model validation guarantees ordered finite limits. Avoid formatting panic
 // paths on the device, while propagating non-finite values to state checks.
 fn bound(x: f64, lo: f64, hi: f64) -> f64 {

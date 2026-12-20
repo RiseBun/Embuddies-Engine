@@ -89,7 +89,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> R<()> {
         for t in &scenes {
             let w = &t.world;
             let (q, v) = coordinates(w);
-            states.push(json!({"qpos":q,"qvel":v,"ncon":w.contacts.len(),"contacts":w.contacts.iter().map(|c|json!({"a":c.a,"b":c.b,"impulse":c.impulse})).collect::<Vec<_>>() }));
+            states.push(json!({"qpos":q,"qvel":v,"equality_residuals":w.equality_residuals(),"ncon":w.contacts.len(),"contacts":w.contacts.iter().map(|c|json!({"a":c.a,"b":c.b,"impulse":c.impulse})).collect::<Vec<_>>() }));
         }
         writeln!(
             out,
