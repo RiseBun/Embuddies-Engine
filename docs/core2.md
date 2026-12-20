@@ -66,8 +66,8 @@ RK4, implicit and implicitfast. Applied forces are constant within a step.
 Contact uses explicit pairs with precombined properties and zero margins.
 No warm start. Solver failure leaves the input state unchanged.
 
-This is a subset of compiled arrays. Limits are 512 velocities, 10000 bodies
-and 1024 constraint rows.
+This is a subset of compiled arrays. Limits are 2048 velocities, 10000 bodies,
+1024 PGS rows and 16384 primal rows, subject to workspace capacity.
 
 ## Native 3D Studio and batch execution
 
