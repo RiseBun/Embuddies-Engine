@@ -214,8 +214,19 @@ impl Device {
     }
     // Caller holds this device's context. Writes candidate only.
     unsafe fn launch_candidate(&self, count: u32, n: u32, steps: u32, dt: f64) -> ResultD<()> {
+        self.launch_loaded(count, n, steps, dt, 0)
+    }
+    unsafe fn launch_loaded(
+        &self,
+        count: u32,
+        n: u32,
+        steps: u32,
+        dt: f64,
+        load_count: u32,
+    ) -> ResultD<()> {
         let api = &self.api;
-        let mut args = [null_mut(); 11];
+        let mut args = [null_mut(); 12];
+        args[11] = std::ptr::addr_of!(load_count).cast_mut().cast();
         args[10] = std::ptr::addr_of!(self.buffers[5]).cast_mut().cast();
         args[9] = std::ptr::addr_of!(self.buffers[4]).cast_mut().cast();
         args[8] = std::ptr::addr_of!(self.stride).cast_mut().cast();
@@ -290,6 +301,26 @@ impl Device {
         dt: f64,
         compact: bool,
     ) -> ResultD<Vec<f64>> {
+        self.step_loaded(commands, count, n, steps, dt, compact, 0)
+    }
+    fn step_loaded(
+        &mut self,
+        commands: &[f64],
+        count: u32,
+        n: u32,
+        steps: u32,
+        dt: f64,
+        compact: bool,
+        load_count: u32,
+    ) -> ResultD<Vec<f64>> {
+        if load_count > 0
+            && (emb_dynamics::contact::width(n as usize, load_count as usize)
+                != self.stride as usize
+                || commands.len()
+                    != count as usize * (2 * n as usize + 1 + 6 * load_count as usize))
+        {
+            return Err("invalid CUDA wrench buffer".into());
+        }
         let api = self.api.clone();
         let mut next = vec![
             0.;
@@ -307,7 +338,7 @@ impl Device {
                 (api.cuMemcpyHtoD_v2)(self.buffers[3], commands.as_ptr().cast(), bytes),
                 "upload actions",
             )?;
-            self.launch_candidate(count, n, steps, dt)?;
+            self.launch_loaded(count, n, steps, dt, load_count)?;
             if compact {
                 self.gather(count, n)?;
             }
@@ -502,6 +533,7 @@ struct ContactSnapshot {
 }
 #[pyclass]
 pub struct CudaContacts {
+    free: Vec<bool>,
     last_read: usize,
     gpu: std::sync::Mutex<Device>,
     owner: Arc<()>,
@@ -535,6 +567,7 @@ impl CudaContacts {
             gpu: std::sync::Mutex::new(gpu),
             owner: Arc::new(()),
             stride: row.len(),
+            free: w.bodies().iter().map(|b| b.mass > 0.).collect(),
             last_read: 0,
             n,
             dt: m.timestep(),
@@ -636,13 +669,14 @@ impl CudaContacts {
             })
             .collect()
     }
-    #[pyo3(signature=(actions,steps,efforts=None))]
+    #[pyo3(signature=(actions,steps,efforts=None,loads=None))]
     fn step(
         &mut self,
         py: Python<'_>,
         actions: Vec<Vec<f64>>,
         steps: u32,
         efforts: Option<Vec<Vec<f64>>>,
+        loads: Option<Vec<Vec<[f64; 6]>>>,
     ) -> PyResult<Vec<Observation>> {
         let count = self.state.len() / self.stride;
         let n = self.n;
@@ -662,6 +696,21 @@ impl CudaContacts {
             ));
         }
         let mut commands = vec![0.; count * (2 * n + 1)];
+        let mut load_count = 0;
+        if let Some(rows) = loads {
+            if rows.len() != count
+                || rows.iter().any(|r| {
+                    r.len() != self.free.len()
+                        || r.iter().zip(&self.free).any(|(w, free)| {
+                            !w.iter().all(|x| x.is_finite()) || (!free && *w != [0.; 6])
+                        })
+                })
+            {
+                return Err(PyValueError::new_err("invalid free-body wrench"));
+            }
+            load_count = self.free.len() as u32;
+            commands.extend(rows.into_iter().flatten().flatten());
+        }
         for (i, u) in actions.iter().enumerate() {
             commands[i * 2 * n..i * 2 * n + n].copy_from_slice(u);
             if let Some(e) = &efforts {
@@ -671,7 +720,18 @@ impl CudaContacts {
         let dt = self.dt;
         let gpu = self.gpu.get_mut().unwrap();
         self.state = py
-            .allow_threads(|| gpu.step(&commands, count as u32, n as u32, steps, dt))
+            .allow_threads(|| {
+                let _guard = gpu.enter()?;
+                gpu.step_loaded(
+                    &commands,
+                    count as u32,
+                    n as u32,
+                    steps,
+                    dt,
+                    false,
+                    load_count,
+                )
+            })
             .map_err(PyRuntimeError::new_err)?;
         self.tick += steps as u64;
         Ok(self.observe())

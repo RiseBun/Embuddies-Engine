@@ -477,3 +477,67 @@ without applying the new error bounds. The reference integrates at 50 us
 with gravity disabled. The native free body falls under gravity. The
 comparison checks orientation separately from the exact discrete ballistic
 center-of-mass trajectory and measures both invariants at 100 ms intervals.
+
+## Per-world disturbances
+
+The native Rust solver accepts a different world-frame wrench for each
+free body and each world. The force acts at the center of mass. To apply
+a force at an offset, add the moment r × F to the torque. For example,
+a 4 N push in +Y at a 5 cm offset in +X produces 0.2 N m about +Z.
+
+```python
+from embuddies.contact import ContactWorld
+from embuddies.cuda_contact_audit import fixture
+
+world = ContactWorld(fixture(.8), count=2, workers=2)  # or cuda=True
+u = [[0., .019, .019]] * 2
+world.step(u, 200)
+before = world.snapshot()
+pushed, control = world.step(
+    u, 20, wrenches=[{"payload": [0., 4., 0., 0., 0., .2]}, {}]
+)
+world.restore(before)
+```
+
+Components are Fx, Fy, Fz in N and Tx, Ty, Tz in N m. The vectors are
+constant in world axes throughout this call. Recompute at each tick for
+a body-fixed load or changing application point. An omitted body gets zero.
+Commands are independent of snapshot contents and do not persist.
+Use efforts for driven joints. Fixed geometry and links are not valid
+wrench targets. This API covers ContactWorld.step and the Rust contact
+world, not resident policy rollouts or MJCF imports.
+
+In Rust, World::advance_loaded takes a slice of Wrench indexed by
+collider. Use a single entry on the mass-bearing owner and zero on
+sibling proxies, links and fixed bodies. An empty slice disables the
+additional input. The solver kicks the COM velocity and angular momentum
+once per tick before contacts. Midpoint drift preserves free rotation,
+but under continuous forcing the split integration is first order.
+The CUDA kernel reads loads after the action and inactive-mask blocks.
+No extra command bytes are uploaded when loads are omitted.
+
+### Reproduce the audits
+
+Run scripts from outside the checkout using the absolute script paths.
+Use the native CUDA wheel with MuJoCo 3.3.1 installed for the first audit.
+For the second, use the reference wheel if passing --reference.
+
+```sh
+python "$ROOT/scripts/compare_wrenches.py" wrenches.json
+python "$ROOT/scripts/grip_disturbance.py" grip.json --cuda --reference
+```
+
+The first audit compares 128 seeded boxes at three step sizes with
+50 us MuJoCo RK4 integration and checks three contact responses on CPU
+and CUDA. The second uses an ideal observation of lateral displacement
+(oracle assisted). After a common lift, apply a 50 ms lateral pulse
+from -32 to +32 N in 1 N increments. Compare a fixed 19 mm finger
+target, an increase to 25 mm after 0.5 mm slip, and a constant 25 mm
+target from pulse onset. Each run includes another 300 ms of settling.
+Held means center height above 210 mm at all 5 ms samples. Stable also
+requires lateral drift at most 10 mm and both pads above 0.01 N at the
+last ten samples. The reported pad mean includes post-drop zeros.
+These are deterministic stress cases, not an estimate of real-world
+success probabilities. Neither setting limits crushing force or models
+deformation. Contact forces are impulse/dt in Rust and instantaneous
+constraint forces after forward evaluation in MuJoCo.

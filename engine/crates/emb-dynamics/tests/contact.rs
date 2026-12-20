@@ -540,3 +540,39 @@ fn pyramid_cone_and_zero_friction() {
         }
     }
 }
+
+#[test]
+fn load_is_applied_once_even_during_swept_impact() {
+    let m = Model::new(vec![], 0.001, [0.; 3]).unwrap();
+    let mut sphere = block([-0.03, 0., 0.], [0.003; 3], 1.);
+    sphere.sphere = true;
+    sphere.friction = 0.;
+    sphere.v[0] = 75.;
+    let wall = block([0.; 3], [0.0005, 0.05, 0.05], 0.);
+    let mut world = World::new(m, vec![wall, sphere]).unwrap();
+    let force = [0., 10., 0., 0., 0., 0.];
+    for bad in [
+        &[force, force][..],
+        &[force][..],
+        &[[0.; 6], [f64::NAN; 6]][..],
+    ] {
+        assert!(world.advance_loaded(&[], None, bad, 1).is_err());
+        assert_eq!(world.state.tick, 0);
+    }
+    world
+        .advance_loaded(&[], None, &[[0.; 6], force], 1)
+        .unwrap();
+    assert!(!world.contacts.is_empty());
+    assert!((world.bodies()[1].v[1] - 0.01).abs() < 1e-10);
+}
+
+#[test]
+fn measured_support_includes_external_force() {
+    let b = block([0., 0., 0.05], [0.05; 3], 1.);
+    let mut world = World::new(model(vec![]), vec![floor(), b]).unwrap();
+    world
+        .advance_loaded(&[], None, &[[0.; 6], [0., 0., -5., 0., 0., 0.]], 120)
+        .unwrap();
+    let reaction = world.contacts.iter().map(|c| c.impulse[2]).sum::<f64>() / 0.001;
+    assert!((reaction - 14.81).abs() < 1e-5, "reaction={reaction}");
+}

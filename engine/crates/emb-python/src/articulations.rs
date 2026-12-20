@@ -444,16 +444,19 @@ impl ContactBatch {
             })
             .collect()
     }
-    #[pyo3(signature=(actions,steps,efforts=None))]
+    #[pyo3(signature=(actions,steps,efforts=None,loads=None))]
     fn step(
         &mut self,
         py: Python<'_>,
         actions: Vec<Vec<f64>>,
         steps: usize,
         efforts: Option<Vec<Vec<f64>>>,
+        loads: Option<Vec<Vec<[f64; 6]>>>,
     ) -> PyResult<Vec<Observation>> {
-        py.allow_threads(|| self.advance_efforts(&actions, steps, efforts.as_deref()))
-            .map_err(PyValueError::new_err)?;
+        py.allow_threads(|| {
+            self.advance_efforts(&actions, steps, efforts.as_deref(), loads.as_deref())
+        })
+        .map_err(PyValueError::new_err)?;
         Ok(self.observe())
     }
 }
@@ -860,7 +863,7 @@ impl Batch for ContactBatch {
         (&s.q, &s.v)
     }
     fn advance(&mut self, actions: &[Vec<f64>], steps: usize) -> Result<(), String> {
-        self.advance_efforts(actions, steps, None)
+        self.advance_efforts(actions, steps, None, None)
     }
 }
 impl ContactBatch {
@@ -869,7 +872,16 @@ impl ContactBatch {
         actions: &[Vec<f64>],
         steps: usize,
         efforts: Option<&[Vec<f64>]>,
+        loads: Option<&[Vec<[f64; 6]>]>,
     ) -> Result<(), String> {
+        if loads.is_some_and(|rows| {
+            rows.len() != actions.len()
+                || rows
+                    .iter()
+                    .any(|r| r.len() != self.worlds[0].bodies().len())
+        }) {
+            return Err("invalid wrench dimensions".into());
+        }
         if actions.len() != self.worlds.len() || efforts.is_some_and(|e| e.len() != actions.len()) {
             return Err("batch shape".into());
         }
@@ -890,7 +902,12 @@ impl ContactBatch {
                         .zip(controls)
                         .enumerate()
                         .try_for_each(|(j, (w, u))| {
-                            w.advance_drive(u, efforts.map(|e| e[offset + j].as_slice()), steps)
+                            w.advance_loaded(
+                                u,
+                                efforts.map(|e| e[offset + j].as_slice()),
+                                loads.map_or(&[][..], |e| e[offset + j].as_slice()),
+                                steps,
+                            )
                         })
                 };
                 if chunk == actions.len() {

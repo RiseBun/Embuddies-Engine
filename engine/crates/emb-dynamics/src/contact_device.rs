@@ -156,6 +156,7 @@ fn simulate(
     m: &Equations,
     x: &mut [f64],
     commands: &[f64],
+    loads: &[Wrench],
     steps: u32,
 ) -> Result<(), &'static str> {
     let n = m.links.len();
@@ -241,6 +242,7 @@ fn simulate(
             v,
             &commands[..n],
             Some(&commands[n..]),
+            loads,
             &mut b[..n],
             &mut frames[..n],
             &mut l[..n * n],
@@ -286,6 +288,7 @@ pub unsafe extern "ptx-kernel" fn advance_contact(
     stride: u32,
     scratch: *mut u8,
     geometry: *const u64,
+    load_count: u32,
 ) {
     let tid: u32;
     let block: u32;
@@ -331,12 +334,30 @@ pub unsafe extern "ptx-kernel" fn advance_contact(
     // SAFETY: host and kernel derive the same aligned byte span from the
     // validated joint count and immutable stride, never from device state.
     let region = core::slice::from_raw_parts_mut(scratch.add(i as usize * bytes).cast(), bytes / 8);
+    // Loads follow all target/effort pairs and inactive masks. No extra
+    // transfer in the default case. Validate against immutable record width.
+    let k = load_count as usize;
+    if k != 0 && (k > MAX_COLLIDERS || width(n, k) != x.len()) {
+        x[0] = f64::NAN;
+        return;
+    }
+    let loads = if k == 0 {
+        &[][..]
+    } else {
+        core::slice::from_raw_parts(
+            commands
+                .add(count as usize * (2 * n + 1) + i as usize * k * 6)
+                .cast::<Wrench>(),
+            k,
+        )
+    };
     if simulate(
         &mut Arena(region),
         geometry,
         &m,
         x,
         core::slice::from_raw_parts(commands.add(2 * base), 2 * n),
+        loads,
         steps,
     )
     .is_err()

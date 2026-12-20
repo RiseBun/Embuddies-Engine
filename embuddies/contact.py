@@ -137,6 +137,14 @@ class ContactWorld:
         self._camera = None
         self.joints,self.labels,spec = compile_contact(scene)
         self.dt = spec[0]
+        self._collider_count = len(spec[2])
+        # Several convex cells can share a single part label. Only the
+        # positive-mass owner receives the load, once per body.
+        self._owners = {}
+        for i, collider in enumerate(spec[2]):
+            mount = collider[-1]
+            if collider[3] > 0:
+                self._owners[self.labels[mount[1]][0]] = i
         self.cuda = cuda
         self._batch = (ContactBatch(*spec,1,1).cuda(count,ordinal) if cuda
                        else ContactBatch(*spec,count,workers))
@@ -168,9 +176,31 @@ class ContactWorld:
     def observe(self):
         return self._decode(self._batch.observe())
 
-    def step(self, controls, steps=1, *, efforts=None):
-        """Optional per-world joint forces (N) or torques (Nm), before saturation."""
-        return self._decode(self._batch.step(controls,steps,efforts))
+    def step(self, controls, steps=1, *, efforts=None, wrenches=None):
+        """Hold joint efforts and optional free-body loads for this call only.
+
+        wrenches is one mapping per world, keyed by free body ID.
+        Each value is [Fx,Fy,Fz,Tx,Ty,Tz] in world axes (N, N m at COM).
+        Use T = offset x F for a force offset from the center of mass.
+        """
+        loads = None
+        if wrenches is not None:
+            if len(wrenches) != self._count:
+                raise ValueError("expected one wrench map per world")
+            loads = []
+            for mapping in wrenches:
+                if not isinstance(mapping, dict):
+                    raise ValueError("expected a wrench dictionary")
+                row = [(0.,)*6] * self._collider_count
+                for key, value in mapping.items():
+                    if key not in self._owners:
+                        raise ValueError(f"expected a free body ID, got {key!r}")
+                    w = np.asarray(value, dtype=float)
+                    if w.shape != (6,) or not np.isfinite(w).all():
+                        raise ValueError("expected six finite wrench components")
+                    row[self._owners[key]] = w.tolist()
+                loads.append(row)
+        return self._decode(self._batch.step(controls,steps,efforts,loads))
 
     def _view(self):
         if self._camera is None:

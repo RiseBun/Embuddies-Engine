@@ -37,7 +37,24 @@ fn normalize(q: &mut [f64; 4]) -> Result<(), &'static str> {
     }
     Ok(())
 }
+/// World-frame [Fx,Fy,Fz,Tx,Ty,Tz] about the center of mass, in N and N m.
+pub type Wrench = [f64; 6];
+
 impl Body {
+    fn acceleration(&self, gravity: V, loads: &[Wrench], i: usize) -> (V, V) {
+        if loads.is_empty() {
+            return (gravity, [0.; 3]);
+        }
+        let [x, y, z, a, b, c] = loads[i];
+        let torque = [a, b, c];
+        let alpha = if torque == [0.; 3] {
+            [0.; 3]
+        } else {
+            self.inv(torque)
+        };
+        (add(gravity, mul([x, y, z], 1. / self.mass)), alpha)
+    }
+
     fn shape(&self, f: &[Frame]) -> Shape {
         let mut s = Shape {
             p: self.p,
@@ -312,6 +329,30 @@ impl Row {
             den,
         }
     }
+    // Remove the full external velocity kick when evaluating the
+    // pre-step damping target, including torque at the contact arm.
+    fn free_acceleration(
+        &self,
+        bodies: &[Body],
+        pair: [usize; 2],
+        gravity: V,
+        loads: &[Wrench],
+    ) -> f64 {
+        if loads.is_empty() {
+            return dot(self.dir, gravity)
+                * ((bodies[pair[1]].mass > 0.) as u8 as f64
+                    - (bodies[pair[0]].mass > 0.) as u8 as f64);
+        }
+        let mut a = 0.;
+        for (side, i) in pair.into_iter().enumerate() {
+            if bodies[i].mass > 0. {
+                let (linear, angular) = bodies[i].acceleration(gravity, loads, i);
+                a += dot(self.arms[side], angular)
+                    + dot(self.dir, linear) * if side == 0 { -1. } else { 1. };
+            }
+        }
+        a
+    }
     fn speed(&self, bodies: &[Body], pair: [usize; 2], v: &[f64]) -> f64 {
         let mut x = self.j.iter().zip(v).map(|(a, b)| a * b).sum::<f64>();
         for (i, k) in pair.into_iter().enumerate() {
@@ -525,6 +566,24 @@ impl World {
         effort: Option<&[f64]>,
         steps: usize,
     ) -> Result<(), &'static str> {
+        self.advance_loaded(u, effort, &[], steps)
+    }
+    /// Hold loads for these steps only. Index by collider, on free owners only.
+    pub fn advance_loaded(
+        &mut self,
+        u: &[f64],
+        effort: Option<&[f64]>,
+        loads: &[Wrench],
+        steps: usize,
+    ) -> Result<(), &'static str> {
+        if !loads.is_empty()
+            && (loads.len() != self.bodies.len()
+                || loads.iter().zip(&self.bodies).any(|(w, b)| {
+                    !w.iter().all(|x| x.is_finite()) || (b.mass == 0. && *w != [0.; 6])
+                }))
+        {
+            return Err("invalid free-body wrench");
+        }
         let mut bodies = self.bodies.clone();
         let mut contacts = self.contacts.clone();
         let mut proxies = Vec::new();
@@ -538,6 +597,7 @@ impl World {
                 v,
                 u,
                 effort,
+                loads,
                 b,
                 f,
                 l,
@@ -740,6 +800,7 @@ fn resolve(
     v: &mut [f64],
     ctrl: &[f64],
     effort: Option<&[f64]>,
+    loads: &[Wrench],
     scratch: &mut [f64],
     f: &mut [Frame],
     l: &mut [f64],
@@ -753,9 +814,16 @@ fn resolve(
 ) -> Result<(), &'static str> {
     let h = m.dt;
     let pyramidal = matches!(compliance, Response::Pyramid(..));
-    for b in bodies.iter_mut() {
+    for (i, b) in bodies.iter_mut().enumerate() {
         if b.mass > 0. {
-            b.v = add(b.v, mul(m.gravity, h))
+            let (linear, angular) = b.acceleration(m.gravity, loads, i);
+            b.v = add(b.v, mul(linear, h));
+            if !loads.is_empty() {
+                b.w = add(b.w, mul(angular, h));
+                if !b.v.iter().chain(&b.w).all(|x| x.is_finite()) {
+                    return Err("nonfinite wrench response");
+                }
+            }
         }
     }
     let mut remaining = h;
@@ -837,15 +905,15 @@ fn resolve(
                             if !impact {
                                 for k in 0..3 {
                                     let row = &rows[k];
-                                    let gravity = dot(row.dir, m.gravity)
-                                        * ((y.mass > 0.) as u8 as f64 - (x.mass > 0.) as u8 as f64);
+                                    let external =
+                                        row.free_acceleration(bodies, [i, j], m.gravity, loads);
                                     let acc = row
                                         .j
                                         .iter()
                                         .zip(scratch.iter())
                                         .map(|(j, a)| j * a)
                                         .sum::<f64>();
-                                    let pre = row.speed(bodies, [i, j], v) - h * (gravity + acc);
+                                    let pre = row.speed(bodies, [i, j], v) - h * (external + acc);
                                     pyramid.target[k] = (1. - 2. * h * scale) * pre;
                                 }
                                 pyramid.target[0] +=
@@ -859,11 +927,11 @@ fn resolve(
                             )
                         }
                         Response::Relaxation(time, ratio) => {
-                            // Normal acceleration target. Undo the free bodies' gravity kick;
+                            // Normal acceleration target. Undo the free bodies' external kick;
                             // driven joint velocities are evaluated after the servo update.
-                            let gravity = dot(n, m.gravity)
-                                * ((y.mass > 0.) as u8 as f64 - (x.mass > 0.) as u8 as f64);
-                            let speed = rows[0].speed(bodies, [i, j], v) - h * gravity;
+                            let external =
+                                rows[0].free_acceleration(bodies, [i, j], m.gravity, loads);
+                            let speed = rows[0].speed(bodies, [i, j], v) - h * external;
                             // Smooth impedance ramp over the first millimetre.
                             let u = (depth * 1000.).min(1.);
                             let ramp = if u < 0.5 {
