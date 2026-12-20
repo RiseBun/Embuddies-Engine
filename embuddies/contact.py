@@ -192,6 +192,9 @@ class ContactWorld:
         quat (unit wxyz, sensor to world). Origin defaults to world zero.
         Returns contact reactions only. No target identity or pose is emitted.
         """
+        return self._batch.sense(self._sensor_specs(sensors))
+
+    def _sensor_specs(self, sensors):
         specs = []
         for sensor in sensors:
             if (not isinstance(sensor, dict) or "body" not in sensor or
@@ -202,7 +205,7 @@ class ContactWorld:
                        ("part" not in sensor or part == sensor["part"])]
             specs.append((indices, sensor.get("origin", [0.]*3),
                           sensor.get("quat", [1.,0.,0.,0.])))
-        return self._batch.sense(specs)
+        return specs
 
     def step(self, controls, steps=1, *, efforts=None, wrenches=None, observe=True):
         """Hold joint efforts and optional free-body loads for this call only.
@@ -211,6 +214,11 @@ class ContactWorld:
         Each value is [Fx,Fy,Fz,Tx,Ty,Tz] in world axes (N, N m at COM).
         Use T = offset x F for a force offset from the center of mass.
         """
+        loads = self._loads(wrenches)
+        rows = self._batch.step(controls,steps,efforts,loads,observe)
+        return self._decode(rows) if observe else None
+
+    def _loads(self, wrenches):
         loads = None
         if wrenches is not None:
             if len(wrenches) != self._count:
@@ -228,8 +236,42 @@ class ContactWorld:
                         raise ValueError("expected six finite wrench components")
                     row[self._owners[key]] = w.tolist()
                 loads.append(row)
-        rows = self._batch.step(controls,steps,efforts,loads,observe)
-        return self._decode(rows) if observe else None
+        return loads
+
+    def tactile_rollout(self, sensors, policy, horizon, steps=1, *, disturbances=None):
+        """Advance atomically using only pre-action tactile readings.
+
+        policy(index, readings) returns joint targets or a dictionary with
+        controls and optional efforts. disturbances(index) optionally returns
+        free-body wrench maps, separate from the policy. The simulator state
+        commits only after success. Callback side effects are not rolled back.
+        """
+        if (type(horizon) is not int or not 1 <= horizon <= 4096 or
+                type(steps) is not int or not 1 <= steps <= 512):
+            raise ValueError("invalid tactile horizon or steps")
+        specs = self._sensor_specs(sensors)
+
+        def command(index, readings):
+            action = policy(index, readings)
+            efforts = None
+            if isinstance(action, dict):
+                if "controls" not in action or set(action) - {"controls","efforts"}:
+                    raise ValueError("expected controls and optional efforts")
+                efforts = action.get("efforts")
+                action = action["controls"]
+            loads = self._loads(disturbances(index)) if disturbances is not None else None
+            return action, efforts, loads
+
+        if self.cuda:
+            samples, state = self._batch.tactile_rollout(specs,command,horizon,steps)
+        else:
+            candidate = self._batch.snapshot()
+            for index in range(horizon):
+                controls, efforts, loads = command(index,candidate.sense(specs))
+                candidate.step(controls,steps,efforts,loads,False)
+            self._batch = candidate
+            samples = state = 0
+        return dict(sensor_download_bytes=samples, state_download_bytes=state)
 
     def _view(self):
         if self._camera is None:

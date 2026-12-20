@@ -22,6 +22,8 @@ pub use actor::CudaPpo;
 mod compact;
 #[path = "resident.rs"]
 pub mod resident;
+#[path = "tactile.rs"]
+mod tactile;
 type Handle = *mut c_void;
 type Pointer = u64;
 type ResultD<T> = Result<T, String>;
@@ -545,6 +547,54 @@ pub struct CudaContacts {
     state: Vec<f64>,
 }
 impl CudaContacts {
+    fn pack(
+        &self,
+        actions: Vec<Vec<f64>>,
+        steps: u32,
+        efforts: Option<Vec<Vec<f64>>>,
+        loads: Option<Vec<Vec<[f64; 6]>>>,
+    ) -> PyResult<(Vec<f64>, u32)> {
+        let count = self.state.len() / self.stride;
+        let n = self.n;
+        let valid = |rows: &Vec<Vec<f64>>| {
+            rows.len() == count
+                && rows
+                    .iter()
+                    .all(|a| a.len() == n && a.iter().all(|x| x.is_finite()))
+        };
+        if !(1..=512).contains(&steps)
+            || self.tick.checked_add(steps as u64).is_none()
+            || !valid(&actions)
+            || efforts.as_ref().is_some_and(|u| !valid(u))
+        {
+            return Err(PyValueError::new_err(
+                "invalid CUDA contact action batch or step count",
+            ));
+        }
+        let mut commands = vec![0.; count * (2 * n + 1)];
+        let mut load_count = 0;
+        if let Some(rows) = loads {
+            if rows.len() != count
+                || rows.iter().any(|r| {
+                    r.len() != self.free.len()
+                        || r.iter().zip(&self.free).any(|(w, free)| {
+                            !w.iter().all(|x| x.is_finite()) || (!free && *w != [0.; 6])
+                        })
+                })
+            {
+                return Err(PyValueError::new_err("invalid free-body wrench"));
+            }
+            load_count = self.free.len() as u32;
+            commands.extend(rows.into_iter().flatten().flatten());
+        }
+        for (i, u) in actions.iter().enumerate() {
+            commands[i * 2 * n..i * 2 * n + n].copy_from_slice(u);
+            if let Some(e) = &efforts {
+                commands[i * 2 * n + n..(i + 1) * 2 * n].copy_from_slice(&e[i])
+            }
+        }
+        Ok((commands, load_count))
+    }
     pub fn create(w: &World, count: usize, ordinal: i32) -> PyResult<Self> {
         if !(1..=4096).contains(&count) {
             return Err(PyValueError::new_err("CUDA contacts expect 1..4096 worlds"));
@@ -633,6 +683,16 @@ impl CudaContacts {
         self.state.clone_from(&s.state);
         Ok(())
     }
+    fn tactile_rollout(
+        &mut self,
+        py: Python<'_>,
+        specs: crate::articulations::SensorSpecs,
+        policy: Py<PyAny>,
+        horizon: u32,
+        steps: u32,
+    ) -> PyResult<(usize, usize)> {
+        self.feedback(py, specs, policy, horizon, steps)
+    }
     fn sense(
         &self,
         py: Python<'_>,
@@ -716,45 +776,9 @@ impl CudaContacts {
         loads: Option<Vec<Vec<[f64; 6]>>>,
         observe: bool,
     ) -> PyResult<Vec<Observation>> {
+        let (commands, load_count) = self.pack(actions, steps, efforts, loads)?;
         let count = self.state.len() / self.stride;
         let n = self.n;
-        let valid = |rows: &Vec<Vec<f64>>| {
-            rows.len() == count
-                && rows
-                    .iter()
-                    .all(|a| a.len() == n && a.iter().all(|x| x.is_finite()))
-        };
-        if !(1..=512).contains(&steps)
-            || self.tick.checked_add(steps as u64).is_none()
-            || !valid(&actions)
-            || efforts.as_ref().is_some_and(|u| !valid(u))
-        {
-            return Err(PyValueError::new_err(
-                "invalid CUDA contact action batch or step count",
-            ));
-        }
-        let mut commands = vec![0.; count * (2 * n + 1)];
-        let mut load_count = 0;
-        if let Some(rows) = loads {
-            if rows.len() != count
-                || rows.iter().any(|r| {
-                    r.len() != self.free.len()
-                        || r.iter().zip(&self.free).any(|(w, free)| {
-                            !w.iter().all(|x| x.is_finite()) || (!free && *w != [0.; 6])
-                        })
-                })
-            {
-                return Err(PyValueError::new_err("invalid free-body wrench"));
-            }
-            load_count = self.free.len() as u32;
-            commands.extend(rows.into_iter().flatten().flatten());
-        }
-        for (i, u) in actions.iter().enumerate() {
-            commands[i * 2 * n..i * 2 * n + n].copy_from_slice(u);
-            if let Some(e) = &efforts {
-                commands[i * 2 * n + n..(i + 1) * 2 * n].copy_from_slice(&e[i])
-            }
-        }
         let dt = self.dt;
         let gpu = self.gpu.get_mut().unwrap();
         self.state = py

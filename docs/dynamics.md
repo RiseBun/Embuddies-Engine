@@ -588,3 +588,59 @@ forces on each pad from all contacts before the same sensor transform.
 The audit replays trigger times from logged sensor traces alone.
 Each trace contains 70 pre-command samples, starting at pulse onset.
 Reported fractions are descriptive of one deterministic fixture only.
+
+### Device-resident contact feedback
+
+Use a fixed sensor layout for a sequence of control decisions. Example
+using the fixture above with CUDA and two independent worlds:
+
+```python
+from embuddies.contact import ContactWorld, pad_shear_ratios
+from embuddies.cuda_contact_audit import fixture
+
+world = ContactWorld(fixture(.8), count=2, cuda=True)
+world.step([[0, .019, .019]] * 2, 200, observe=False)
+pads = [dict(body="left", quat=[0,0,0,1]), dict(body="right")]
+
+def respond(index, samples):
+    rows = []
+    for ratio in pad_shear_ratios(samples):
+        target = .025 if ratio is not None and ratio >= .5 else .019
+        rows.append([0., target, target])
+    return rows
+
+stats = world.tactile_rollout(
+    pads, respond, horizon=20, steps=5,
+    disturbances=lambda i: [dict(payload=[0,4,0,0,0,0]), {}] if i < 10 else None)
+```
+
+The policy receives the zero-based control index and a list of six-axis
+samples per world from the latest completed tick. The first call reads
+the initial state, including any preloading. Return target vectors or
+a dictionary containing controls and optionally efforts. Disturbances
+are a separate callback returning the same wrench maps as step().
+The sampling interval is steps times dt. Readings do not average the
+intervening ticks. Sensor transforms stay fixed in world coordinates
+for the entire rollout. For moving frames use shorter segments.
+
+On CUDA, the Rust NVPTX kernel sums the last contact impulses in
+parallel over worlds and sensors. The Python policy still runs on the
+host. Only six doubles per world per sensor are read back at each
+control boundary. One full state download commits the final state.
+Returned byte counts measure device-to-host payload only. They exclude
+uploads, driver overhead and Python object construction. CPU uses a
+private copy and reports zero device bytes. Both paths support 1..256
+sensors, 1..4096 decisions and 1..512 ticks per decision.
+
+On callback, command or numerical failure the simulator retains its
+initial state. Do not mutate the calling world inside callbacks. Side
+effects on policy state, logs and random generators are the caller's
+responsibility. The CUDA transaction keeps the original device buffer
+untouched and rotates two other buffers until final validation.
+Recovering a lost GPU context is outside this guarantee.
+
+Run scripts/audit_tactile.py report.json with a native CUDA wheel for
+paired measurements of full-state and sensor-only transfers. Add
+--reference grip.json to check sampled readings, triggers and final
+positions against the previous grip_disturbance.py --cuda audit.
+A smaller transfer volume does not imply lower end-to-end latency.

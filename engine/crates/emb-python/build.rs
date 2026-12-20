@@ -22,6 +22,7 @@ fn main() {
         "convex.rs",
         "convex_device.rs",
         "contact_device.rs",
+        "tactile_device.rs",
     ] {
         println!("cargo:rerun-if-changed={}", dir.join(file).display());
     }
@@ -71,6 +72,7 @@ fn main() {
         ptx.replace_range(start..=end, &format!("{decl} {{ trap; ret; }}"));
     }
     assert!(ptx.contains(".entry gather_joints("));
+    assert!(ptx.contains(".entry gather_tactile("));
     assert!(ptx.contains(".entry actor_step("));
     assert!(ptx.contains(".entry ppo_step("));
     assert!(ptx.contains(".entry ppo_bridge("));

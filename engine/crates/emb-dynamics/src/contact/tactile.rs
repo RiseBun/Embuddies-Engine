@@ -9,6 +9,21 @@ pub struct Sensor {
 }
 
 impl Sensor {
+    pub fn device_frame(&self) -> Result<super::SensorFrame, &'static str> {
+        let mut mask = [0u64; super::MAX_COLLIDERS / 64];
+        for &i in &self.parts {
+            if i >= super::MAX_COLLIDERS {
+                return Err("device sensor part out of range");
+            }
+            mask[i / 64] |= 1u64 << (i % 64);
+        }
+        Ok(super::SensorFrame {
+            mask,
+            origin: self.origin,
+            axes: self.axes,
+        })
+    }
+
     pub fn new(
         mut parts: Vec<usize>,
         count: usize,

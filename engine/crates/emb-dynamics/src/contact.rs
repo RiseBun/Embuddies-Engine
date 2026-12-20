@@ -1368,6 +1368,7 @@ fn first_impact(
     first
 }
 include!("contact_device.rs");
+include!("tactile_device.rs");
 
 #[cfg(test)]
 mod rotation_tests {
