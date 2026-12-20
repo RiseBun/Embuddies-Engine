@@ -20,20 +20,12 @@ pub struct Summary {
     pub tail: Vec<u8>,
     pub positions: Vec<f64>,
 }
-pub(crate) enum Controller<'a> {
+pub enum Controller<'a> {
     Train(&'a mut Ppo, f64),
     Eval(&'a Policy),
 }
 impl Task {
-    pub fn evaluate(&self, b: &mut dyn Batch, p: &Policy) -> Result<Summary, String> {
-        self.execute(b, Controller::Eval(p))
-    }
-    pub(crate) fn execute(
-        &self,
-        b: &mut dyn Batch,
-        mut controller: Controller<'_>,
-    ) -> Result<Summary, String> {
-        let (n, d) = b.shape();
+    pub(crate) fn validate(&self, n: usize, d: usize) -> Result<(), &'static str> {
         let valid = |x: &[f64], count| x.len() == count && x.iter().all(|v| v.is_finite());
         if !(1..=4096).contains(&n)
             || !(1..=64).contains(&d)
@@ -50,8 +42,20 @@ impl Task {
                 .as_ref()
                 .is_some_and(|(g, b)| !valid(g, n * d) || !valid(b, n * d))
         {
-            return Err("invalid tracking task".into());
+            return Err("invalid tracking task");
         }
+        Ok(())
+    }
+    pub fn evaluate(&self, b: &mut dyn Batch, p: &Policy) -> Result<Summary, String> {
+        self.execute(b, Controller::Eval(p))
+    }
+    pub(crate) fn execute(
+        &self,
+        b: &mut dyn Batch,
+        mut controller: Controller<'_>,
+    ) -> Result<Summary, String> {
+        let (n, d) = b.shape();
+        self.validate(n, d)?;
         match &controller {
             Controller::Eval(p) if p.dof() != d => return Err("policy shape".into()),
             Controller::Train(p, _) if !p.ready(n, d, self.horizon) => {

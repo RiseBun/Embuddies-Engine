@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ._native import ReachCurriculum, RustPolicy, RustPpo, tracking_rollout
+from ._native import ReachCurriculum, RustPolicy, RustPpo, tracking_rollout, actor_rollout
 from .contact import ContactReach
 from .dynamics import IndependentReach, CudaReach
 from .robot import chain
@@ -20,8 +20,11 @@ def write(path, data):
 def run(out,dof=3,updates=240,seed=7,mode="rust_ppo",device="auto",train=None,
         test_xml=None,warp_worlds=0,worlds=None,independent=False,contacts=False,
         cuda_physics=False,host_exchange=False,curriculum=False):
-    if mode!="rust_ppo" or warp_worlds or device not in ("auto","cpu"):
-        raise ValueError("Rust PPO uses CPU optimization; select --cuda-physics for GPU simulation")
+    gpu_actor=device=="cuda"
+    if mode!="rust_ppo" or warp_worlds or device not in ("auto","cpu","cuda"):
+        raise ValueError("invalid Rust PPO backend")
+    if gpu_actor and (not cuda_physics or host_exchange):
+        raise ValueError("CUDA policy needs --cuda-physics without --host-exchange")
     if (contacts and independent) or (host_exchange and not cuda_physics):
         raise ValueError("incompatible backend flags")
     if updates<1 or bool(train)!=bool(test_xml) or seed<0:
@@ -61,13 +64,21 @@ def run(out,dof=3,updates=240,seed=7,mode="rust_ppo",device="auto",train=None,
         rng=np.random.default_rng(seed)
         targets=np.random.default_rng(seed+10000).uniform(-.7,.7,(n,d))
         history=[]
+        transfer={}
         def collect(sim,controller,goals,drive,std=0.):
             sim.reset(goals)
             batch=sim.batch._batch if contacts else sim.batch
             if drive is not None:
                 drive=tuple(np.asarray(x).ravel().tolist() for x in drive)
-            return tracking_rollout(batch,controller,sim.center.tolist(),sim.scale.tolist(),
-                                    sim.goal.ravel().tolist(),sim.decimation,horizon,std,drive,not host_exchange)
+            args=(batch,controller,sim.center.tolist(),sim.scale.tolist(),
+                  sim.goal.ravel().tolist(),sim.decimation,horizon,std,drive)
+            if gpu_actor:
+                reward,tail,pos,upload,download,_=actor_rollout(*args)
+                if controller is trainer:
+                    transfer.update(mode="cuda_actor",upload_bytes=upload,download_bytes=download,
+                                    control_step_transfers=0,horizon=horizon)
+                return reward,tail,pos
+            return tracking_rollout(*args,not host_exchange)
 
         def evaluate(policy,drive=None):
             _,tail,positions=collect(test,policy,targets,drive)
@@ -106,7 +117,10 @@ def run(out,dof=3,updates=240,seed=7,mode="rust_ppo",device="auto",train=None,
                     physics_device=getattr(env,"physics_device","cpu"),exchange="host" if cuda_physics else None,
                     contact_response=getattr(env,"contact_response",None),
                     collision_proxies=getattr(env,"collision_proxies",{}))
-        if contacts and cuda_physics:
+        result.update(policy_device="cuda" if gpu_actor else "cpu",optimizer_device="cpu")
+        if gpu_actor:
+            result.update(rollout="rust-cuda",exchange="horizon",tracking_transfer=transfer)
+        elif contacts and cuda_physics:
             read,frame=env.batch._batch.tracking_bytes
             result["tracking_transfer"]=dict(mode="full" if host_exchange else "joints_then_full",
                 device_to_host_bytes_per_rollout=read,full_bytes_per_rollout=horizon*frame,

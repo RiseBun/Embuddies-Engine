@@ -287,6 +287,11 @@ class Desk:
             raise ValueError("并行世界数超出范围")
         if self.scene.get("robot") == "panda":
             raise ValueError("关节跟踪训练器无法训练接触任务")
+        gpu_actor=mode=="rust_ppo_cuda"
+        if gpu_actor:
+            if backend not in ("cuda","cuda_contacts"):
+                raise ValueError("CUDA policy requires CUDA physics")
+            mode="rust_ppo"
         if mode=="rust_ppo" and not self.native:
             raise ValueError("Rust PPO requires native Studio")
         if mode not in ("ppo", "bc", "rust_ppo") or not 1 <= updates <= 300:
@@ -329,6 +334,8 @@ class Desk:
         elif backend in ("rust", "independent", "contacts","cuda","cuda_contacts"):
             if backend in ("cuda","cuda_contacts"):
                 args.append("--cuda-physics")
+                if gpu_actor:
+                    args.extend(["--device","cuda"])
                 # Optional CUDA Torch interpreter. Never source paths from a scene.
                 if mode!="rust_ppo" and env.get("EMB_CUDA_PYTHON"):
                     interpreter=Path(env["EMB_CUDA_PYTHON"])

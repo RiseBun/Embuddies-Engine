@@ -212,6 +212,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(decode_mesh, m)?)?;
     m.add_class::<ppo::RustPpo>()?;
     m.add_function(wrap_pyfunction!(ppo::tracking_rollout,m)?)?;
+    m.add_function(wrap_pyfunction!(ppo::actor_rollout,m)?)?;
     m.add_class::<ppo::RustPolicy>()?;
     m.add_function(wrap_pyfunction!(frame_quat, m)?)?;
     m.add_function(wrap_pyfunction!(orbit_camera, m)?)?;

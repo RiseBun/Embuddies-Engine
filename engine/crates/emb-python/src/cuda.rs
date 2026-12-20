@@ -15,6 +15,8 @@ use std::{
 
 const PTX: &str = include_str!(concat!(env!("OUT_DIR"), "/device.ptx"));
 pub const COMPILED: bool = !PTX.is_empty();
+#[path = "actor.rs"]
+mod actor;
 #[path = "compact.rs"]
 mod compact;
 #[path = "resident.rs"]
@@ -83,6 +85,8 @@ struct Device {
     module: Handle,
     function: Handle,
     gather_fn: Handle,
+    actor_fn: Handle,
+    actor_capacity: [usize; 3],
     name: String,
     buffers: [Pointer; 12],
     stride: u32,
@@ -127,6 +131,8 @@ impl Device {
                 module: null_mut(),
                 function: null_mut(),
                 gather_fn: null_mut(),
+                actor_fn: null_mut(),
+                actor_capacity: [0; 3],
                 name,
                 buffers: [0; 12],
                 stride,

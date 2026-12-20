@@ -150,7 +150,7 @@ Rust implements the two tanh MLPs (64,64), Gaussian policy sampling, rollout
 storage, fixed-horizon GAE (32 steps, gamma .97, lambda .95), clipped
 surrogate (.2), critic loss, global gradient clipping (.5) and Adam. Four
 shuffled epochs are used per update. No Torch import is needed on the CLI
-or in native Studio for this mode. The actor and optimizer run on CPU.
+or in native Studio for this mode. The default actor and optimizer run on CPU.
 Add `--cuda-physics` to use GPU simulation with host exchange. For resident
 GPU optimization choose the existing Torch backend. This task tracks joint
 positions even when contacts are enabled. Success requires every normalized
@@ -170,8 +170,9 @@ gradient and optimizer comparisons.
 The Rust PPO path runs a whole horizon with the GIL released. The same
 emb-agent tracking task drives CPU and CUDA batches with or without contacts.
 Python still sets up scenes, resets worlds, samples targets, handles curriculum
-boundaries and persists results. The actor and Adam remain on CPU. CUDA
-simulation transfers commands and joint state each control step.
+boundaries and persists results. With the default CPU actor, CUDA simulation
+transfers commands and joint state each control step. Select the CUDA actor
+for transfers at rollout boundaries.
 The loop consumes only joint coordinates and velocities. Its five-step hold
 metric tests joint tracking, not object acquisition or collision avoidance.
 
@@ -185,7 +186,7 @@ returns, terminal hits, positions, PPO update statistics, actor bytes and
 evaluation positions. Timings cover sampling only (eight worlds, 32 control
 steps, median of nine paired runs). Omit the flag on CPU-only hosts.
 
-### CUDA contact transport for Rust PPO
+### CUDA contact transport for Rust PPO with CPU inference
 
 In Rust PPO with `--contacts --cuda-physics`, each intermediate step runs
 a Rust PTX kernel to validate all packed state values. Each warp owns one
@@ -256,3 +257,46 @@ ticks. It does not fork external Python RNG, controller or task state.
 Use the existing snapshot rollout API for offline replay and joint efforts.
 The optional MuJoCo backend retains its own reference worker and Python RUA
 adapter. The Studio disclosure rows report actual overlap, which can be zero.
+
+### CUDA actor and critic for Rust PPO
+
+Select a CUDA backend and **PPO · Rust CUDA** in native Studio, or run:
+
+```sh
+python -m embuddies train run-gpu --mode rust_ppo --device cuda --cuda-physics --contacts --worlds 16 --updates 240
+```
+
+Omit `--contacts` for joint-only simulation. Use `--device cpu` with
+`--cuda-physics` for the CPU-policy comparison. Auto retains the CPU actor.
+The GPU actor requires the CUDA build, 1–12 actuated joints, and cannot use
+`--host-exchange`. The policy file remains EMBPPO01 and replays on CPU.
+
+An explicit CUDA policy puts both dense networks, action calibration, physics
+and reward on the device during a rollout. After reset, Rust uploads the
+transposed f64 weights, goals, calibration and seeded Gaussian noise once.
+The default CUDA stream orders the four policy phases and physics. A single
+writer holds the batch, with a spare frame for rollback. Intermediate
+world state never returns to Python. The host still submits the kernels.
+At the boundary Rust reads the rollout buffer and final physics frame.
+Evaluation normally downloads just reward totals, terminal positions,
+last-five indicators and the final frame. Training transfers more bytes
+than evaluation. The Rust CPU computes likelihoods, GAE, gradients and Adam.
+Neither training nor replay requires Torch. Keep enough memory for both
+mirrors of the training history, (H+1)*N*(5*D+3)*8 bytes each, plus physics.
+
+`tracking_transfer` counts the explicit post-reset uploads and downloads of
+the last training horizon. It excludes driver traffic and resets.
+`policy_device` and `optimizer_device` distinguish execution from updates.
+Use `python scripts/verify_actor.py NEW_DIRECTORY` against a standalone CUDA
+wheel. Both timing paths run CUDA joint physics. Times are medians of five
+32-step deterministic evaluations after warmup, excluding reset and training.
+Different transcendental implementations and accumulated rounding can cause
+different long-run policies. Check action and state tolerances and task metrics
+rather than binary equality between CPU and GPU actors.
+
+For one matched PPO update including optimization run
+`python scripts/benchmark_actor_update.py timing.json`. Each trial starts
+from a fresh seeded trainer and fixed goals. The two paths share the CUDA
+physics backend. Results include medians and individual timings in milliseconds
+for sampling, updating and the total, excluding scene setup, reset, fresh
+trainer construction and file I/O. These are not time-to-convergence figures.

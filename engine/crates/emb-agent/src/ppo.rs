@@ -421,3 +421,190 @@ mod tests {
         assert!(Policy::decode(&initial[..initial.len() - 1]).is_err());
     }
 }
+
+// Dense layers are transposed once per rollout so adjacent CUDA lanes read
+// adjacent weights. Each input column is followed eventually by the bias column.
+fn pack_net(out: &mut Vec<f64>, net: &Net) {
+    let mut offset = 0;
+    for pair in net.sizes.windows(2) {
+        let (m, n) = (1 + pair[0], pair[1]);
+        for k in 0..m {
+            for j in 0..n {
+                out.push(net.w[offset + j * m + k]);
+            }
+        }
+        offset += m * n;
+    }
+}
+
+/// Temporary sampling state. Discarding this value leaves the trainer untouched.
+pub struct DeviceRollout<'a> {
+    trainer: Option<&'a mut Ppo>,
+    rng: Rng,
+    std: f64,
+    d: usize,
+    n: usize,
+    h: usize,
+    params: Vec<f64>,
+}
+impl<'a> DeviceRollout<'a> {
+    pub fn prepare(
+        c: crate::tracking::Controller<'a>,
+        task: &crate::tracking::Task,
+        n: usize,
+        d: usize,
+    ) -> Result<Self> {
+        task.validate(n, d)?;
+        if d > 12 {
+            return Err("CUDA tracking supports up to 12 joints");
+        }
+        let h = task.horizon;
+        let mut params = Vec::new();
+        let (trainer, mut rng, std) = match c {
+            crate::tracking::Controller::Train(p, std) => {
+                if !p.ready(n, d, h) || !(1e-4..=10.).contains(&std) {
+                    return Err("invalid CUDA trainer or noise");
+                }
+                pack_net(&mut params, &p.learner.actor.0);
+                pack_net(&mut params, &p.learner.critic);
+                let rng = p.learner.rng.clone();
+                (Some(p), rng, std)
+            }
+            crate::tracking::Controller::Eval(p) => {
+                if p.dof() != d {
+                    return Err("policy shape");
+                }
+                pack_net(&mut params, &p.0);
+                (None, Rng(0), 0.)
+            }
+        };
+        params.extend_from_slice(&task.center);
+        params.extend_from_slice(&task.scale);
+        params.extend(task.goals.iter().map(|&x| x as f64));
+        if let Some((gain, bias)) = &task.drive {
+            params.extend_from_slice(gain);
+            params.extend_from_slice(bias);
+        } else {
+            params.resize(params.len() + n * d, 1.);
+            params.resize(params.len() + n * d, 0.);
+        }
+        if trainer.is_some() {
+            params.extend((0..n * d * h).map(|_| rng.normal()));
+        }
+        Ok(Self {
+            trainer,
+            rng,
+            std,
+            d,
+            n,
+            h,
+            params,
+        })
+    }
+    pub fn params(&self) -> &[f64] {
+        &self.params
+    }
+    pub fn std(&self) -> f64 {
+        self.std
+    }
+    pub fn history_len(&self) -> usize {
+        (self.h + 1) * self.n * (5 * self.d + 3)
+    }
+    pub fn finish(self, history: &[f64]) -> Result<crate::tracking::Summary> {
+        if history.len() != self.history_len() || !valid(history) {
+            return Err(
+                "invalid CUDA rollout: nonfinite policy, unstable state or contact overflow",
+            );
+        }
+        let (n, d, h) = (self.n, self.d, self.h);
+        let mut b = Buffer {
+            std: self.std,
+            ..Default::default()
+        };
+        let mut summary = crate::tracking::Summary {
+            mean_reward: 0.,
+            tail: Vec::with_capacity(n * 5),
+            positions: Vec::with_capacity(n * d),
+        };
+        for (i, row) in history.chunks_exact(5 * d + 3).enumerate() {
+            let t = i / n;
+            if t < h && self.trainer.is_some() {
+                let mu = &row[3 * d..4 * d];
+                let z = &row[4 * d..5 * d];
+                b.obs.extend_from_slice(&row[..3 * d]);
+                b.z.extend_from_slice(z);
+                let lp = logp(z, mu, self.std);
+                if !lp.is_finite() {
+                    return Err("nonfinite likelihood");
+                }
+                b.old.push(lp);
+                b.values.push(row[5 * d]);
+            }
+            if t > 0 {
+                let reward = row[5 * d + 1];
+                summary.mean_reward += reward / (n * h) as f64;
+                if self.trainer.is_some() {
+                    b.rewards.push(reward);
+                }
+            }
+            if t > h - 5 {
+                summary.tail.push(row[5 * d + 2] as u8);
+            }
+            if t == h {
+                summary.positions.extend_from_slice(&row[..d]);
+            }
+        }
+        if let Some(p) = self.trainer {
+            p.buf = b;
+            p.learner.rng = self.rng;
+        }
+        Ok(summary)
+    }
+}
+
+#[cfg(test)]
+mod device_tests {
+    use super::*;
+    use crate::tracking::{Controller, Task};
+    fn task() -> Task {
+        Task {
+            center: vec![0.],
+            scale: vec![1.],
+            goals: vec![0.3],
+            drive: None,
+            steps: 2,
+            horizon: 5,
+        }
+    }
+    #[test]
+    fn failed_import_does_not_consume_noise() {
+        let mut p = Ppo::new(1, 1, 5, 42).unwrap();
+        let a = DeviceRollout::prepare(Controller::Train(&mut p, 0.3), &task(), 1, 1).unwrap();
+        let input = a.params().to_vec();
+        let mut invalid = vec![0.; a.history_len()];
+        invalid[3] = f64::NAN;
+        assert!(a.finish(&invalid).is_err());
+        assert!(p.update(0.003).is_err());
+        let retry = DeviceRollout::prepare(Controller::Train(&mut p, 0.3), &task(), 1, 1).unwrap();
+        assert_eq!(retry.params(), input);
+        assert!(retry.finish(&[0.]).is_err());
+    }
+    #[test]
+    fn reward_alignment_and_tail() {
+        let mut p = Ppo::new(1, 1, 5, 42).unwrap();
+        let plan = DeviceRollout::prepare(Controller::Train(&mut p, 0.3), &task(), 1, 1).unwrap();
+        let mut data = vec![0.; plan.history_len()];
+        for (i, row) in data.chunks_exact_mut(8).enumerate() {
+            row[0] = i as f64;
+            row[6] = -(i as f64);
+            row[7] = (i % 2) as f64;
+        }
+        let r = plan.finish(&data).unwrap();
+        assert_eq!(p.buf.rewards, [-1., -2., -3., -4., -5.]);
+        assert_eq!(r.tail, [1, 0, 1, 0, 1]);
+        assert_eq!(r.positions, [5.]);
+        assert_eq!(r.mean_reward, -3.);
+        assert_eq!(p.buf.obs.len(), 15);
+        assert_eq!(p.buf.obs[12], 4.);
+    }
+}

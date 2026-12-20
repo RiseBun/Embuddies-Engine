@@ -109,3 +109,61 @@ pub fn tracking_rollout(
     }
     Err(PyValueError::new_err("unsupported tracking batch"))
 }
+
+type GpuReport = (f64, Vec<u8>, Vec<f64>, usize, usize, Vec<f64>);
+#[pyfunction]
+#[pyo3(signature = (batch,controller,center,scale,goals,steps,horizon,std,drive=None,audit=false))]
+#[allow(clippy::too_many_arguments)]
+pub fn actor_rollout(
+    py: Python<'_>,
+    batch: &Bound<'_, PyAny>,
+    controller: &Bound<'_, PyAny>,
+    center: Vec<f64>,
+    scale: Vec<f64>,
+    goals: Vec<f32>,
+    steps: usize,
+    horizon: usize,
+    std: f64,
+    drive: Option<(Vec<f64>, Vec<f64>)>,
+    audit: bool,
+) -> PyResult<GpuReport> {
+    use emb_agent::tracking::Controller;
+    let task = Task {
+        center,
+        scale,
+        goals,
+        steps,
+        horizon,
+        drive,
+    };
+    let mut trainer;
+    let policy;
+    let c = if controller.is_instance_of::<RustPpo>() {
+        trainer = controller.extract::<PyRefMut<'_, RustPpo>>()?;
+        Controller::Train(&mut trainer.0, std)
+    } else {
+        policy = controller.extract::<PyRef<'_, RustPolicy>>()?;
+        Controller::Eval(&policy.0)
+    };
+    macro_rules! run {
+        ($ty:ty) => {{
+            let mut data = batch.extract::<PyRefMut<'_, $ty>>()?;
+            let b = &mut *data;
+            py.allow_threads(|| b.actor(c, &task, audit))
+        }};
+    }
+    let r = if batch.is_instance_of::<crate::cuda::CudaBatch>() {
+        run!(crate::cuda::CudaBatch)
+    } else {
+        run!(crate::cuda::CudaContacts)
+    }
+    .map_err(PyValueError::new_err)?;
+    Ok((
+        r.summary.mean_reward,
+        r.summary.tail,
+        r.summary.positions,
+        r.upload,
+        r.download,
+        r.history,
+    ))
+}

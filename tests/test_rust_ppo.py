@@ -45,3 +45,10 @@ class NativePpo(unittest.TestCase):
             self.assertEqual(len(result["curriculum"]["history"]),2)
             with self.assertRaises(ValueError):
                 run(Path(root)/"train",updates=1)
+
+    def test_gpu_policy_needs_gpu_physics(self):
+        with tempfile.TemporaryDirectory() as root:
+            for flags in ({},dict(cuda_physics=True,host_exchange=True)):
+                with self.assertRaisesRegex(ValueError,"CUDA policy"):
+                    run(Path(root)/"invalid",device="cuda",**flags)
+            self.assertFalse((Path(root)/"invalid").exists())
