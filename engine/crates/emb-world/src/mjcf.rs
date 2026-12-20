@@ -13,7 +13,7 @@ type V = [f64; 3];
 type Q = [f64; 4];
 const Z: V = [0.; 3];
 const ID: Q = [1., 0., 0., 0.];
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Node {
     tag: String,
     a: Attr,
@@ -120,7 +120,12 @@ fn frame(a: &Attr, angle: f64) -> R<Frame> {
     } else if a.contains_key("euler") {
         let mut q = ID;
         for (i, v) in arr(a, "euler", Z)?.into_iter().enumerate() {
-            let (s, c) = (angle * v * 0.5).sin_cos();
+            let r = if angle == 1. {
+                v
+            } else {
+                v / 180. * std::f64::consts::PI
+            };
+            let (s, c) = (r * 0.5).sin_cos();
             let mut p = [c, 0., 0., 0.];
             p[i + 1] = s;
             q = mul(q, p)
@@ -129,7 +134,12 @@ fn frame(a: &Attr, angle: f64) -> R<Frame> {
     } else if a.contains_key("zaxis") {
         align(arr(a, "zaxis", Z)?)?
     } else {
-        unit(arr(a, "quat", ID)?)?
+        let q = arr(a, "quat", ID)?;
+        if (norm(q) - 1.).abs() <= 1e-14 {
+            q
+        } else {
+            unit(q)?
+        }
     };
     Ok(Frame(arr(a, "pos", Z)?, q))
 }
@@ -1137,6 +1147,12 @@ pub fn from_upload(xml: &str, files: &HashMap<String, &[u8]>) -> R<String> {
     })
 }
 pub fn from_file(path: &Path) -> R<String> {
+    with_local_files(path, compile)
+}
+fn with_local_files<T>(
+    path: &Path,
+    compile: impl FnOnce(&str, &dyn Fn(&str) -> R<Vec<u8>>) -> R<T>,
+) -> R<T> {
     let file = path.canonicalize().map_err(|e| e.to_string())?;
     let root = file.parent().ok_or("invalid MJCF path")?;
     if fs::metadata(&file).map_err(|e| e.to_string())?.len() > 4 * 1024 * 1024 {
@@ -1607,4 +1623,4 @@ fn mesh_asset(a: &Attr, files: &mut Files<'_>, dir: &str) -> R<(String, Value)> 
 }
 
 mod core2;
-pub use core2::compile_core2;
+pub use core2::{compile_core2, compile_core2_file};

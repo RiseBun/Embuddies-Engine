@@ -65,3 +65,10 @@ Upstream files and Git blob IDs:
 
 The standalone executable includes this notice and the upstream license.
 Use emb --licenses to print them. See licenses/MuJoCo-3.3.1.txt in source.
+
+Core 2 also adapts parts of MuJoCo 3.3.1 xml_native_reader.cc,
+user_objects.cc, user_util.cc, engine_collision_box.c,
+engine_collision_driver.c, engine_util_misc.c and engine_core_smooth.c
+for defaults, replication, inertia, contact manifolds and transmissions.
+Copyright 2021 DeepMind Technologies Limited. Apache-2.0, modified Rust
+implementation. See licenses/MuJoCo-3.3.1.txt.

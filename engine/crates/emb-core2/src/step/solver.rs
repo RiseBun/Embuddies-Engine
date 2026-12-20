@@ -99,16 +99,27 @@ impl System<'_> {
                 .collect();
             let mut h = newton.then(|| mass.to_vec());
             let l = self.forces(&z, h.as_deref_mut());
+            // Include accumulation roundoff when opposed constraint
+            // forces nearly cancel (e.g. simultaneous bilateral limits).
+            let mut absolute = vec![0.; n];
             let mut constraint = vec![0.; n];
             for (j, f) in self.j.iter().zip(l) {
-                for (v, a) in constraint.iter_mut().zip(j) {
+                for ((v, sum), a) in constraint.iter_mut().zip(&mut absolute).zip(j) {
+                    *sum += (a * f).abs();
                     *v += a * f
                 }
             }
             let dx: Vec<_> = x.iter().zip(smooth).map(|(a, b)| a - b).collect();
             let base: Vec<_> = mass.iter().map(|row| dot(row, &dx)).collect();
             let g: Vec<_> = base.iter().zip(&constraint).map(|(a, b)| a - b).collect();
-            if dot(&g, &g).sqrt() <= 1e-12 * (1. + dot(&constraint, &constraint).sqrt()) {
+            let residual = dot(&g, &g).sqrt();
+            let tol = 1e-12 * (1. + dot(&constraint, &constraint).sqrt());
+            // Near-singular contacts can have huge multipliers. Do not
+            // accept roundoff cancellation if acceleration is unresolved.
+            if residual <= tol
+                || (residual <= tol + 8. * f64::EPSILON * dot(&absolute, &absolute).sqrt()
+                    && factor.solve(g.clone())?.iter().all(|a| a.abs() < 1e-10))
+            {
                 return Ok(constraint);
             }
             let pre = if let Some(h) = h {

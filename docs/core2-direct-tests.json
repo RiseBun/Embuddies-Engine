@@ -1,47 +1,47 @@
 {
   "benchmark/testdata/flag.xml": [
     "unsupported",
-    "unsupported MJCF attribute autolimits"
+    "unsupported asset skin"
   ],
   "benchmark/testdata/humanoid200.xml": [
     "unsupported",
-    "velocity capacity"
+    "duplicate default class"
   ],
   "benchmark/testdata/humanoid_body.xml": [
     "unsupported",
-    "unsupported Core 2 section asset"
+    "unsupported MJCF attribute solimp"
   ],
   "benchmark/testdata/inertia.xml": [
     "unsupported",
-    "unsupported Core 2 section visual"
+    "unsupported MJCF attribute solimp"
   ],
   "engine/testdata/actuation/actearly.xml": [
     "unsupported",
-    "unsupported MJCF attribute autolimits"
+    "unsupported MJCF attribute density"
   ],
   "engine/testdata/actuation/activation.xml": [
     "unsupported",
-    "unsupported MJCF attribute autolimits"
+    "unsupported MJCF attribute density"
   ],
   "engine/testdata/actuation/actuator_group_disable.xml": [
     "unsupported",
-    "unsupported Core 2 section visual"
+    "unsupported default intvelocity"
   ],
   "engine/testdata/actuation/damper.xml": [
     "unsupported",
-    "unsupported MJCF attribute autolimits"
+    "unsupported actuator"
   ],
   "engine/testdata/actuation/dampratio.xml": [
     "unsupported",
-    "unsupported Core 2 section visual"
+    "unsupported MJCF attribute dampratio"
   ],
   "engine/testdata/actuation/joint_force_clamp.xml": [
     "unsupported",
-    "unsupported MJCF attribute autolimits"
+    "unsupported MJCF attribute actuatorfrcrange"
   ],
   "engine/testdata/actuation/refsite.xml": [
     "unsupported",
-    "unsupported MJCF attribute autolimits"
+    "unsupported fromto"
   ],
   "engine/testdata/actuation/refsite_free.xml": [
     "unsupported",
@@ -53,35 +53,35 @@
   ],
   "engine/testdata/actuation/tendon_dampratio.xml": [
     "unsupported",
-    "unsupported Core 2 section visual"
+    "unsupported compiler or option child"
   ],
   "engine/testdata/actuation/tendon_force_clamp.xml": [
     "unsupported",
-    "only sphere and world plane collisions are supported in packed XML"
+    "missing joint"
   ],
   "engine/testdata/armature_equivalence.xml": [
     "unsupported",
-    "unsupported Core 2 section visual"
+    "positive solid mass required"
   ],
   "engine/testdata/catenary.xml": [
     "unsupported",
-    "unsupported Core 2 section visual"
+    "unsupported actuator"
   ],
   "engine/testdata/collision_box/boxbox_bad0.xml": [
     "unsupported",
-    "unsupported Core 2 section default"
+    "unsupported Core 2 section contact"
   ],
   "engine/testdata/collision_box/boxbox_bad1.xml": [
     "unsupported",
-    "unsupported Core 2 section statistic"
+    "overlapping bounds require unsupported narrow phase"
   ],
   "engine/testdata/collision_box/boxbox_deep.xml": [
-    "unsupported",
-    "only sphere and world plane collisions are supported in packed XML"
+    "pass",
+    "1.8409437220800247e-13"
   ],
   "engine/testdata/collision_box/boxbox_duplicate.xml": [
-    "unsupported",
-    "only sphere and world plane collisions are supported in packed XML"
+    "pass",
+    "3.2028416377394286e-15"
   ],
   "engine/testdata/collision_convex/capsule_mesh.xml": [
     "unsupported",
@@ -93,11 +93,11 @@
   ],
   "engine/testdata/collision_convex/dice.xml": [
     "unsupported",
-    "velocity capacity"
+    "triangle count"
   ],
   "engine/testdata/collision_convex/dice_boxmesh.xml": [
     "unsupported",
-    "velocity capacity"
+    "unsupported compiler or option child"
   ],
   "engine/testdata/collision_convex/edge_edge.xml": [
     "unsupported",
@@ -105,11 +105,11 @@
   ],
   "engine/testdata/collision_convex/frameless_contact.xml": [
     "unsupported",
-    "only sphere and world plane collisions are supported in packed XML"
+    "overlapping bounds require unsupported narrow phase"
   ],
   "engine/testdata/collision_convex/frameless_contact_hfield.xml": [
     "unsupported",
-    "unsupported Core 2 section asset"
+    "unsupported asset hfield"
   ],
   "engine/testdata/collision_convex/long_box.xml": [
     "unsupported",
@@ -121,23 +121,23 @@
   ],
   "engine/testdata/collision_convex/perf/box.xml": [
     "unsupported",
-    "velocity capacity"
+    "unsupported compiler or option child"
   ],
   "engine/testdata/collision_convex/perf/boxmesh.xml": [
     "unsupported",
-    "velocity capacity"
+    "unsupported compiler or option child"
   ],
   "engine/testdata/collision_convex/perf/ellipsoid.xml": [
     "unsupported",
-    "velocity capacity"
+    "unsupported MJCF attribute iterations"
   ],
   "engine/testdata/collision_convex/perf/mixed.xml": [
     "unsupported",
-    "velocity capacity"
+    "unsupported asset hfield"
   ],
   "engine/testdata/collision_convex/perf/spheremesh.xml": [
     "unsupported",
-    "velocity capacity"
+    "collision hull exceeds 512 vertices; simplify the asset"
   ],
   "engine/testdata/collision_convex/stacked_boxes.xml": [
     "unsupported",
@@ -145,23 +145,23 @@
   ],
   "engine/testdata/collision_driver/humanoid.xml": [
     "unsupported",
-    "unsupported Core 2 section visual"
+    "unsupported Core 2 section contact"
   ],
   "engine/testdata/collision_driver/midphase.xml": [
     "unsupported",
-    "Core 2 inline XML cannot read external files"
+    "unsupported Core 2 section contact"
   ],
   "engine/testdata/collision_driver/planks.xml": [
-    "unsupported",
-    "unsupported Core 2 section default"
+    "nonconverged",
+    "primal constraint solve did not converge"
   ],
   "engine/testdata/collision_primitive/sphere_cylinder.xml": [
     "unsupported",
-    "unsupported Core 2 section statistic"
+    "unsupported compiler or option child"
   ],
   "engine/testdata/collision_primitive/spheres_cylinders.xml": [
     "unsupported",
-    "unsupported Core 2 section statistic"
+    "unsupported MJCF attribute tolerance"
   ],
   "engine/testdata/collisions.xml": [
     "unsupported",
@@ -169,7 +169,7 @@
   ],
   "engine/testdata/connect.xml": [
     "unsupported",
-    "unsupported compiler or option child"
+    "unsupported fromto"
   ],
   "engine/testdata/core_constraint/dofless_contact.xml": [
     "static",
@@ -188,80 +188,80 @@
     "zero DOFs"
   ],
   "engine/testdata/core_constraint/dofless_weld.xml": [
-    "unsupported",
-    "unsupported Core 2 section equality"
+    "pass",
+    "4.1345707761302864e-12"
   ],
   "engine/testdata/core_constraint/joint_limited_bilateral_margin.xml": [
     "pass",
-    "3.2468437660693183e-12"
+    "1.6351503484557384e-14"
   ],
   "engine/testdata/core_constraint/soft_weld.xml": [
     "unsupported",
-    "unsupported Core 2 section statistic"
+    "solimp needs 5 values"
   ],
   "engine/testdata/core_constraint/tendon_limited_bilateral_margin.xml": [
     "unsupported",
-    "expected body"
+    "expected fixed tendon with joint coefficients"
   ],
   "engine/testdata/core_smooth/rne_post/connect/force_free.xml": [
     "unsupported",
-    "unsupported Core 2 section default"
+    "expected hinge or slide"
   ],
   "engine/testdata/core_smooth/rne_post/connect/force_slide.xml": [
     "unsupported",
-    "unsupported Core 2 section default"
+    "missing joint"
   ],
   "engine/testdata/core_smooth/rne_post/connect/force_slide_rotated.xml": [
     "unsupported",
-    "unsupported Core 2 section default"
+    "missing joint"
   ],
   "engine/testdata/core_smooth/rne_post/connect/multiple_constraints.xml": [
     "unsupported",
-    "unsupported Core 2 section default"
+    "expected hinge or slide"
   ],
   "engine/testdata/core_smooth/rne_post/connect/torque_free.xml": [
     "unsupported",
-    "unsupported Core 2 section default"
+    "missing joint"
   ],
   "engine/testdata/core_smooth/rne_post/weld/force_free.xml": [
     "unsupported",
-    "unsupported Core 2 section default"
+    "expected hinge or slide"
   ],
   "engine/testdata/core_smooth/rne_post/weld/force_free_rotated.xml": [
     "unsupported",
-    "unsupported Core 2 section default"
+    "expected hinge or slide"
   ],
   "engine/testdata/core_smooth/rne_post/weld/force_torque_free.xml": [
     "unsupported",
-    "unsupported Core 2 section default"
+    "expected hinge or slide"
   ],
   "engine/testdata/core_smooth/rne_post/weld/force_torque_free_rotated.xml": [
     "unsupported",
-    "unsupported Core 2 section default"
+    "expected hinge or slide"
   ],
   "engine/testdata/core_smooth/rne_post/weld/force_torque_free_rotated_tendon.xml": [
     "unsupported",
-    "unsupported Core 2 section default"
+    "expected hinge or slide"
   ],
   "engine/testdata/core_smooth/rne_post/weld/tfratio0_force_free.xml": [
     "unsupported",
-    "unsupported Core 2 section default"
+    "expected hinge or slide"
   ],
   "engine/testdata/core_smooth/rne_post/weld/tfratio0_force_slide.xml": [
     "unsupported",
-    "unsupported Core 2 section default"
+    "missing joint"
   ],
   "engine/testdata/core_smooth/rne_post/weld/tfratio0_force_slide_rotated.xml": [
     "unsupported",
-    "unsupported Core 2 section default"
+    "missing joint"
   ],
   "engine/testdata/core_smooth/rne_post/weld/tfratio0_multiple_constraints.xml": [
     "unsupported",
-    "unsupported Core 2 section default"
+    "expected hinge or slide"
   ],
   "engine/testdata/core_smooth/rne_post/weld/tfratio0_torque_free.xml": [
     "unsupported",
-    "unsupported Core 2 section default"
+    "missing joint"
   ],
   "engine/testdata/core_smooth/ten_armature_0.xml": [
     "unsupported",
@@ -269,7 +269,7 @@
   ],
   "engine/testdata/core_smooth/ten_armature_0_compare.xml": [
     "unsupported",
-    "unsupported Core 2 section asset"
+    "unsupported asset model"
   ],
   "engine/testdata/core_smooth/ten_armature_0_equiv.xml": [
     "unsupported",
@@ -281,7 +281,7 @@
   ],
   "engine/testdata/core_smooth/ten_armature_1_compare.xml": [
     "unsupported",
-    "unsupported Core 2 section visual"
+    "unsupported asset model"
   ],
   "engine/testdata/core_smooth/ten_armature_1_equiv.xml": [
     "unsupported",
@@ -321,27 +321,27 @@
   ],
   "engine/testdata/core_smooth/tendon_wrap_cylinder.xml": [
     "unsupported",
-    "unsupported Core 2 section default"
+    "expected fixed tendon with joint coefficients"
   ],
   "engine/testdata/core_smooth/tendon_wrap_sphere.xml": [
     "unsupported",
-    "unsupported Core 2 section default"
+    "expected fixed tendon with joint coefficients"
   ],
   "engine/testdata/derivative/damped_actuators.xml": [
     "unsupported",
-    "only sphere and world plane collisions are supported in packed XML"
+    "unsupported actuator"
   ],
   "engine/testdata/derivative/damped_pendulum.xml": [
     "unsupported",
-    "unsupported Core 2 section default"
+    "unsupported fromto"
   ],
   "engine/testdata/derivative/energy_conserving_pendulum.xml": [
     "unsupported",
-    "unsupported compiler or option child"
+    "unsupported fromto"
   ],
   "engine/testdata/derivative/linear.xml": [
     "unsupported",
-    "unsupported Core 2 section default"
+    "unsupported compiler or option child"
   ],
   "engine/testdata/derivative/tumbling_thin_object.xml": [
     "unsupported",
@@ -357,27 +357,27 @@
   ],
   "engine/testdata/equality_site.xml": [
     "unsupported",
-    "unsupported compiler or option child"
+    "unsupported fromto"
   ],
   "engine/testdata/equality_site_body_compare.xml": [
     "unsupported",
-    "unsupported compiler or option child"
+    "unsupported fromto"
   ],
   "engine/testdata/frame.xml": [
     "unsupported",
-    "unsupported Core 2 section default"
+    "unsupported framed element"
   ],
   "engine/testdata/hammock/hammock.xml": [
     "unsupported",
-    "unsupported MJCF attribute iterations"
+    "unsupported asset model"
   ],
   "engine/testdata/hammock/humanoid_body.xml": [
     "unsupported",
-    "unsupported Core 2 section asset"
+    "unsupported MJCF attribute solimp"
   ],
   "engine/testdata/inertia.xml": [
     "unsupported",
-    "unsupported Core 2 section default"
+    "unsupported MJCF attribute align"
   ],
   "engine/testdata/island/abacus.xml": [
     "unsupported",
@@ -401,11 +401,11 @@
   ],
   "engine/testdata/select.xml": [
     "unsupported",
-    "unsupported Core 2 section visual"
+    "unsupported MJCF attribute mocap"
   ],
   "engine/testdata/sensor/camprojection.xml": [
     "unsupported",
-    "unsupported Core 2 section default"
+    "missing joint"
   ],
   "engine/testdata/sensor/fromto_body_body.xml": [
     "unsupported",
@@ -413,31 +413,31 @@
   ],
   "engine/testdata/sensor/fromto_capsule_ellipsoid.xml": [
     "unsupported",
-    "unsupported Core 2 section visual"
+    "unsupported compiler or option child"
   ],
   "engine/testdata/sensor/fromto_convex.xml": [
     "unsupported",
-    "unsupported compiler or option child"
+    "unsupported asset hfield"
   ],
   "engine/testdata/sensor/fromto_primitive.xml": [
     "unsupported",
-    "unsupported Core 2 section asset"
+    "missing size"
   ],
   "engine/testdata/skingroup.xml": [
     "unsupported",
-    "unsupported Core 2 section asset"
+    "unsupported asset skin"
   ],
   "engine/testdata/spin_recoil.xml": [
     "unsupported",
-    "unsupported MJCF attribute cone"
+    "unsupported default pair"
   ],
   "engine/testdata/tendon_springlength.xml": [
     "unsupported",
     "unsupported compiler or option child"
   ],
   "engine/testdata/vis_interact/boxes.xml": [
-    "unsupported",
-    "expected body"
+    "pass",
+    "6.328271240363392e-15"
   ],
   "engine/testdata/vis_visualize/frustum.xml": [
     "static",
@@ -445,11 +445,11 @@
   ],
   "engine/testdata/vis_visualize/orthographic.xml": [
     "unsupported",
-    "unsupported Core 2 section visual"
+    "unsupported default camera"
   ],
   "engine/testdata/weld.xml": [
     "unsupported",
-    "unsupported compiler or option child"
+    "unsupported fromto"
   ],
   "experimental/usd/plugins/mjcf/testdata/materials.xml": [
     "static",
@@ -465,15 +465,15 @@
   ],
   "testdata/flex.xml": [
     "unsupported",
-    "unsupported Core 2 section asset"
+    "unexpected nested MJCF element"
   ],
   "testdata/model.xml": [
     "unsupported",
-    "unsupported compiler or option child"
+    "unsupported asset hfield"
   ],
   "user/testdata/auto_limits.xml": [
     "unsupported",
-    "unsupported MJCF attribute autolimits"
+    "unsupported MJCF attribute user"
   ],
   "user/testdata/capsule_inertia.xml": [
     "static",
@@ -485,39 +485,39 @@
   ],
   "user/testdata/cube_22_ascii_surf_gmshApp.xml": [
     "unsupported",
-    "unsupported MJCF attribute solver"
+    "expected body"
   ],
   "user/testdata/cube_22_ascii_vol_gmshApp.xml": [
     "unsupported",
-    "unsupported MJCF attribute solver"
+    "expected body"
   ],
   "user/testdata/cube_22_ascii_vol_gmshApp_missing_dim.xml": [
     "unsupported",
-    "unsupported MJCF attribute solver"
+    "expected body"
   ],
   "user/testdata/cube_22_binary_surf_gmshApp.xml": [
     "unsupported",
-    "unsupported MJCF attribute solver"
+    "expected body"
   ],
   "user/testdata/cube_22_binary_vol_gmshApp.xml": [
     "unsupported",
-    "unsupported MJCF attribute solver"
+    "expected body"
   ],
   "user/testdata/cube_41_ascii_surf_gmshApp.xml": [
     "unsupported",
-    "unsupported MJCF attribute solver"
+    "expected body"
   ],
   "user/testdata/cube_41_ascii_vol_gmshApp.xml": [
     "unsupported",
-    "unsupported MJCF attribute solver"
+    "expected body"
   ],
   "user/testdata/cube_41_binary_surf_gmshApp.xml": [
     "unsupported",
-    "unsupported MJCF attribute solver"
+    "expected body"
   ],
   "user/testdata/cube_41_binary_vol_gmshApp.xml": [
     "unsupported",
-    "unsupported MJCF attribute solver"
+    "expected body"
   ],
   "user/testdata/cube_skin.xml": [
     "static",
@@ -560,8 +560,8 @@
     "zero DOFs"
   ],
   "user/testdata/frame1.xml": [
-    "unsupported",
-    "expected body"
+    "nonconverged",
+    "primal constraint solve did not converge"
   ],
   "user/testdata/frame2.xml": [
     "static",
@@ -613,7 +613,7 @@
   ],
   "user/testdata/malformed_cube_22_ascii_missing_num_elements.xml": [
     "unsupported",
-    "unsupported MJCF attribute solver"
+    "expected body"
   ],
   "user/testdata/malformed_cube_22_ascii_missing_num_nodes.xml": [
     "reference_load_error",
@@ -621,7 +621,7 @@
   ],
   "user/testdata/malformed_cube_41_ascii_mismatch_between_max_nodes_and_nodes_in_block.xml": [
     "unsupported",
-    "unsupported MJCF attribute solver"
+    "expected body"
   ],
   "user/testdata/malformed_cube_41_ascii_missing_element.xml": [
     "reference_load_error",
@@ -657,19 +657,19 @@
   ],
   "user/testdata/rigid_flex.xml": [
     "unsupported",
-    "unsupported Core 2 section asset"
+    "open or inverted mesh"
   ],
   "user/testdata/robot_arm.xml": [
     "unsupported",
-    "unsupported Core 2 section default"
+    "unsupported Core 2 section contact"
   ],
   "user/testdata/shark_22_ascii_vol_fTetWild.xml": [
     "unsupported",
-    "velocity capacity"
+    "expected body"
   ],
   "user/testdata/shark_22_binary_vol_fTetWild.xml": [
     "unsupported",
-    "velocity capacity"
+    "expected body"
   ],
   "user/testdata/textured_torus.xml": [
     "static",
@@ -677,7 +677,7 @@
   ],
   "user/testdata/textured_torus_flex.xml": [
     "unsupported",
-    "velocity capacity"
+    "expected body"
   ],
   "user/testdata/torus.xml": [
     "static",

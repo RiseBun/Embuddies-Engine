@@ -50,6 +50,14 @@ impl Pair {
                 && !matches!(self.shape, Some(Shape::Hull { .. }))
             || self.orientation.is_some_and(|q| !valid_q(q))
             || match self.shape {
+                Some(Shape::Boxes { first, second, qa }) => {
+                    self.normal.is_some()
+                        || !valid_q(qa)
+                        || first.iter().chain(&second).any(|x| *x <= 0.)
+                }
+                Some(Shape::Segments { ha, hb, qa, .. }) => {
+                    self.normal.is_some() || ha < 0. || hb < 0. || !valid_q(qa) || self.rb <= 0.
+                }
                 Some(Shape::Hull {
                     ref vertices,
                     ref other,
@@ -164,6 +172,9 @@ impl Model {
                     });
                     target.push(-damp * dot(&j, v) - if tangent { 0. } else { k * gap });
                     reg.push(if tangent { r / p.impratio } else { r });
+                    if rows.len() >= 16384 || (rows.len() + 1) * v.len() > 8 * 1024 * 1024 {
+                        return Err("constraint workspace limit");
+                    }
                     rows.push(j);
                 }
             }
@@ -173,7 +184,7 @@ impl Model {
         if n == 0 {
             return Ok((count, result));
         }
-        if n > 1024 {
+        if n > 1024 && self.m.solver == solver::Solver::Pgs || n > 16384 {
             return Err("dense contact capacity");
         }
         let factor = ld::Factor::new(&self.parent, mass)?;
@@ -232,6 +243,17 @@ impl Model {
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Shape {
+    Boxes {
+        first: V,
+        second: V,
+        qa: Q,
+    },
+    Segments {
+        ha: f64,
+        hb: f64,
+        qa: Q,
+        exact: bool,
+    },
     Hull {
         vertices: Vec<V>,
         other: Option<Vec<V>>,
@@ -264,12 +286,108 @@ impl Pair {
             ..
         }) = self.shape
         {
+            let delta = sub(b, a);
+            if self.ra > 0.
+                && self.rb > 0.
+                && dot(&delta, &delta) > (self.ra + self.rb).powi(2)
+                && vertices
+                    .iter()
+                    .all(|v| dot(v, v) <= self.rb * self.rb + 1e-14)
+                && other.iter().all(|v| dot(v, v) <= self.ra * self.ra + 1e-14)
+            {
+                return Ok(vec![]);
+            }
             let x: Vec<_> = other.iter().map(|&v| add(a, rot(f.q[self.a], v))).collect();
             let y: Vec<_> = vertices.iter().map(|&v| add(b, rot(u, v))).collect();
             return convex::collide(&x, &y);
         }
         let mut axis = rot(u, unit(2));
         let mut out = Vec::new();
+        if let Some(Shape::Boxes { first, second, qa }) = self.shape {
+            // engine_collision_driver.c box-box postfilter and mju_outsideBox.
+            let qa = mul(f.q[self.a], qa);
+            let mut contacts = boxes(a, b, qa, u, first, second);
+            contacts.retain(|h| {
+                let outside = |p: V, q: Q, e: V| {
+                    let v = rot(conj(q), sub(h.point, p));
+                    if (0..3).any(|i| v[i].abs() > e[i] * 1.01) {
+                        1
+                    } else if (0..3).all(|i| v[i].abs() < e[i] / 1.01) {
+                        -1
+                    } else {
+                        0
+                    }
+                };
+                outside(a, qa, first) + outside(b, u, second) <= 0
+            });
+            for i in (0..contacts.len()).rev() {
+                if contacts[i + 1..]
+                    .iter()
+                    .any(|x| x.point == contacts[i].point)
+                {
+                    contacts.remove(i);
+                }
+            }
+            return Ok(contacts);
+        }
+        if let Some(Shape::Segments { ha, hb, qa, exact }) = self.shape {
+            // Closest points of two finite spine segments. Cylinders are
+            // enclosed by capsules for rejection only, never for contact response.
+            let x = rot(mul(f.q[self.a], qa), unit(2));
+            let y = axis;
+            let r = sub(b, a);
+            let dx = dot(&r, &x);
+            let dy = dot(&r, &y);
+            let xy = dot(&x, &y);
+            let det = 1. - xy * xy;
+            let mut candidates = vec![];
+            if det > 1e-14 {
+                let s = (dx - xy * dy) / det;
+                let t = xy * s - dy;
+                if s.abs() <= ha && t.abs() <= hb {
+                    candidates.push((s, t));
+                }
+            }
+            for sign in [-1., 1.] {
+                let s = sign * ha;
+                let t = sign * hb;
+                candidates.push((s, (xy * s - dy).clamp(-hb, hb)));
+                candidates.push(((dx + xy * t).clamp(-ha, ha), t));
+            }
+            let mut best = f64::INFINITY;
+            for (s, t) in candidates {
+                let start = add(a, scale(x, s));
+                let mut normal = sub(add(b, scale(y, t)), start);
+                let gap = normalize(&mut normal) - self.ra - self.rb;
+                if gap > 0. || gap > best + 1e-12 {
+                    continue;
+                }
+                if !exact {
+                    return Err("overlapping bounds require unsupported narrow phase");
+                }
+                if gap < best - 1e-12 {
+                    out.clear();
+                    best = gap
+                }
+                let point = add(start, scale(normal, self.ra + gap * 0.5));
+                if out
+                    .iter()
+                    .any(|h: &Hit| dot(&sub(point, h.point), &sub(point, h.point)) < 1e-20)
+                {
+                    continue;
+                }
+                if dot(&normal, &normal) < 0.5 {
+                    return Err("degenerate capsule contact");
+                }
+                out.push(Hit {
+                    normal,
+                    gap,
+                    point,
+                    tangent: None,
+                });
+            }
+            return Ok(out);
+        }
         if let Some(local) = self.normal {
             let normal = rot(f.q[self.a], local);
             let mut emit = |x: V, r: f64, tangent: Option<V>| {
@@ -284,6 +402,9 @@ impl Pair {
                 }
             };
             match self.shape {
+                Some(Shape::Boxes { .. } | Shape::Segments { .. }) => {
+                    return Err("invalid plane contact")
+                }
                 None => emit(b, self.rb, None),
                 Some(Shape::Hull {
                     ref vertices,
@@ -318,16 +439,17 @@ impl Pair {
                 }
                 Some(Shape::Box { extent }) => {
                     for i in 0..8 {
-                        let corner = rot(
-                            u,
-                            from_fn(|k| {
-                                if i & (1 << k) == 0 {
-                                    -extent[k]
-                                } else {
-                                    extent[k]
-                                }
-                            }),
-                        );
+                        let local: V = from_fn(|k| {
+                            if i & (1 << k) == 0 {
+                                -extent[k]
+                            } else {
+                                extent[k]
+                            }
+                        });
+                        let mat = box_axes(u);
+                        let corner: V = from_fn(|i| {
+                            mat[0][i] * local[0] + mat[1][i] * local[1] + mat[2][i] * local[2]
+                        });
                         if dot(&normal, &corner) <= 0. {
                             emit(add(b, corner), 0., None)
                         }
@@ -468,6 +590,15 @@ fn gains(imp: [f64; 5], r: [f64; 2], dist: f64, dt: f64) -> (f64, f64, f64) {
     (k * d, b, (1. - d) / d)
 }
 impl Rule {
+    pub(super) fn home(&mut self, m: &[f64], spin: &[f64]) {
+        match &mut self.kind {
+            Kind::Joint { a, b, weight, .. } => *weight = m[*a] + b.map_or(0., |j| m[j]),
+            Kind::Weld {
+                a, b, spin_weight, ..
+            } => *spin_weight = spin[*a] + spin[*b],
+            _ => (),
+        }
+    }
     pub(super) fn limit_joint(&self) -> Option<usize> {
         if let Kind::Limit { joint, .. } = self.kind {
             Some(joint)
@@ -528,7 +659,7 @@ fn conj([w, x, y, z]: Q) -> Q {
     [w, -x, -y, -z]
 }
 impl Model {
-    fn angular(&self, f: &Frames, i: usize) -> Vec<V> {
+    pub(super) fn angular(&self, f: &Frames, i: usize) -> Vec<V> {
         let mut out = vec![[0.; 3]; self.coords.nv];
         let mut k = self.last[i];
         while let Some(j) = k {
@@ -643,4 +774,251 @@ impl Model {
         }
         ne
     }
+}
+
+// engine_collision_box.c mjc_BoxBox, zero margin. Equivalent world-frame
+// projections and polygon clipping instead of permuting the face to +Z.
+fn box_axes([w, x, y, z]: Q) -> [V; 3] {
+    [
+        [
+            w * w + x * x - y * y - z * z,
+            2. * (x * y + w * z),
+            2. * (x * z - w * y),
+        ],
+        [
+            2. * (x * y - w * z),
+            w * w - x * x + y * y - z * z,
+            2. * (y * z + w * x),
+        ],
+        [
+            2. * (x * z + w * y),
+            2. * (y * z - w * x),
+            w * w - x * x - y * y + z * z,
+        ],
+    ]
+}
+fn boxes(a: V, b: V, qa: Q, qb: Q, ea: V, eb: V) -> Vec<Hit> {
+    let delta = sub(b, a);
+    let radius = dot(&ea, &ea).sqrt() + dot(&eb, &eb).sqrt();
+    if dot(&delta, &delta) > radius * radius {
+        return vec![];
+    }
+    let axes = box_axes;
+    let x = axes(qa);
+    let y = axes(qb);
+    let project =
+        |u: [V; 3], size: V, n: V| -> f64 { (0..3).map(|i| size[i] * dot(&u[i], &n).abs()).sum() };
+    let mut depth = f64::INFINITY;
+    let mut normal = [0.; 3];
+    let mut code = 0;
+    for i in 0..15 {
+        let (n, d, overlap) = if i < 6 {
+            let n = if i % 2 == 0 { x[i / 2] } else { y[i / 2] };
+            let d = dot(&delta, &n);
+            let overlap = if i % 2 == 0 {
+                -d.abs() + ea[i / 2] + project(y, eb, n)
+            } else {
+                -d.abs() + eb[i / 2] + project(x, ea, n)
+            };
+            (n, d, overlap)
+        } else {
+            // mjc_BoxBox tests edge axes in the first box's frame. Avoid
+            // subtracting nearly parallel world-space vectors.
+            let j = (i - 6) / 3;
+            let k = (i - 6) % 3;
+            let rel: V = from_fn(|l| dot(&x[l], &y[k]));
+            let mut axis = cross(unit(j), rel);
+            let len = normalize(&mut axis);
+            if len < 1e-15 {
+                continue;
+            }
+            let diff: V = from_fn(|l| dot(&x[l], &delta));
+            let d = dot(&diff, &axis);
+            let mut width = 0.;
+            for l in 0..3 {
+                if l != j {
+                    width += ea[l] * axis[l].abs()
+                }
+            }
+            for l in 0..3 {
+                if l != k {
+                    width += eb[l] * dot(&x[j], &y[3 - l - k]).abs() / len
+                }
+            }
+            let n = from_fn(|l| x[0][l] * axis[0] + x[1][l] * axis[1] + x[2][l] * axis[2]);
+            (n, d, width - d.abs())
+        };
+        if overlap < 0. {
+            return vec![];
+        }
+        if overlap < depth * if i < 6 { 1. } else { 1. - 1e-12 } {
+            depth = overlap;
+            normal = if d < 0. { scale(n, -1.) } else { n };
+            code = i;
+        }
+    }
+    let edge = code >= 6;
+    let swap = !edge && code % 2 == 1;
+    let (p, q, u, v, h, g, n) = if swap {
+        (b, a, y, x, eb, ea, scale(normal, -1.))
+    } else {
+        (a, b, x, y, ea, eb, normal)
+    };
+    let align = |ax: [V; 3]| {
+        (0..3)
+            .max_by(|&i, &j| dot(&ax[i], &n).abs().total_cmp(&dot(&ax[j], &n).abs()))
+            .unwrap()
+    };
+    let i = align(u);
+    let j = align(v);
+    let face = scale(u[i], dot(&u[i], &n).signum());
+    let refpt = add(p, scale(face, h[i]));
+    let center = sub(q, scale(v[j], g[j] * dot(&v[j], &n).signum()));
+    let side = |k: usize| scale(v[k % 3], g[k % 3]);
+    let r = side(j + 1);
+    let t = side(j + 2);
+    let mut poly = vec![
+        add(add(center, r), t),
+        add(sub(center, r), t),
+        sub(sub(center, r), t),
+        sub(add(center, r), t),
+    ];
+    let gap = |z: V| {
+        if edge {
+            dot(&sub(z, refpt), &face) / dot(&face, &n)
+        } else {
+            let mut d = dot(&sub(q, p), &face) - h[i];
+            for k in 0..3 {
+                d += dot(&v[k], &face) * dot(&sub(z, q), &v[k]).clamp(-g[k], g[k])
+            }
+            d
+        }
+    };
+    if !edge {
+        // Face clipping in reference coordinates, preserving the order of
+        // operations in mjc_BoxBox (including the closest vertex).
+        let sign = dot(&face, &u[i]).signum();
+        let (l, r, ax, ay) = match i {
+            0 => (2, 1, scale(u[2], -sign), u[1]),
+            1 => (0, 2, u[0], scale(u[2], -sign)),
+            _ => (0, 1, scale(u[0], sign), u[1]),
+        };
+        let bound = [h[l], h[r]];
+        let local = |d: V| [dot(&ax, &d), dot(&ay, &d), dot(&face, &d)];
+        let mut start = local(sub(q, p));
+        start[2] -= h[i];
+        let mut sides = vec![];
+        for k in 0..3 {
+            let axis = local(v[k]);
+            let d = if axis[2] < 0. { g[k] } else { -g[k] };
+            start = add(start, scale(axis, d));
+            if axis[2].abs() < 0.5 {
+                sides.push(scale(axis, -2. * d))
+            }
+        }
+        let mut lines = vec![];
+        let mut vertices = vec![start];
+        let mut points = vec![];
+        if !sides.is_empty() {
+            lines.push((start, sides[0]));
+            vertices.push(add(start, sides[0]));
+        }
+        if sides.len() == 2 {
+            let (a, b) = (sides[0], sides[1]);
+            lines.extend([(start, b), (add(start, a), b), (add(start, b), a)]);
+            vertices.extend([add(start, b), add(add(start, a), b)]);
+            let det = a[0] * b[1] - b[0] * a[1];
+            if det.abs() > 1e-15 {
+                for sx in [-1., 1.] {
+                    for sy in [-1., 1.] {
+                        let x = sx * bound[0];
+                        let y = sy * bound[1];
+                        let dx = x - start[0];
+                        let dy = y - start[1];
+                        let t = (dx * b[1] - dy * b[0]) / det;
+                        let z = (dy * a[0] - dx * a[1]) / det;
+                        if t > 0. && t < 1. && z > 0. && z < 1. {
+                            points.push([x, y, start[2] + t * a[2] + z * b[2]])
+                        }
+                    }
+                }
+            }
+        }
+        for (base, dir) in lines {
+            for k in 0..2 {
+                if dir[k].abs() > 1e-15 {
+                    for sign in [-1., 1.] {
+                        let t = (sign * bound[k] - base[k]) * (1. / dir[k]);
+                        if (0.0..=1.).contains(&t)
+                            && (base[1 - k] + dir[1 - k] * t).abs() <= bound[1 - k]
+                        {
+                            points.push(add(base, scale(dir, t)))
+                        }
+                    }
+                }
+            }
+        }
+        for (idx, z) in vertices.into_iter().enumerate() {
+            if idx == 0 || z[0].abs() < bound[0] && z[1].abs() < bound[1] {
+                points.push(z)
+            }
+        }
+        return points
+            .into_iter()
+            .filter(|z| z[2] <= 0.)
+            .map(|z| {
+                let gap = z[2] * 0.5;
+                let point = add(
+                    p,
+                    add(
+                        add(scale(ax, z[0]), scale(ay, z[1])),
+                        scale(face, h[i] + gap),
+                    ),
+                );
+                Hit {
+                    normal,
+                    point,
+                    gap,
+                    tangent: None,
+                }
+            })
+            .collect();
+    }
+    for k in 0..3 {
+        if k == i {
+            continue;
+        }
+        for sign in [-1., 1.] {
+            let plane = |z: V| sign * dot(&sub(sub(z, refpt), scale(n, gap(z))), &u[k]) - h[k];
+            let Some(mut prev) = poly.last().copied() else {
+                return vec![];
+            };
+            let mut next = vec![];
+            for z in poly {
+                let (d, e) = (plane(prev), plane(z));
+                if (d < 0. && e > 0.) || (d > 0. && e < 0.) {
+                    next.push(add(prev, scale(sub(z, prev), d / (d - e))));
+                }
+                if e <= 0. {
+                    next.push(z)
+                }
+                prev = z;
+            }
+            poly = next;
+        }
+    }
+    poly.into_iter()
+        .filter_map(|z| {
+            let d = gap(z);
+            if d > 0. {
+                return None;
+            }
+            Some(Hit {
+                normal,
+                point: sub(z, scale(n, 0.5 * d)),
+                gap: if edge { d } else { d * 0.5 },
+                tangent: None,
+            })
+        })
+        .collect()
 }

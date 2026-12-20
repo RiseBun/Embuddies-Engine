@@ -92,12 +92,27 @@ default solver parameters. Stateful drives, equality constraints,
 ball/free joints and the full compiled-array solver are outside this
 batch path.
 
-For single-world op=step pass xml, forces and controls in joint and
-actuator order. Native XML accepts explicit diagonal inertia or inertia
-from a single supported solid primitive, fixed tendons, scalar limits,
-joint position and velocity sensors and a subset of drives. Geometry
-can be visual only. The compiler filters welded and parent pairs for
-supported contacts. Use compiled input for general constraints.
+### Direct model files
+
+With `emb core2`, send one JSON object per line. Example for a
+single slide joint without controls:
+
+```json
+{"op":"step","file":"model.xml","forces":[[0.0],[0.1]]}
+```
+
+Only the CLI accepts a filesystem path. Inline XML cannot open local
+files. The file reader confines includes and mesh paths to the model
+directory, with a 4 MiB root XML and 32 MiB dependency budget.
+Use trusted XML and assets. Texture rendering is outside this audit.
+
+The general CPU path supports 2048 velocities (dense storage), freejoint,
+scalar joints, nested defaults and childclass, frames, bounded replication,
+compound primitive inertia, noncolliding mesh inertia, slider-crank
+transmissions without velocity feedback, fixed tendons and a subset of
+joint, connect and weld equalities. Box pairs use separating axes and
+clipping. Capsule pairs use closest spine points. Bounds for unsupported
+mixed shapes can reject a step. Packed CUDA limits above are unchanged.
 
 ### Compiled arrays
 
@@ -128,16 +143,27 @@ as a general MJCF converter. In addition to the original sphere paths:
 
 Newton still assembles a dense Hessian. The Rust solver finds nonzero
 blocks and factors them with sparse reverse Cholesky. This does not
-implement upstream constraint islands or factor updates. Outstanding
-work includes defaults, includes, assets, multi-geom inertia, general
-manifolds, muscles, flex, plugins and sensor pipelines.
+implement upstream constraint islands or factor updates. Remaining work includes
+full defaults, replicated references, model attachment, general mesh
+contacts, solver convergence, fluids, muscle, flex, plugins and sensors.
 
-Direct raw XML audit (scripts/audit_core2_models.py, 64 steps) on the
-pinned model directory: 55 unsupported, 5 static, zero dynamic passes.
-The test directory separately has 1 pass, 132 unsupported, 36 static,
-9 reference rejections. See core2-direct-*.json for per-file reasons.
-Compiled stages and generated regression cases do not count as raw
-model passes.
+Raw XML audit against the pinned model directory: 5 of 55 dynamic
+models match all 64 steps (absolute tolerance 1e-8), 49 unsupported,
+1 nonconverged, 5 additional static. The separate upstream test directory
+has 5 passes, 126 unsupported, 2 nonconverged, 36 static and 9 reference
+rejections. These are compatibility inventories. The regression gate
+checks all previous passes and new trajectory mismatches. Unsupported
+and nonconverged cases remain open and never count as passes.
+
+```
+python scripts/audit_core2_models.py emb /path/to/mujoco/model models.json raw.gz
+python scripts/audit_core2_models.py emb /path/to/mujoco/test tests.json
+python scripts/audit_core2_models.py emb /path/to/mujoco/model raw.gz --replay
+```
+
+Replay reads the original source files for successful cases and checks
+their exported numerical targets without the Python MuJoCo package.
+Use the same upstream revision on both hosts.
 
 ```
 python scripts/compare_core2_batch.py emb batch.gz --export

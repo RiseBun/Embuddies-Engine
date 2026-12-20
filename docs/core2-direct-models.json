@@ -9,47 +9,47 @@
   ],
   "car/car.xml": [
     "unsupported",
-    "unsupported MJCF attribute autolimits"
+    "missing size"
   ],
   "cards/cards.xml": [
     "unsupported",
-    "unsupported MJCF attribute assetdir"
+    "unsupported MJCF attribute density"
   ],
   "cube/cube_3x3x3.xml": [
     "unsupported",
-    "unsupported MJCF attribute autolimits"
+    "unsupported MJCF attribute frictionloss"
   ],
   "flex/bunny.xml": [
     "unsupported",
-    "Core 2 inline XML cannot read external files"
+    "unsupported MJCF attribute tolerance"
   ],
   "flex/bunny_with_uv.xml": [
     "unsupported",
-    "Core 2 inline XML cannot read external files"
+    "unsupported MJCF attribute tolerance"
   ],
   "flex/floppy.xml": [
     "unsupported",
-    "velocity capacity"
+    "unsupported MJCF attribute tolerance"
   ],
   "flex/gripper.xml": [
     "unsupported",
-    "velocity capacity"
+    "unsupported MJCF attribute impratio"
   ],
   "flex/gripper_trilinear.xml": [
     "unsupported",
-    "Core 2 inline XML cannot read external files"
+    "unsupported MJCF attribute impratio"
   ],
   "flex/jelly.xml": [
     "unsupported",
-    "velocity capacity"
+    "unsupported MJCF attribute tolerance"
   ],
   "flex/press.xml": [
     "unsupported",
-    "Core 2 inline XML cannot read external files"
+    "unsupported MJCF attribute tolerance"
   ],
   "flex/pulley.xml": [
     "unsupported",
-    "Core 2 inline XML cannot read external files"
+    "unsupported compiler or option child"
   ],
   "flex/scene.xml": [
     "static",
@@ -57,87 +57,87 @@
   ],
   "flex/softbox.xml": [
     "unsupported",
-    "Core 2 inline XML cannot read external files"
+    "unsupported MJCF attribute tolerance"
   ],
   "flex/sphere_full.xml": [
     "unsupported",
-    "velocity capacity"
+    "unsupported MJCF attribute tolerance"
   ],
   "flex/sphere_radial.xml": [
     "unsupported",
-    "Core 2 inline XML cannot read external files"
+    "unsupported MJCF attribute tolerance"
   ],
   "flex/sphere_trilinear.xml": [
     "unsupported",
-    "Core 2 inline XML cannot read external files"
+    "unsupported MJCF attribute tolerance"
   ],
   "flex/trampoline.xml": [
     "unsupported",
-    "velocity capacity"
+    "unsupported MJCF attribute tolerance"
   ],
   "flex/trilinear.xml": [
     "unsupported",
-    "Core 2 inline XML cannot read external files"
+    "unsupported MJCF attribute tolerance"
   ],
   "hammock/hammock.xml": [
     "unsupported",
-    "unsupported MJCF attribute iterations"
+    "unsupported asset model"
   ],
   "humanoid/100_humanoids.xml": [
     "unsupported",
-    "velocity capacity"
+    "unsupported asset model"
   ],
   "humanoid/22_humanoids.xml": [
     "unsupported",
-    "velocity capacity"
+    "unsupported asset model"
   ],
   "humanoid/humanoid.xml": [
     "unsupported",
-    "unsupported Core 2 section visual"
+    "unsupported Core 2 section contact"
   ],
   "humanoid/humanoid100.xml": [
     "unsupported",
-    "velocity capacity"
+    "unsupported asset model"
   ],
   "mug/mug.xml": [
-    "unsupported",
-    "unsupported Core 2 section visual"
+    "pass",
+    "1.6116031122462293e-10"
   ],
   "plugin/actuator/pid.xml": [
     "unsupported",
-    "unsupported Core 2 section size"
+    "unsupported Core 2 section extension"
   ],
   "plugin/elasticity/belt.xml": [
     "unsupported",
-    "Core 2 inline XML cannot read external files"
+    "unsupported Core 2 section extension"
   ],
   "plugin/elasticity/cable.xml": [
     "unsupported",
-    "Core 2 inline XML cannot read external files"
+    "unsupported Core 2 section extension"
   ],
   "plugin/elasticity/coil.xml": [
     "unsupported",
-    "Core 2 inline XML cannot read external files"
+    "unsupported Core 2 section extension"
   ],
   "plugin/elasticity/flag_flex.xml": [
     "unsupported",
-    "velocity capacity"
+    "unsupported MJCF attribute density"
   ],
   "plugin/elasticity/mannequin.xml": [
     "unsupported",
-    "unsupported Core 2 section visual"
+    "unsupported Core 2 section contact"
   ],
   "plugin/elasticity/pancake_flex.xml": [
     "unsupported",
-    "Core 2 inline XML cannot read external files"
+    "unsupported Core 2 section extension"
   ],
   "plugin/elasticity/plate_flex.xml": [
     "unsupported",
-    "velocity capacity"
+    "unsupported Core 2 section extension"
   ],
   "plugin/elasticity/poncho_flex.xml": [
     "unsupported",
-    "velocity capacity"
+    "duplicate default class"
   ],
   "plugin/elasticity/scene.xml": [
     "static",
@@ -145,27 +145,27 @@
   ],
   "plugin/sdf/bowl.xml": [
     "unsupported",
-    "Core 2 inline XML cannot read external files"
+    "missing vertex"
   ],
   "plugin/sdf/cow.xml": [
     "unsupported",
-    "Core 2 inline XML cannot read external files"
+    "missing vertex"
   ],
   "plugin/sdf/gear.xml": [
     "unsupported",
-    "Core 2 inline XML cannot read external files"
+    "missing vertex"
   ],
   "plugin/sdf/mug.xml": [
     "unsupported",
-    "Core 2 inline XML cannot read external files"
+    "missing vertex"
   ],
   "plugin/sdf/nutbolt.xml": [
     "unsupported",
-    "Core 2 inline XML cannot read external files"
+    "missing vertex"
   ],
   "plugin/sdf/primitives.xml": [
     "unsupported",
-    "Core 2 inline XML cannot read external files"
+    "missing vertex"
   ],
   "plugin/sdf/scene.xml": [
     "static",
@@ -173,70 +173,70 @@
   ],
   "plugin/sdf/torus.xml": [
     "unsupported",
-    "Core 2 inline XML cannot read external files"
+    "missing vertex"
   ],
   "plugin/sensor/touch_grid.xml": [
     "unsupported",
-    "unsupported MJCF attribute autolimits"
+    "unsupported asset hfield"
   ],
   "replicate/bowl.xml": [
-    "unsupported",
-    "unsupported Core 2 section statistic"
+    "pass",
+    "4.085620730620576e-14"
   ],
   "replicate/bunnies.xml": [
     "unsupported",
-    "velocity capacity"
+    "open or inverted mesh"
   ],
   "replicate/container.xml": [
     "static",
     "zero DOFs"
   ],
   "replicate/cylinder.xml": [
-    "unsupported",
-    "unsupported Core 2 section statistic"
+    "pass",
+    "8.326672684688674e-17"
   ],
   "replicate/helix.xml": [
-    "unsupported",
-    "unsupported Core 2 section statistic"
+    "pass",
+    "9.658940314238862e-15"
   ],
   "replicate/leaves.xml": [
     "unsupported",
-    "velocity capacity"
+    "unsupported MJCF attribute density"
   ],
   "replicate/newton_cradle.xml": [
     "unsupported",
-    "unsupported Core 2 section visual"
+    "unsupported MJCF attribute solimp"
   ],
   "replicate/particle.xml": [
     "unsupported",
-    "velocity capacity"
+    "unsupported MJCF attribute tolerance"
   ],
   "replicate/particle_free.xml": [
     "unsupported",
-    "Core 2 inline XML cannot read external files"
+    "unsupported MJCF attribute tolerance"
   ],
   "replicate/particle_free2d.xml": [
     "unsupported",
-    "velocity capacity"
+    "unsupported MJCF attribute tolerance"
   ],
   "replicate/scene.xml": [
     "static",
     "zero DOFs"
   ],
   "replicate/stonehenge.xml": [
-    "unsupported",
-    "unsupported Core 2 section statistic"
+    "nonconverged",
+    "primal constraint solve did not converge"
   ],
   "replicate/tendon.xml": [
     "unsupported",
-    "unsupported MJCF attribute solver"
+    "expected fixed tendon with joint coefficients"
   ],
   "slider_crank/slider_crank.xml": [
-    "unsupported",
-    "unsupported Core 2 section visual"
+    "pass",
+    "4.884981308350689e-15"
   ],
   "tendon_arm/arm26.xml": [
     "unsupported",
-    "unsupported MJCF attribute iterations"
+    "unsupported default muscle"
   ]
 }

@@ -424,6 +424,9 @@ impl Packed {
 impl super::Model {
     pub fn pack(&self) -> Result<Packed, &'static str> {
         let m = &self.m;
+        if m.drives.iter().any(|d| d.crank.is_some()) {
+            return Err("slider-crank requires general CPU path");
+        }
         if m.bodies.len() > B || m.joints.is_empty() || m.joints.len() > N || m.drives.len() > U {
             return Err("packed capacity: 1..16 joints, 32 bodies including world and 32 drives");
         }

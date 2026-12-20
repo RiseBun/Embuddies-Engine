@@ -116,7 +116,7 @@ impl Model {
         let b = m.bodies.len();
         if b == 0
             || b > 10000
-            || n > 512
+            || n > 2048
             || m.qpos0.len() != coords.nq
             || m.spring.len() != coords.nq
             || m.armature.len() != n
@@ -212,8 +212,17 @@ impl Model {
                     rule.set_weight(ld.solve(row)?[idx]);
                 }
             }
+            let mut spin = vec![0.; b];
+            let needs_eq = result.m.rules.iter().any(|r| r.limit_joint().is_none());
             for i in 1..b {
                 let body = &result.m.bodies[i];
+                if needs_eq {
+                    let rot = result.angular(&f, i);
+                    for k in 0..3 {
+                        let row: Vec<_> = rot.iter().map(|x| x[k]).collect();
+                        spin[i] += dot(&row, &ld.solve(row.clone())?) / 3.;
+                    }
+                }
                 let point = add(f.p[i], rot(f.q[i], body.ipos));
                 let jac = result.jac(&f, i, point);
                 let mut weight = 0.;
@@ -234,6 +243,17 @@ impl Model {
                     weight = 1. / body.mass
                 }
                 result.m.bodies[i].invweight = weight;
+            }
+            if needs_eq {
+                let mut weights = vec![];
+                for &(_, i, _, _) in &result.coords.entries {
+                    let mut e = vec![0.; n];
+                    e[i] = 1.;
+                    weights.push(ld.solve(e)?[i]);
+                }
+                for rule in &mut result.m.rules {
+                    rule.home(&weights, &spin)
+                }
             }
         }
         Ok(result)
@@ -452,7 +472,7 @@ impl Model {
                 passive[i] += f * t.coef[i]
             }
         }
-        let drive = self.drives(d)?;
+        let drive = self.drives(d, &f)?;
         let mut rhs: Vec<_> = (0..n)
             .map(|i| drive.force[i] + applied[i] + passive[i] - bias[i])
             .collect();

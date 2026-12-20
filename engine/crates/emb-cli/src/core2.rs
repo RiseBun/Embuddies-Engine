@@ -5,12 +5,19 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     for line in io::stdin().lock().lines() {
         let mut x: Value = serde_json::from_str(&line?)?;
         let mut sensors: Vec<(String, usize)> = vec![];
-        if let Some(xml) = x.get("xml") {
+        if x.get("xml").is_some() || x.get("file").is_some() {
             if x.get("model").is_some() || !matches!(x["op"].as_str(), Some("step" | "rollout")) {
                 return Err("use XML only with step or rollout and without model".into());
             }
-            let mut compiled =
-                emb_world::mjcf::compile_core2(xml.as_str().ok_or("expected XML string")?)?;
+            let mut compiled = match (x.get("xml"), x.get("file")) {
+                (Some(xml), None) => {
+                    emb_world::mjcf::compile_core2(xml.as_str().ok_or("expected XML string")?)?
+                }
+                (None, Some(path)) => emb_world::mjcf::compile_core2_file(std::path::Path::new(
+                    path.as_str().ok_or("expected path")?,
+                ))?,
+                _ => return Err("use either file or xml".into()),
+            };
             sensors = serde_json::from_value(compiled["sensors"].take())?;
             x["model"] = compiled["model"].take();
         }
