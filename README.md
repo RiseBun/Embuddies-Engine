@@ -9,7 +9,7 @@
 | `World.load("world.xml")` | MJCF 由 MuJoCo 求解，Rust 调用其动态库 | 单独安装 reference 构建和 MuJoCo 3.3.1 |
 | `warp_batch.py --lab` | MuJoCo Warp 步进，Isaac Lab 管理任务 | 独立对照环境 |
 
-省略后端时，Engine JSON 默认使用 Rust，MJCF 默认使用 MuJoCo。只装原生包不能直接运行 MJCF。Blender 用于可选的外部资产编辑与回写。Studio、训练和数据工具仍含 Python 与前端代码。
+省略后端时，Engine JSON 和 .urdf 默认使用 Rust，MJCF 默认使用 MuJoCo。只装原生包不能直接运行 MJCF。Blender 用于可选的外部资产编辑与回写。Studio、训练和数据工具仍含 Python 与前端代码。
 
 参考[原生安装说明](docs/native.md)。运行 `cargo native-test` 可排除 MuJoCo 桥接库。安装原生 wheel 后，在源码树外用 Python 运行仓库的 `scripts/verify_native.py`，它会屏蔽 MuJoCo 导入并检查扩展的编译功能。
 
@@ -35,6 +35,33 @@ does not establish lateral, joint-force, or real-hardware accuracy.
 
 新功能见 [机器人训练与实拍数据工作流](ROBOTICS.md) 和 [L40S 验证报告](VALIDATION.md)。
 用于具身研究的环境编译、编辑、仿真和轨迹采集工具。输入是带稳定 ID 的零件和关节描述，输出是可编辑场景、可执行 MJCF、批量评测和控制步对齐的 HDF5 数据。
+
+## 从 URDF 到原生世界
+
+```sh
+emb urdf examples/inspection.urdf inspection.json
+emb ppo inspection.json inspection.json run-inspection --worlds 32 --workers 4 --updates 240
+emb urdf-normalize examples/inspection.urdf examples/inspection-link-frame.urdf
+```
+
+```python
+from embuddies import World
+
+world = World.load("examples/inspection.urdf")
+try:
+    print(world.joints)
+    snap = world.snapshot()
+    plans = [[[.08 * (i - 4), .01 * i]] * 100 for i in range(8)]
+    print(world.branch(snap, count=8).rollout(plans, steps=100))
+finally:
+    world.close()
+```
+
+原生 CLI 和 Python 的 arm_import.import_arm 及 World.load 共用 Rust 导入器。输入应为可信的固定基座机器人，根节点固定，至少一个有界 revolute 或 prismatic 关节。关节按文档深度优先排列，世界用活动连杆名寻址。JSON 的 urdf.joints 保存对应原关节名，urdf.owners 映射焊接后的所属刚体。固定零件的位姿、质心和惯量合并到所属刚体。
+
+- 碰撞体支持 box、sphere、cylinder、目录内相对路径 OBJ/STL。碰撞几何用于预览，暂不加载 visual、材质、ROS 包、传感器或 transmission。缺少显式惯量的活动零件按碰撞体和 600 kg/m³ 估算，多个形状按质量相加。无碰撞、无惯量的固定空坐标架不贡献质量。
+- 关节 effort 为力或力矩上限，velocity 仅保存为元数据。引擎设置默认位置驱动，转动 kp/kd 为 10/0.5，移动为 100/2。初始位置取限位内离零最近的值。训练前按硬件校准。暂不支持 continuous、mimic、多自由度和非零干摩擦。
+- urdf-normalize 将旋转惯性坐标系的惯量改写为连杆系完整张量，保留质心和其他 XML。用新文件名，建议与原文件同目录以保留相对网格路径。MuJoCo 3.3.1 直接读取示例原文件时与解析惯量有差异。scripts/audit_urdf.py 接受 emb 二进制路径，分别报告直接读取、解析惯量校准和规范化文件的 500 步无接触对照，后两项要求最大误差小于 1e-8。此测试不验证接触求解或电机真实性。
 
 ## 独立 Rust 并行训练与回放
 

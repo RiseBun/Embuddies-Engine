@@ -4,7 +4,38 @@ mod mesh;
 mod ppo;
 mod simulate;
 fn main() {
-    if let Some(op) = std::env::args_os().nth(1).filter(|s| s == "ppo" || s == "rollout") {
+    if let Some(op) = std::env::args_os()
+        .nth(1)
+        .filter(|s| s == "urdf" || s == "urdf-normalize")
+    {
+        let result = (|| -> Result<(), String> {
+            use std::io::Write;
+            let args: Vec<_> = std::env::args_os().skip(2).collect();
+            let [input, output] = args.as_slice() else {
+                return Err("usage: emb urdf ROBOT.urdf NEW_SCENE.json or emb urdf-normalize ROBOT.urdf NEW.urdf".into());
+            };
+            let scene = if op == "urdf-normalize" {
+                emb_world::urdf::link_frame_xml(input.as_ref())?
+            } else {
+                emb_world::urdf::load(input.as_ref())?
+            };
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(output)
+                .map_err(|e| e.to_string())?;
+            file.write_all(scene.as_bytes()).map_err(|e| e.to_string())
+        })();
+        if let Err(e) = result {
+            eprintln!("emb {}: {e}", op.to_string_lossy());
+            std::process::exit(2)
+        }
+        return;
+    }
+    if let Some(op) = std::env::args_os()
+        .nth(1)
+        .filter(|s| s == "ppo" || s == "rollout")
+    {
         if let Err(message) = ppo::run(std::env::args_os().skip(2), op == "rollout") {
             eprintln!("emb {}: {message}", op.to_string_lossy());
             std::process::exit(2);

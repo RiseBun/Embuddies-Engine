@@ -12,6 +12,7 @@ emb-physics={path="../emb-physics",optional=true}
 emb-core={path="../emb-core"}
 
 emb-agent={path="../emb-agent",default-features=false}
+roxmltree = "0.20"
 
 [features]
 default = ["reference"]

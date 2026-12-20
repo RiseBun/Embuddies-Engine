@@ -39,8 +39,12 @@ def combine(pieces):
 
 def import_arm(path, *, visuals=None):
     """Trusted local files only. Joint actions use SI position targets."""
-    from ._native import decode_mesh
     path=Path(path).resolve()
+    if path.suffix.lower() == ".urdf":
+        import json
+        from ._native import import_urdf
+        return json.loads(import_urdf(path))
+    from ._native import decode_mesh
     root=ET.parse(path).getroot()
     compiler=root.find("compiler")
     if compiler is None or compiler.get("angle")!="radian" or root.findall(".//include"):

@@ -163,11 +163,13 @@ _FINISH = {"auto": (.22,.46), "steel": (.91,.22), "satin": (.72,.42),
 class World:
     @classmethod
     def load(cls, path, backend=None, timestep=None, seed=1000):
-        """Load Engine JSON with Rust or MJCF with the optional reference backend."""
+        """Load Engine JSON or URDF with Rust or MJCF with the optional reference backend."""
         from . import _native
         import json
 
         self = cls()
+        if (backend is None or backend == "rust") and not isinstance(path, dict) and Path(path).suffix.lower() == ".urdf":
+            path = json.loads(_native.import_urdf(Path(path)))
         is_scene = isinstance(path, dict) or Path(path).suffix.lower() == ".json"
         self.backend = backend or ("rust" if is_scene else "mujoco")
         self.joints = self.labels = self.free_bodies = ()
