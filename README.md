@@ -36,6 +36,20 @@ does not establish lateral, joint-force, or real-hardware accuracy.
 新功能见 [机器人训练与实拍数据工作流](ROBOTICS.md) 和 [L40S 验证报告](VALIDATION.md)。
 用于具身研究的环境编译、编辑、仿真和轨迹采集工具。输入是带稳定 ID 的零件和关节描述，输出是可编辑场景、可执行 MJCF、批量评测和控制步对齐的 HDF5 数据。
 
+## 原生接触反馈控制
+
+```sh
+emb episodes examples/transfer.json capture --episodes 1 --actions examples/transfer-actions.json --stride 20 --servo examples/transfer-servo.json
+```
+
+每个控制通道绑定一个位置关节 joint 和一个检测部件 body/part。reaction 是世界坐标系中的单位反力方向，适用于方向固定的夹具。direction 为关节闭合方向（±1）。首步直接执行标称动作。后续当 direction × (标称目标 − threshold) ≥ 0 时，控制器读取上一周期部件总接触冲量除以周期时长，分解法向及切向力。没有使用物体位姿、密度或摩擦系数。部件可能接触多个物体，合力不区分接触对象。
+
+- 目标力取 preload + ratio × 切向力与 ceiling 的较小值（N）。ceiling 限制请求值，不能保证真实接触峰值。切向力是负载线索，并非直接测得的滑移速度。
+- 每周期位置修正增量为 gain × (目标力 − 法向力)，增量受 rate × 周期时长限制，累计幅度限制为 travel。增益以关节单位/N 表示，改变控制频率需重新验证。解除控制时立即清零修正。超出物理关节范围的动作会被拒绝。
+- HDF5 中 actions 为实发动作，nominal_actions 为原轨迹，feedback 按配置顺序记录每个通道的法向力、切向力、请求力和位置修正量。配置参与续跑校验。
+- `python scripts/audit_feedback.py /path/to/emb NEW_DIR --seed 8071` 比较固定、固定中档、固定高档和在线反馈。加 `--pyramid` 在另一新目录使用金字塔接触模型。不同配置分别重新执行闭环。夹持检查沿用下节判据，平均法向力为前 40 个控制区间双侧绝对轴向冲量除以时长的均值。
+- 在安装原生 wheel 和 MuJoCo 3.3.1 的环境中，`python scripts/reference_feedback.py NEW_DIR` 用同一实发序列对照 MuJoCo 和 Rust 金字塔模型。只比较连续抬高和垂直轨迹，不把回放当作独立闭环。金字塔配置同时改变摩擦混合和接触响应，不能由此分离出单个因素的贡献。
+
 ## Rust 多世界采集与恢复
 
 原生 CPU 命令可直接运行，不启动 Python、Blender、Isaac Lab 或 MuJoCo。旧的 `generate` 和 `collect` 仍可用。

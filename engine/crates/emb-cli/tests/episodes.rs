@@ -58,3 +58,57 @@ fn independent_episodes_and_resume() {
     assert_eq!(fs::read_to_string(bad).unwrap(), "bad data");
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn servo_preserves_release_and_rejects_mismatched_resume() {
+    let dir = std::env::temp_dir().join(format!(
+        "emb-force-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&dir).unwrap();
+    let ex = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples");
+    let settings = dir.join("settings.json");
+    fs::copy(ex.join("transfer-servo.json"), &settings).unwrap();
+    let run = |out: &str, flags: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_emb"))
+            .current_dir(&dir)
+            .arg("episodes")
+            .arg(ex.join("transfer.json"))
+            .arg(out)
+            .args(["--episodes", "1", "--actions"])
+            .arg(ex.join("transfer-actions.json"))
+            .args(["--stride", "20", "--servo"])
+            .arg(&settings)
+            .args(flags)
+            .output()
+            .unwrap()
+    };
+    assert!(run("capture", &[]).status.success());
+    let text = fs::read_to_string(dir.join("capture/episode-000000/states.jsonl")).unwrap();
+    let rows: Vec<serde_json::Value> = text
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 61);
+    assert_eq!(rows[1]["action"], rows[1]["nominal_action"]);
+    assert!(rows[11..40]
+        .iter()
+        .any(|r| r["action"] != r["nominal_action"]));
+    assert!(rows[41..]
+        .iter()
+        .all(|r| r["action"] == r["nominal_action"]));
+    assert!(run("capture", &["--resume"]).status.success());
+    let mut spec: serde_json::Value =
+        serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
+    spec[0]["ratio"] = 1.into();
+    fs::write(&settings, spec.to_string()).unwrap();
+    assert!(!run("capture", &["--resume"]).status.success());
+    spec[1]["joint"] = "left".into();
+    fs::write(&settings, spec.to_string()).unwrap();
+    assert!(!run("invalid", &[]).status.success());
+    fs::remove_dir_all(dir).unwrap();
+}

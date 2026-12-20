@@ -1,0 +1,38 @@
+[
+  {
+    "joint": "left",
+    "body": "left",
+    "part": "left_shape",
+    "direction": 1,
+    "threshold": 0.01,
+    "reaction": [
+      -1,
+      0,
+      0
+    ],
+    "gain": 0.0003,
+    "preload": 8,
+    "ratio": 2.5,
+    "ceiling": 30,
+    "travel": 0.011,
+    "rate": 0.15
+  },
+  {
+    "joint": "right",
+    "body": "right",
+    "part": "right_shape",
+    "direction": 1,
+    "threshold": 0.01,
+    "reaction": [
+      1,
+      0,
+      0
+    ],
+    "gain": 0.0003,
+    "preload": 8,
+    "ratio": 2.5,
+    "ceiling": 30,
+    "travel": 0.011,
+    "rate": 0.15
+  }
+]

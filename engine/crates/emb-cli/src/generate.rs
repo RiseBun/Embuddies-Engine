@@ -17,14 +17,72 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 type R<T> = Result<T, Box<dyn std::error::Error>>;
-const HELP:&str="emb episodes FAMILY.json DIR --episodes N [--seed N] [--workers N] [--shooting | --policy RUN | --actions FILE --stride N] [--frames [--visual] [--studio]] [--resume]";
+const HELP:&str="emb episodes FAMILY.json DIR --episodes N [--seed N] [--workers N] [--shooting | --policy RUN | --actions FILE --stride N [--servo FILE]] [--frames [--visual] [--studio]] [--resume]";
 enum Mode {
     Goal,
     Shooting,
     Replay(Vec<Vec<f64>>, usize),
     Policy(Policy, Value),
 }
+struct Pad {
+    joint: usize,
+    part: usize,
+    direction: f64,
+    threshold: f64,
+    servo: emb_runtime::feedback::ForceServo,
+}
+fn bind(config: &Value, scene: &scene::Scene) -> R<Vec<Pad>> {
+    let mut pads = vec![];
+    if config.is_null() {
+        return Ok(pads);
+    }
+    let specs = config
+        .as_array()
+        .filter(|x| !x.is_empty())
+        .ok_or("expected servo array")?;
+    for x in specs {
+        let text = |k: &str| x[k].as_str().ok_or("servo binding missing");
+        let val = |k: &str| x[k].as_f64().ok_or("servo coefficient missing");
+        let name = text("joint")?;
+        let joint = scene
+            .joints
+            .iter()
+            .position(|n| n == name)
+            .ok_or("servo joint unknown")?;
+        let body = text("body")?;
+        let shape = text("part")?;
+        let part = scene
+            .labels
+            .iter()
+            .position(|(b, p)| b == body && p == shape)
+            .ok_or("servo pad unknown")?;
+        let direction = val("direction")?;
+        if direction.abs() != 1. || pads.iter().any(|p: &Pad| p.joint == joint) {
+            return Err("duplicate joint or invalid direction".into());
+        }
+        let servo = emb_runtime::feedback::ForceServo::new(
+            serde_json::from_value(x["reaction"].clone())?,
+            [
+                val("gain")?,
+                val("preload")?,
+                val("ratio")?,
+                val("ceiling")?,
+                val("travel")?,
+                val("rate")?,
+            ],
+        )?;
+        pads.push(Pad {
+            joint,
+            part,
+            direction,
+            threshold: val("threshold")?,
+            servo,
+        });
+    }
+    Ok(pads)
+}
 struct Run {
+    servo: Value,
     raw: String,
     mode: Mode,
     seed: u64,
@@ -144,6 +202,8 @@ impl Run {
                 return Err("invalid replay command".into());
             }
         }
+        let mut pads = bind(&self.servo, &t)?;
+        let mut previous = vec![[0.; 3]; t.labels.len()];
         let tmp = self.stage(index);
         let mut sensors = if self.frames {
             let mut s = Sensors::new(tmp.clone(), raw.as_bytes(), &t, self.visual, self.studio)?;
@@ -198,7 +258,7 @@ impl Run {
                 break;
             }
             let mut proposal = None;
-            let action = match &self.mode {
+            let mut action = match &self.mode {
                 Mode::Replay(actions, _) => actions[count as usize].clone(),
                 Mode::Goal => goal.clone(),
                 Mode::Policy(..) => control
@@ -217,6 +277,26 @@ impl Run {
                     action
                 }
             };
+            let mut feedback = Vec::new();
+            let nominal = if pads.is_empty() {
+                None
+            } else {
+                Some(action.clone())
+            };
+            for pad in &mut pads {
+                let u = &mut action[pad.joint];
+                let armed = count > 0 && pad.direction * (*u - pad.threshold) >= 0.;
+                let reading = pad
+                    .servo
+                    .update(previous[pad.part], stride as f64 * t.dt, armed)?;
+                *u += pad.direction * reading.offset;
+                feedback.push([
+                    reading.normal,
+                    reading.shear,
+                    reading.requested,
+                    reading.offset,
+                ]);
+            }
             let mut reward = None;
             let hits = if let Some(task) = &mut task {
                 let (tr, hits) = task.step(&mut runtime, &action)?;
@@ -255,6 +335,13 @@ impl Run {
           "part_force":force,"part_impulse":hits.iter().map(|x|x.impulse).collect::<Vec<_>>(),
           "part_first":hits.iter().map(|x|x.first.map_or(-1,i64::from)).collect::<Vec<_>>(),
           "part_steps":hits.iter().map(|x|x.active_steps).collect::<Vec<_>>()});
+            if let Some(base) = nominal {
+                row["nominal_action"] = json!(base);
+                row["feedback"] = json!(feedback);
+                for (dst, hit) in previous.iter_mut().zip(&hits) {
+                    *dst = hit.impulse.map(|x| x / (t.dt * stride as f64));
+                }
+            }
             if let Some(p) = proposal {
                 row["proposal"] = p
             }
@@ -291,6 +378,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> R<()> {
     let mut resume = false;
     let mut stride = None;
     let mut actions = None;
+    let mut servo = Value::Null;
     let mut policy = None;
     let mut shooting = false;
     let mut seen = std::collections::HashSet::new();
@@ -307,6 +395,12 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> R<()> {
             "--visual" => visual = true,
             "--studio" => studio = true,
             "--resume" => resume = true,
+            "--servo" => {
+                servo = serde_json::from_slice(&fs::read(value()?)?)?;
+                if !servo.is_array() {
+                    return Err("invalid servo file".into());
+                }
+            }
             "--actions" => actions = Some(value()?),
             "--stride" => stride = Some(value()?.to_str().ok_or(HELP)?.parse::<usize>()?),
             "--policy" => policy = Some(PathBuf::from(value()?)),
@@ -318,7 +412,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> R<()> {
         || !(1..=1_000_000).contains(&n)
         || (!frames && (visual || studio))
         || (actions.is_some() as u8 + shooting as u8 + policy.is_some() as u8 > 1)
-        || (actions.is_none() && stride.is_some())
+        || (actions.is_none() && (stride.is_some() || !servo.is_null()))
     {
         return Err(HELP.into());
     }
@@ -328,7 +422,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> R<()> {
         let stride = stride.unwrap_or(1);
         (
             Mode::Replay(serde_json::from_slice(&bytes)?, stride),
-            json!({"type":"replay","stride":stride,"sha256":hash(&bytes)}),
+            json!({"type":"replay","servo":servo,"stride":stride,"sha256":hash(&bytes)}),
         )
     } else if let Some(path) = policy {
         let data = fs::read(path.join("policy.emb"))?;
@@ -359,6 +453,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> R<()> {
         save(&manifest, &manifest_bytes)?;
     }
     let run = Run {
+        servo,
         raw,
         mode,
         seed,

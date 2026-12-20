@@ -81,6 +81,9 @@ def _episode(group, root, index, run, checksum):
             row = json.loads(next(source))
             observation(i+1,row)
             put(group,"actions",row["action"],i,count)
+            if cfg["controller"].get("servo"):
+                put(group,"nominal_actions",row["nominal_action"],i,count)
+                put(group,"feedback",row["feedback"],i,count)
             if scored:
                 for name,key in [("rewards","reward"),("terminated","terminated"),("truncated","truncated")]:
                     put(group,name,row[key],i,count)
