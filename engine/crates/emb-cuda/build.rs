@@ -14,6 +14,7 @@ fn main() {
         "equations.rs",
         "tendon.rs",
         "wrap.rs",
+        "fluid.rs",
         "integration.rs",
         "contact/rk.rs",
         "smooth.rs",

@@ -1,0 +1,24 @@
+<mujoco model="Wind tunnel">
+  <option timestep=".001" gravity="0 0 -2" integrator="implicitfast"
+          density="1.225" viscosity=".018" wind="3 -1 2"/>
+  <worldbody>
+    <body name="boom" pos="0 0 .45">
+      <joint name="turn" axis="0 0 1" damping=".021" armature=".008"/>
+      <geom name="beam" type="box" size=".18 .02 .02" pos=".16 0 0"
+            mass=".3" rgba=".25 .4 .5 1" contype="0" conaffinity="0"/>
+      <body name="wing" pos=".32 0 0">
+        <joint name="pitch" axis="0 1 0" armature=".004" damping=".015"/>
+        <geom name="foil" type="box" size=".08 .16 .009" pos=".07 0 .03"
+              euler="17 28 12" mass=".09" rgba=".86 .38 .09 1" contype="0" conaffinity="0"/>
+      </body>
+    </body>
+  </worldbody>
+  <actuator>
+    <motor joint="turn" ctrlrange="-1 1"/>
+    <motor joint="pitch" ctrlrange="-1 1"/>
+  </actuator>
+  <sensor>
+    <jointpos name="yaw" joint="turn"/>
+    <jointvel name="pitch_rate" joint="pitch"/>
+  </sensor>
+</mujoco>

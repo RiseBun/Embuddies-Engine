@@ -5,7 +5,7 @@ pub const MAX_COLLIDERS: usize = 512;
 pub const MAX_HITS: usize = 64;
 pub const BODY_WORDS: usize = 47;
 pub const HIT_WORDS: usize = 12;
-const SETTINGS: usize = 7 + MAX_PINS * 23;
+const SETTINGS: usize = 12 + MAX_PINS * 23;
 const FIXED: usize = 96 * 1024;
 const PER_BODY: usize = 704 + core::mem::size_of::<RkBody>();
 pub fn scratch_bytes(n: usize, stride: usize) -> Option<usize> {
@@ -93,10 +93,15 @@ impl World {
         if geo.is_empty() {
             geo.push(0);
         }
-        if self.model.tendons.is_empty() {
+        if self.model.tendons.is_empty() && self.model.sections.is_empty() {
             return geo;
         }
-        let mut out = vec![u64::MAX, self.model.tendons.len() as u64];
+        let mut out = vec![
+            u64::MAX,
+            self.model.tendons.len() as u64,
+            self.model.sections.len() as u64,
+        ];
+        out.extend(self.model.sections.iter().map(|x| x.to_bits()));
         out.extend(self.model.tendons.iter().map(|x| x.to_bits()));
         out.extend(geo);
         out
@@ -166,6 +171,8 @@ impl World {
         x.push(self.impratio);
         x.push((self.euler as u8 | ((self.model.integrator as u8) << 1)) as f64);
         x.extend(self.model.gravity);
+        x.extend([self.model.fluid.density, self.model.fluid.viscosity]);
+        x.extend(self.model.fluid.wind);
         for e in self.pins.iter() {
             let p = e.pin;
             x.extend([p.a as f64, p.b.map_or(-1., |i| i as f64)]);
@@ -224,7 +231,8 @@ fn simulate(
     } else {
         Response::Rigid
     };
-    let nrk = if matches!(m.integrator, Integrator::Rk4 | Integrator::Implicit)
+    let nrk = if m.fluid.enabled()
+        || matches!(m.integrator, Integrator::Rk4 | Integrator::Implicit)
         || matches!(compliance, Response::Elliptic(..) | Response::Pyramid(..))
     {
         count
@@ -294,7 +302,7 @@ fn simulate(
     let euler = extra[3] as i64 & 1 != 0;
     let mut pins = [Equality::default(); MAX_PINS];
     for i in 0..num {
-        let row = &extra[7 + 23 * i..];
+        let row = &extra[12 + 23 * i..];
         let a = row[0] as usize;
         let b = if row[1] < 0. {
             None
@@ -452,16 +460,24 @@ pub unsafe extern "ptx-kernel" fn advance_contact(
     };
     // The immutable host-packed table starts with hull offsets or an
     // optional binary64 tendon block. Never take lengths from mutable state.
-    let (tendons, geometry) = if *geometry == u64::MAX {
+    let (sections, tendons, geometry) = if *geometry == u64::MAX {
         let words = *geometry.add(1) as usize;
+        let nsec = *geometry.add(2) as usize;
         (
-            core::slice::from_raw_parts(geometry.add(2).cast::<f64>(), words),
-            geometry.add(2 + words),
+            core::slice::from_raw_parts(geometry.add(3).cast::<f64>(), nsec),
+            core::slice::from_raw_parts(geometry.add(3 + nsec).cast::<f64>(), words),
+            geometry.add(3 + nsec + words),
         )
     } else {
-        (&[][..], geometry)
+        (&[][..], &[][..], geometry)
     };
     let m = Equations {
+        sections,
+        fluid: Fluid {
+            density: x[x.len() - SETTINGS + 7],
+            viscosity: x[x.len() - SETTINGS + 8],
+            wind: triple(x, x.len() - SETTINGS + 9),
+        },
         tendons,
         integrator: Integrator::decode((x[x.len() - SETTINGS + 3] as i64) >> 1),
         pattern: &MassPattern::new(&links[..n]),

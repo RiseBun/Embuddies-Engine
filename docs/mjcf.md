@@ -45,6 +45,8 @@ input ranges and symmetric force ranges are supported. Limit controls
 to declared ranges for batch and Studio. The model applies gain and
 feedback to the joint, independently of the mechanical joint limits.
 
+See [wind, fluid drag, scalar springs and actuator parameters](fluid.md).
+
 ## Scope and differences
 
 - Includes, nested default classes, local body hierarchies, childclass,

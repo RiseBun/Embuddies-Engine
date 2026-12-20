@@ -10,7 +10,7 @@ import mujoco as mj
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def check(binary, folder, model, actions, cuda):
+def check(binary, folder, model, actions, cuda, control_slots=None):
     def run(*args):
         return subprocess.check_output([binary, *args], timeout=180)
     doc = folder/(model.stem + "-converted.json")
@@ -29,7 +29,7 @@ def check(binary, folder, model, actions, cuda):
     oracle = []
     for command in actions:
         if m.nu:
-            d.ctrl[:] = command
+            d.ctrl[:] = command if control_slots is None else command[control_slots]
         else:
             # Native unactuated axes have zero-valued input slots.
             assert not np.any(command)

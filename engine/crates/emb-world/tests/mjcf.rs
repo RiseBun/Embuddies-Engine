@@ -45,7 +45,7 @@ fn explicit_attachments_and_name_roundtrip() {
 fn reject_unsupported_physics() {
     for xml in [
         r#"<mujoco><option integrator="invalid"/><worldbody><geom size=".1"/></worldbody></mujoco>"#,
-        r#"<mujoco><worldbody><body><joint type="hinge" stiffness="1"/><geom size=".1"/></body></worldbody></mujoco>"#,
+        r#"<mujoco><worldbody><body><joint type="hinge" stiffness="-1"/><geom size=".1"/></body></worldbody></mujoco>"#,
         r#"<mujoco><worldbody><body><freejoint/><geom size=".1"/><body><joint/><geom size=".1"/></body></body></worldbody></mujoco>"#,
         r#"<mujoco><worldbody><geom type="sphere" size=".1"/></worldbody><actuator><motor joint="missing"/></actuator></mujoco>"#,
     ] {
@@ -207,4 +207,53 @@ fn inline_mesh_cloud_and_invalid_topology() {
         &HashMap::new()
     )
     .is_err());
+}
+
+#[test]
+fn wind_is_a_world_load_and_invalid_media_are_rejected() {
+    let xml = include_str!("../../../../examples/wind.xml");
+    let run = |wind: &str, gravity: &str| {
+        let raw = from_upload(
+            &xml.replace("3 -1 2", wind).replace("0 0 -2", gravity),
+            &HashMap::new(),
+        )
+        .unwrap();
+        let mut scene = scene::compile(raw.as_bytes()).unwrap();
+        scene.world.advance(&[0., 0.], 1).unwrap();
+        scene.world.state.v[0]
+    };
+    // Gravity couples into yaw through the speed-dependent effective inertia.
+    // Check the loaded case against MuJoCo and isolate wind for the symmetry test.
+    for (wind, expected) in [
+        ("0 3 0", 0.0019473012316388169),
+        ("0 -3 0", -0.0019101493387523826),
+    ] {
+        assert!((run(wind, "0 0 -2") - expected).abs() < 1e-12);
+    }
+    let right = run("0 3 0", "0 0 0");
+    let left = run("0 -3 0", "0 0 0");
+    assert!(right > 0. && left < 0.);
+    assert!((right + left).abs() < 1e-8);
+    for bad in [
+        xml.replace("1.225", "-1"),
+        xml.replace(".018", "-1"),
+        xml.replace("3 -1 2", "0 0"),
+    ] {
+        assert!(from_upload(&bad, &HashMap::new()).is_err());
+    }
+}
+
+#[test]
+fn passive_joint_spring_respects_angle_units() {
+    let xml = r#"<mujoco><worldbody><body><joint type="hinge" stiffness="1" springref="90"/><geom size=".1"/></body></worldbody></mujoco>"#;
+    let raw = from_upload(xml, &HashMap::new()).unwrap();
+    let mut t = scene::compile(raw.as_bytes()).unwrap();
+    let doc: Value = serde_json::from_str(&raw).unwrap();
+    assert!(
+        (doc["bodies"][0]["joint"]["springref"].as_f64().unwrap() - std::f64::consts::FRAC_PI_2)
+            .abs()
+            < 1e-12
+    );
+    t.world.advance(&[0.], 1).unwrap();
+    assert!(t.world.state.v[0] > 0.);
 }

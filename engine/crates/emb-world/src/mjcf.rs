@@ -206,6 +206,7 @@ impl Files<'_> {
 type Class = Map<String, Attr>;
 #[derive(Default)]
 struct Compiler {
+    fluid_enabled: bool,
     angle: f64,
     classes: Map<String, Class>,
     materials: Map<String, [f64; 4]>,
@@ -254,6 +255,7 @@ impl Compiler {
                     | "position"
                     | "motor"
                     | "velocity"
+                    | "general"
                     | "mesh"
                     | "material"
                     | "tendon"
@@ -286,11 +288,11 @@ impl Compiler {
         Ok(a)
     }
     fn axis(&mut self, a: &Attr, key: &str) -> R<Value> {
-        attrs(a,"class name type axis pos range limited damping armature ref stiffness frictionloss group")?;
+        attrs(a,"class name type axis pos range limited damping armature ref stiffness springref frictionloss group")?;
         let kind = get(a, "type", "hinge");
         if !matches!(kind, "hinge" | "slide")
             || num(a, "ref", 0.)? != 0.
-            || num(a, "stiffness", 0.)? != 0.
+            || num(a, "stiffness", 0.)? < 0.
             || num(a, "frictionloss", 0.)? != 0.
         {
             return Err(format!("unsupported joint settings for {key}"));
@@ -309,15 +311,47 @@ impl Compiler {
                 .insert("Unlimited scalar axes use native +/-64 travel bounds.".into());
             [-64., 64.]
         };
-        let mut out = json!({"type":kind,"axis":unit(arr(a,"axis",[0.,0.,1.])?)?,"range":range,"damping":num(a,"damping",0.)?,"armature":num(a,"armature",0.)?,"kp":0.});
+        let mut out = json!({"stiffness":num(a,"stiffness",0.)?,"springref":num(a,"springref",0.)?*angle,"type":kind,"axis":unit(arr(a,"axis",[0.,0.,1.])?)?,"range":range,"damping":num(a,"damping",0.)?,"armature":num(a,"armature",0.)?,"kp":0.});
         if let Some(name) = a.get("name") {
             if self.joints.insert(name.clone(), key.into()).is_some() {
                 return Err("duplicate joint name".into());
             }
             if let Some(s) = self.servos.remove(name) {
-                attrs(&s,"_mode name joint kp kv class gear forcelimited forcerange ctrllimited ctrlrange group")?;
+                let general = s["_mode"] == "general";
+                if general {
+                    attrs(&s,"_mode name joint class gear forcelimited forcerange ctrllimited ctrlrange group dyntype gaintype biastype gainprm biasprm")?;
+                } else {
+                    attrs(&s,"_mode name joint kp kv dampratio class gear forcelimited forcerange ctrllimited ctrlrange group")?;
+                }
+                if s.contains_key("dampratio") {
+                    let ratio = num(&s, "dampratio", 0.)?;
+                    if s["_mode"] != "position" || s.contains_key("kv") || ratio < 0. {
+                        return Err("invalid position actuator damping ratio".into());
+                    }
+                    out["dampratio"] = json!(ratio);
+                }
                 let gear = num(&s, "gear", 1.)?;
                 let (gain, kp, kd) = match s["_mode"].as_str() {
+                    "general" => {
+                        if get(&s, "dyntype", "none") != "none"
+                            || get(&s, "gaintype", "fixed") != "fixed"
+                        {
+                            return Err("stateful or variable gain actuator unsupported".into());
+                        }
+                        let gain = numbers(get(&s, "gainprm", "1"))?;
+                        let mut bias = numbers(get(&s, "biasprm", "0"))?;
+                        if !(1..=10).contains(&gain.len()) || !(1..=10).contains(&bias.len()) {
+                            return Err("invalid actuator parameter length".into());
+                        }
+                        bias.resize(3, 0.);
+                        match get(&s, "biastype", "none") {
+                            "none" => (gain[0], 0., 0.),
+                            "affine" if bias[0] == 0. && bias[1] <= 0. && bias[2] <= 0. => {
+                                (gain[0], -bias[1], -bias[2])
+                            }
+                            _ => return Err("unsupported actuator bias".into()),
+                        }
+                    }
                     "position" => {
                         let p = num(&s, "kp", 1.)?;
                         (p, p, num(&s, "kv", 0.)?)
@@ -509,6 +543,7 @@ impl Compiler {
         moving: bool,
         pieces: &mut Vec<Piece>,
     ) -> R<()> {
+        let mut own = Vec::new();
         let explicit = n
             .kids
             .iter()
@@ -535,7 +570,7 @@ impl Compiler {
                 diag(arr(a, "diaginertia", Z)?)
             };
             if moving {
-                pieces.push((num(a, "mass", 0.)?, f.0, t, f.1))
+                own.push((num(a, "mass", 0.)?, f.0, t, f.1))
             }
         }
         for child in &n.kids {
@@ -565,7 +600,7 @@ impl Compiler {
                     let exclusions = self.excluded.get(scope).copied().unwrap_or(0);
                     let start = self.bodies[owner]["parts"].as_array().unwrap().len();
                     if let Some(p) = self.geom(a, frame0, owner, moving && explicit.is_empty())? {
-                        pieces.push(p)
+                        own.push(p)
                     }
                     for part in &mut self.bodies[owner]["parts"].as_array_mut().unwrap()[start..] {
                         if contype != 1 {
@@ -600,6 +635,17 @@ impl Compiler {
                 }
                 k => return Err(format!("unsupported <{k}> in {}", n.tag)),
             }
+        }
+        if !own.is_empty() {
+            if moving && self.fluid_enabled {
+                let props = mass::weld(own.clone())?;
+                let sections = &mut self.bodies[owner]["fluid_sections"];
+                if sections.is_null() {
+                    *sections = json!([]);
+                }
+                sections.as_array_mut().unwrap().push(json!(props));
+            }
+            pieces.extend(own);
         }
         Ok(())
     }
@@ -709,6 +755,18 @@ impl Compiler {
         if parts.is_empty() {
             return Err(format!("missing mass for {name}"));
         }
+        if self.bodies[index]["fluid_sections"]
+            .as_array()
+            .map_or(0, Vec::len)
+            < 2
+        {
+            self.bodies[index]
+                .as_object_mut()
+                .unwrap()
+                .remove("fluid_sections");
+        } else {
+            self.locked.insert(index);
+        }
         let (m, c, t) = mass::weld(parts)?;
         if self.locked.contains(&index) {
             self.bodies[index]["inertial"] = json!({"mass":m,"com":c,"tensor":t});
@@ -734,6 +792,7 @@ fn compile(xml: &str, read: &dyn Fn(&str) -> R<Vec<u8>>) -> R<String> {
     };
     let mut dt = 0.002;
     let mut integrator = "Euler";
+    let mut fluid = json!({"wind":Z,"density":0.0,"viscosity":0.0});
     let mut magnetic = [0., -0.5, 0.];
     let mut gravity = [0., 0., -9.81];
     let mut ratio = 1.;
@@ -765,8 +824,15 @@ fn compile(xml: &str, read: &dyn Fn(&str) -> R<Vec<u8>>) -> R<String> {
             "option" => {
                 attrs(
                     &n.a,
-                    "timestep magnetic gravity integrator cone impratio iterations tolerance solver",
+                    "timestep jacobian density viscosity wind magnetic gravity integrator cone impratio iterations tolerance solver",
                 )?;
+                if let Some(j) = n.a.get("jacobian") {
+                    if !matches!(j.as_str(), "dense" | "sparse" | "auto") {
+                        return Err("invalid jacobian".into());
+                    }
+                    c.warnings
+                        .insert("Native solver selects its own Jacobian storage.".into());
+                }
                 integrator = get(&n.a, "integrator", integrator);
                 if !matches!(integrator, "Euler" | "RK4" | "implicitfast" | "implicit") {
                     return Err(format!("unsupported integrator {integrator}"));
@@ -811,6 +877,18 @@ fn compile(xml: &str, read: &dyn Fn(&str) -> R<Vec<u8>>) -> R<String> {
                 dt = num(&n.a, "timestep", dt)?;
                 gravity = arr(&n.a, "gravity", gravity)?;
                 magnetic = arr(&n.a, "magnetic", magnetic)?;
+                for k in ["density", "viscosity"] {
+                    if n.a.contains_key(k) {
+                        let d = num(&n.a, k, 0.)?;
+                        if d < 0. {
+                            return Err(format!("negative fluid {k}"));
+                        }
+                        fluid[k] = json!(d);
+                    }
+                }
+                if n.a.contains_key("wind") {
+                    fluid["wind"] = json!(arr(&n.a, "wind", Z)?);
+                }
                 ratio = num(&n.a, "impratio", ratio)?;
             }
             "contact" => {
@@ -847,10 +925,16 @@ fn compile(xml: &str, read: &dyn Fn(&str) -> R<Vec<u8>>) -> R<String> {
     for section in &root.kids {
         if section.tag == "actuator" {
             for a in &section.kids {
-                if !matches!(a.tag.as_str(), "motor" | "position" | "velocity") {
+                if !matches!(
+                    a.tag.as_str(),
+                    "motor" | "position" | "velocity" | "general"
+                ) {
                     return Err(format!("unsupported actuator {}", a.tag));
                 }
                 let mut s = c.resolve(a, "main")?;
+                if a.tag == "general" && s.contains_key("tendon") {
+                    return Err("general tendon drive unsupported".into());
+                }
                 s.insert("_mode".into(), a.tag.clone());
                 if s.contains_key("tendon") {
                     c.pending.push(s);
@@ -898,6 +982,8 @@ fn compile(xml: &str, read: &dyn Fn(&str) -> R<Vec<u8>>) -> R<String> {
     if worlds.is_empty() {
         return Err("missing worldbody".into());
     }
+    c.fluid_enabled = fluid["density"].as_f64().unwrap_or_default() > 0.
+        || fluid["viscosity"].as_f64().unwrap_or_default() > 0.;
     for world in worlds {
         c.walk(world, "main", 0, Frame(Z, ID), false, &mut vec![])?;
     }
@@ -951,7 +1037,7 @@ fn compile(xml: &str, read: &dyn Fn(&str) -> R<Vec<u8>>) -> R<String> {
     }
     c.sensor_frames
         .retain(|name, _| used.contains(name.as_str()));
-    let mut doc = json!({"tendons":tendons,"integrator":integrator,"magnetic":magnetic,"sensors":sensors,"sensor_frames":c.sensor_frames,"name":get(&root.a,"model","MJCF"),"dt":dt,"gravity":gravity,"bodies":c.bodies,
+    let mut doc = json!({"fluid":fluid,"tendons":tendons,"integrator":integrator,"magnetic":magnetic,"sensors":sensors,"sensor_frames":c.sensor_frames,"name":get(&root.a,"model","MJCF"),"dt":dt,"gravity":gravity,"bodies":c.bodies,
  "mjcf":{"joints":c.joints,"warnings":c.warnings},"rotation_integrator":"euler","friction_mix":"max",
  "contact_response":{"time_constant":0.02_f64.max(2.*dt),"damping_ratio":1.,"cone":if cone=="elliptic"{"elliptic"}else{"pyramid"}},"impratio":ratio,
  "task":{"goal":c.goal,"horizon":100,"tolerance":0.01},"collision_proxies":proxies});

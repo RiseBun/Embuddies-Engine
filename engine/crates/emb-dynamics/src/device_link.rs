@@ -54,6 +54,9 @@ impl DeviceLink {
 #[cfg(not(target_arch = "nvptx64"))]
 impl Model {
     pub fn device_links(&self) -> Result<Vec<DeviceLink>, &'static str> {
+        if self.fluid.enabled() {
+            return Err("use CUDA contact batch for fluid forces");
+        }
         if !self.tendons.is_empty() {
             return Err("use CUDA contact batch for tendon models");
         }

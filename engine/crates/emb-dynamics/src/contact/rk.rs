@@ -79,14 +79,112 @@ impl RkBody {
 }
 
 impl Body {
-    fn implicit_spin(&mut self, w: V, h: f64) -> Result<(), &'static str> {
+    // A welded body has one generalized velocity but multiple local flow
+    // velocities. Shift each force and its derivative back to the common COM.
+    fn fluid_wrench(&self, m: &Equations, id: usize, v: V, w: V, delta: Option<(V, V)>) -> (V, V) {
+        let r = basis(self.quat);
+        let com = self.inertial.map_or([0.; 3], |a| a.0);
+        let mut force = [0.; 3];
+        let mut torque = [0.; 3];
+        let mut apply = |d: DragBox, arm: V| {
+            let flow = sub(add(v, cross(w, arm)), m.fluid.wind);
+            let (f, t) = if let Some((dv, dw)) = delta {
+                (
+                    d.resistance(false, flow, add(dv, cross(dw, arm))),
+                    d.resistance(true, w, dw),
+                )
+            } else {
+                (d.apply(false, flow), d.apply(true, w))
+            };
+            force = add(force, f);
+            torque = add(torque, add(t, cross(arm, f)));
+        };
+        let mut found = false;
+        for (mass, c, t) in m.sections_for(-1. - id as f64) {
+            found = true;
+            apply(m.fluid.drag(mass, t, r), rotate(r, sub(c, com)));
+        }
+        if !found {
+            apply(self.drag_box(m.fluid), [0.; 3]);
+        }
+        (force, torque)
+    }
+    fn implicit_spin(
+        &mut self,
+        state: &RkBody,
+        h: f64,
+        m: &Equations,
+        id: usize,
+        full: bool,
+    ) -> Result<(), &'static str> {
+        let w = state.stage_w;
+        let fluid = m.fluid;
+        if fluid.enabled() && m.sections_for(-1. - id as f64).next().is_some() {
+            let v = state.stage_v;
+            let mut rhs = [0.; 6];
+            rhs[..3].copy_from_slice(&sub(self.v, v));
+            rhs[3..].copy_from_slice(&sub(self.w, w));
+            let mut system = [[0.; 6]; 6];
+            for j in 0..6 {
+                let mut dv = [0.; 3];
+                let mut dw = [0.; 3];
+                if j < 3 {
+                    dv[j] = 1.;
+                } else {
+                    dw[j - 3] = 1.;
+                }
+                let (f, t) = self.fluid_wrench(m, id, v, w, Some((dv, dw)));
+                let mut angular = self.inv(t);
+                if full && j >= 3 {
+                    self.w = add(w, dw);
+                    let plus = self.gyro();
+                    self.w = sub(w, dw);
+                    angular = sub(angular, mul(sub(plus, self.gyro()), 0.5));
+                }
+                for k in 0..3 {
+                    system[k][j] = dv[k] + h * f[k] / self.mass;
+                    system[k + 3][j] = dw[k] + h * angular[k];
+                }
+            }
+            solve_pivot(&mut system, &mut rhs)?;
+            self.v = add(v, [rhs[0], rhs[1], rhs[2]]);
+            self.w = add(w, [rhs[3], rhs[4], rhs[5]]);
+            return Ok(());
+        }
+        let drag = fluid.enabled().then(|| self.drag_box(fluid));
+        if let Some(d) = &drag {
+            // mjINT_IMPLICITFAST uses diagonal substitution for a simple
+            // free joint whose origin and principal axes coincide with the body.
+            let diagonal = !full
+                && self.inertial.map_or(true, |(c, t)| {
+                    c == [0.; 3] && t[0][1] == 0. && t[0][2] == 0. && t[1][2] == 0.
+                });
+            let mut dv = sub(self.v, state.stage_v);
+            let mut system = ID;
+            for j in 0..3 {
+                let resistance = d.resistance(false, sub(state.stage_v, fluid.wind), ID[j]);
+                for i in 0..3 {
+                    if !diagonal || i == j {
+                        system[i][j] += h * resistance[i] / self.mass;
+                    }
+                }
+            }
+            solve_pivot(&mut system, &mut dv)?;
+            self.v = add(state.stage_v, dv);
+        }
         let mut rhs = sub(self.w, w);
         let mut a = ID;
         for j in 0..3 {
-            self.w = add(w, ID[j]);
-            let plus = self.gyro();
-            self.w = sub(w, ID[j]);
-            let diff = mul(sub(plus, self.gyro()), 0.5 * h);
+            let mut diff = [0.; 3];
+            if full {
+                self.w = add(w, ID[j]);
+                let plus = self.gyro();
+                self.w = sub(w, ID[j]);
+                diff = mul(sub(plus, self.gyro()), 0.5 * h);
+            }
+            if let Some(d) = &drag {
+                diff = sub(diff, mul(self.inv(d.resistance(true, w, ID[j])), h));
+            }
             for i in 0..3 {
                 a[i][j] -= diff[i];
             }

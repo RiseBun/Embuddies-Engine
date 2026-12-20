@@ -201,6 +201,9 @@ pub fn compile(raw: &[u8]) -> R<Scene> {
     }
     let mut fixed = HashMap::new();
     let mut joints = Vec::new();
+    let mut ratios = Vec::new();
+    let mut springs = Vec::new();
+    let mut sections = Vec::new();
     let mut free = Vec::new();
     let mut links = Vec::new();
     let mut bodies = Vec::new();
@@ -278,6 +281,16 @@ pub fn compile(raw: &[u8]) -> R<Scene> {
                 };
                 for (index, j) in axes.iter().enumerate() {
                     let last = index + 1 == axes.len();
+                    if j.get("dampratio").is_some() {
+                        ratios.push((links.len(), required(j, "dampratio")?));
+                    }
+                    let stiffness = num(j, "stiffness", 0.)?;
+                    if stiffness < 0. {
+                        return Err("negative joint stiffness".into());
+                    }
+                    if stiffness > 0. {
+                        springs.push((links.len(), stiffness, num(j, "springref", 0.)?));
+                    }
                     let (mass, com, inertia) = if last {
                         props
                     } else {
@@ -338,6 +351,20 @@ pub fn compile(raw: &[u8]) -> R<Scene> {
                 }
             }
             _ => return Err(format!("invalid joint or parent for {key}")),
+        }
+        if let Some(values) = b.get("fluid_sections") {
+            let owner = if mass.is_some() {
+                -1. - bodies.len() as f64
+            } else if kind != "fixed" {
+                (links.len() - 1) as f64
+            } else {
+                return Err("static fluid sections".into());
+            };
+            for value in values.as_array().ok_or("invalid fluid sections")? {
+                let (m, c, t): Properties =
+                    serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+                sections.push((owner, m, c, t));
+            }
         }
         let exclude_link = if b.get("exclude_link").is_some() {
             Some(drive(text(b, "exclude_link")?)?)
@@ -426,7 +453,21 @@ pub fn compile(raw: &[u8]) -> R<Scene> {
         Some(Some("RK4")) => Integrator::Rk4,
         _ => return Err("expected Euler, implicit, implicitfast or RK4 integrator".into()),
     };
-    let cables = tendons(&doc, &joints, &links)?;
+    let mut cables = tendons(&doc, &joints, &links)?;
+    // A scalar passive spring is a one-coordinate elastic path. Keep
+    // user tendon indices stable and independent of actuator saturation.
+    for (axis, stiffness, rest) in springs {
+        let mut c = vec![0.; links.len()];
+        c[axis] = 1.;
+        cables.push(emb_dynamics::Tendon {
+            path: emb_dynamics::TendonPath::Fixed(c),
+            stiffness,
+            damping: 0.,
+            rest: Some([rest; 2]),
+            armature: 0.,
+            drive: None,
+        });
+    }
     let model = Model::with_virtual_axes(
         links,
         dt,
@@ -434,7 +475,18 @@ pub fn compile(raw: &[u8]) -> R<Scene> {
         &virtuals,
     )?
     .with_integrator(mode)
-    .with_tendons(cables)?;
+    .with_tendons(cables)?
+    .with_damping_ratios(&ratios)?
+    .with_fluid_sections(sections)?
+    .with_fluid(match doc.get("fluid") {
+        None => Default::default(),
+        Some(a) if a.is_object() => emb_dynamics::Fluid {
+            density: num(a, "density", 0.)?,
+            viscosity: num(a, "viscosity", 0.)?,
+            wind: array(a, "wind", ZERO)?,
+        },
+        Some(_) => return Err("expected fluid object".into()),
+    })?;
     let world = response(
         World::new(model, bodies)?.with_mounts(mounts)?,
         &doc["contact_response"],

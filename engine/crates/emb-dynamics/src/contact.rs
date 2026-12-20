@@ -48,7 +48,32 @@ fn normalize(q: &mut [f64; 4]) -> Result<(), &'static str> {
 pub type Wrench = [f64; 6];
 
 impl Body {
-    fn acceleration(&self, gravity: V, loads: &[Wrench], i: usize) -> (V, V) {
+    fn drag_box(&self, fluid: Fluid) -> DragBox {
+        let t = self.inertial.map_or_else(
+            || {
+                let d = self.inertia();
+                core::array::from_fn(|i| mul(ID[i], d[i]))
+            },
+            |(_, t)| t,
+        );
+        fluid.drag(self.mass, t, basis(self.quat))
+    }
+    fn acceleration(
+        &self,
+        gravity: V,
+        loads: &[Wrench],
+        i: usize,
+        m: &Equations,
+        stage: Option<&RkBody>,
+    ) -> (V, V) {
+        if m.fluid.enabled() {
+            let (v, w) = stage.map_or((self.v, self.w), |s| (s.stage_v, s.stage_w));
+            let [x, y, z, a, b, c] = loads.get(i).copied().unwrap_or([0.; 6]);
+            let (df, dt) = self.fluid_wrench(m, i, v, w, None);
+            let force = add([x, y, z], df);
+            let torque = add([a, b, c], dt);
+            return (add(gravity, mul(force, 1. / self.mass)), self.inv(torque));
+        }
         if loads.is_empty() {
             return (gravity, [0.; 3]);
         }
@@ -398,8 +423,10 @@ impl Row {
         pair: [usize; 2],
         gravity: V,
         loads: &[Wrench],
+        m: &Equations,
+        rk: &[RkBody],
     ) -> f64 {
-        if loads.is_empty() {
+        if loads.is_empty() && !m.fluid.enabled() {
             return dot(self.dir, gravity)
                 * ((bodies[pair[1]].mass > 0.) as u8 as f64
                     - (bodies[pair[0]].mass > 0.) as u8 as f64);
@@ -407,7 +434,7 @@ impl Row {
         let mut a = 0.;
         for (side, i) in pair.into_iter().enumerate() {
             if bodies[i].mass > 0. {
-                let (linear, angular) = bodies[i].acceleration(gravity, loads, i);
+                let (linear, angular) = bodies[i].acceleration(gravity, loads, i, m, rk.get(i));
                 a += dot(self.arms[side], angular)
                     + dot(self.dir, linear) * if side == 0 { -1. } else { 1. };
             }
@@ -751,7 +778,8 @@ impl World {
         let mut shapes = Vec::with_capacity(bodies.len());
         let mut constraints = Vec::new();
         let m = &self.model;
-        let mut rk = if matches!(m.integrator, Integrator::Rk4 | Integrator::Implicit)
+        let mut rk = if m.fluid.enabled()
+            || matches!(m.integrator, Integrator::Rk4 | Integrator::Implicit)
             || matches!(
                 self.compliance,
                 Response::Elliptic(..) | Response::Pyramid(..)
@@ -1049,9 +1077,9 @@ fn resolve(
     }
     for (i, b) in bodies.iter_mut().enumerate() {
         if b.mass > 0. {
-            let (linear, angular) = b.acceleration(m.gravity, loads, i);
+            let (linear, angular) = b.acceleration(m.gravity, loads, i, m, None);
             b.v = add(b.v, mul(linear, h));
-            if !loads.is_empty() || euler {
+            if m.fluid.enabled() || !loads.is_empty() || euler {
                 let accel = if euler {
                     add(angular, b.gyro())
                 } else {
@@ -1093,6 +1121,8 @@ fn resolve(
                 initial[k] = v[k];
             }
             let raw = Equations {
+                sections: m.sections,
+                fluid: m.fluid,
                 tendons: m.tendons,
                 integrator: m.integrator,
                 pattern: m.pattern,
@@ -1194,7 +1224,7 @@ fn resolve(
                             // Normal acceleration target. Undo the free bodies' external kick;
                             // driven joint velocities are evaluated after the servo update.
                             let external =
-                                rows[0].free_acceleration(bodies, [i, j], m.gravity, loads);
+                                rows[0].free_acceleration(bodies, [i, j], m.gravity, loads, m, rk);
                             let speed = rows[0].speed(bodies, [i, j], v) - h * external;
                             // Smooth impedance ramp over the first millimetre.
                             let impedance = impedance(depth);
@@ -1274,7 +1304,7 @@ fn resolve(
                     for (side_index, side) in block.rigid.iter().enumerate() {
                         if let Some(id) = side.body {
                             let body = &bodies[id];
-                            let (a, _) = body.acceleration(m.gravity, loads, id);
+                            let (a, _) = body.acceleration(m.gravity, loads, id, m, rk.get(id));
                             speed += dot(side.linear[row], sub(body.v, mul(a, h)))
                                 + dot(side.angular[row], old_omega[idx][side_index]);
                         }
@@ -1455,9 +1485,11 @@ fn resolve(
         }
         if full && !impact {
             m.implicit_kick(q, &initial[..v.len()], v, ctrl, effort, f, l, scratch)?;
-            for (b, state) in bodies.iter_mut().zip(rk.iter()) {
+        }
+        if !impact && (full || (m.fluid.enabled() && m.integrator == Integrator::ImplicitFast)) {
+            for (i, (b, state)) in bodies.iter_mut().zip(rk.iter()).enumerate() {
                 if b.mass > 0. {
-                    b.implicit_spin(state.stage_w, h)?;
+                    b.implicit_spin(state, h, m, i, full)?;
                 }
             }
         }
@@ -1473,6 +1505,16 @@ fn resolve(
                 rhs[master] += h * d * (v[master] - initial[master]);
             }
             if m.integrator == Integrator::ImplicitFast {
+                m.drag_rows(&initial[..v.len()], f, |last, j, _, damping| {
+                    let mut dv = 0.;
+                    for k in 0..=last {
+                        let master = m.links[k].coupled.unwrap_or(k);
+                        dv += j[k] * (v[master] - initial[master]);
+                    }
+                    for k in 0..=last {
+                        rhs[m.links[k].coupled.unwrap_or(k)] += h * damping * j[k] * dv;
+                    }
+                });
                 for row in Cables(m.tendons) {
                     let x = CableEval::measure(row, q, &initial[..q.len()], m.links, f);
                     let (_, damping) = x.load(row, ctrl);

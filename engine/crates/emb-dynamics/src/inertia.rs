@@ -10,6 +10,31 @@ pub struct MassOperator<'a> {
     factor: Vec<f64>,
 }
 impl Model {
+    /// Adapted from MuJoCo 3.3.1 engine_setconst.c. The joint-space
+    /// stiffness already includes gear squared, so the transmission
+    /// factors cancel when converting the reflected damping back.
+    pub fn with_damping_ratios(mut self, ratios: &[(usize, f64)]) -> Result<Self, &'static str> {
+        if ratios.is_empty() {
+            return Ok(self);
+        }
+        let mut mass = vec![0.; self.links.len()];
+        for (i, j, x) in self.mass_operator(&self.zero().q)?.entries() {
+            if i == j {
+                mass[i] = x;
+            }
+        }
+        for &(i, r) in ratios {
+            let l = self.links.get_mut(i).ok_or("unknown servo axis")?;
+            if !r.is_finite() || r < 0. || l.kd != 0. {
+                return Err("invalid servo damping ratio");
+            }
+            l.kd = 2. * r * (mass[i] * l.kp).sqrt();
+            if !l.kd.is_finite() {
+                return Err("invalid servo damping");
+            }
+        }
+        Ok(self)
+    }
     pub fn mass_operator(&self, q: &[f64]) -> Result<MassOperator<'_>, &'static str> {
         let n = self.links.len();
         if q.len() != n || !q.iter().all(|x| x.is_finite()) {

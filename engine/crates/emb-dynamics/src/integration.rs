@@ -193,6 +193,15 @@ impl Equations<'_> {
                 }
             }
         }
+        self.drag_rows(initial, f, |last, j, _, damping| {
+            for row in 0..=last {
+                if j[row] != 0. {
+                    for col in 0..=last {
+                        a[master(row)][master(col)] += self.dt * damping * j[row] * j[col];
+                    }
+                }
+            }
+        });
         d[..n].copy_from_slice(&initial[..n]);
         for j in 0..n {
             d[j] = initial[j] + 1.;

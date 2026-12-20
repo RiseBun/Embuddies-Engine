@@ -71,6 +71,8 @@ pub unsafe extern "ptx-kernel" fn advance(
         links[j] = (*models.add(j)).decode();
     }
     let equations = Equations {
+        sections: &[],
+        fluid: Fluid::default(),
         tendons: &[],
         integrator: Integrator::decode((*models).slide >> 1),
         pattern: &MassPattern::new(&links[..n]),

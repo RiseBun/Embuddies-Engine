@@ -102,10 +102,13 @@ impl Frame {
     }
 }
 
+include!("fluid.rs");
 include!("tendon.rs");
 include!("sparse.rs");
 include!("integration.rs");
 struct Equations<'a> {
+    sections: &'a [f64],
+    fluid: Fluid,
     tendons: &'a [f64],
     integrator: Integrator,
     pattern: &'a MassPattern,
@@ -195,6 +198,14 @@ impl Equations<'_> {
         let h = self.dt;
         self.assemble(q, v, f, m, b);
         self.cable_force(q, v, ctrl, f, m, b);
+        self.drag_rows(v, f, |last, j, force, damping| {
+            for i in 0..=last {
+                b[i] += j[i] * force;
+            }
+            if self.integrator == Integrator::ImplicitFast {
+                self.outer(m, j, h * damping);
+            }
+        });
         for (i, l) in self.links.iter().enumerate() {
             let v = v[i];
             let drive =

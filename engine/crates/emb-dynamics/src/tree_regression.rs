@@ -87,6 +87,8 @@ mod tree_regression {
                     })
                     .collect();
                 let e = Equations {
+                    sections: &[],
+                    fluid: Fluid::default(),
                     tendons: &[],
                     integrator: Integrator::Euler,
                     pattern: &MassPattern::new(&links),
@@ -142,6 +144,8 @@ mod tree_regression {
                     }
                 }
                 let reduced = Equations {
+                    sections: &[],
+                    fluid: Fluid::default(),
                     tendons: &[],
                     integrator: Integrator::Euler,
                     links: &coupled,
