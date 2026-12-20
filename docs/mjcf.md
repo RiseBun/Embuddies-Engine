@@ -51,7 +51,7 @@ feedback to the joint, independently of the mechanical joint limits.
   degree/radian angles, xyz Euler, quaternion, axis-angle and z-axis frames.
   Traversal composes fixed frames and shifts the native origin to the pivot.
   Welded children contribute their mass and inertia to their moving owner.
-- Box, sphere, cylinder, capsule, static plane, OBJ and STL. Planes use a
+- Box, sphere, cylinder, capsule, static plane, OBJ, STL and [inline mesh assets](mesh-assets.md). Planes use a
   finite slab. Capsule contact uses a cylinder and two spheres. The inertial
   tensor uses the analytical solid capsule formula. Mesh contact uses convex
   hulls. Textures, transparency and material shading are not reproduced.
@@ -66,7 +66,7 @@ feedback to the joint, independently of the mechanical joint limits.
 - [Fixed and site-based tendons](tendons.md) with pulley branches, spring dead bands, damping, armature and scalar drives.
 - Unsupported areas include floating-base articulated children, muscle
   actuators, wrapping beyond [sphere and cylinder guides](wrap.md) and tendon constraints, flex models, custom plugins, sensors outside the [native set](sensors.md),
-  keyframes, mesh asset preprocessing options and MJCF camera semantics.
+  keyframes, optional mesh normal and UV attributes and MJCF camera semantics.
   The native camera and simulation stream can still collect RGB, optical
   depth, world normals, part identifiers, contacts and joint trajectories.
   Do not use successful import alone as evidence of dynamics parity.

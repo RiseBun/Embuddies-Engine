@@ -13,7 +13,11 @@ acceleration and home inverse weights to the native impulse formulation. The eng
 tendon.rs and wrap.rs adapt tendon path Jacobians, spring forces and
 sphere/cylinder wrapping to allocation-free CPU and NVPTX code.
 
+mjcf.rs and mass.rs adapt reference-frame transformations, shell and legacy
+mesh mass properties to native indexed geometry and full inertia tensors.
+
 Upstream files and Git blob IDs:
+- src/user/user_mesh.cc f999fc9a746124582c9b8fd77c487db68b85931b
 - src/engine/engine_util_misc.c 528b8f21af6e3f869d104c2c43a7c3b2da1efc65
 - src/engine/engine_setconst.c eece506c164b1abed8ad625e7025a655517b8156
 - src/engine/engine_core_smooth.c 0bb97dc7a3bed2f09a244f09225104f595212a0a

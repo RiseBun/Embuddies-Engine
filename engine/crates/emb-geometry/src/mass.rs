@@ -130,6 +130,87 @@ fn primitive(v: &Value, kind: &str, density: f64) -> Result<Properties, String> 
     Ok((mass, pos, tensor))
 }
 
+// Modified Rust port of mjCMesh::ComputeVolume, ComputeSurfaceArea and
+// ComputeInertia (MuJoCo 3.3.1 user_mesh.cc). Copyright 2021 DeepMind
+// Technologies Limited, Apache-2.0. See THIRD_PARTY.md.
+fn mesh_properties(mesh: crate::sweep::Mesh, mode: &str) -> Result<Properties, String> {
+    use crate::solid::{self, cross, dot, sub};
+    match mode {
+        "exact" => return solid::moments(mesh),
+        "convex" => return solid::moments(crate::hull::hull(mesh.0)?),
+        "legacy" | "shell" => {}
+        _ => return Err("invalid mesh inertia mode".into()),
+    }
+    // recipe::build has already validated the closed indexed mesh.
+    // Work around a nearby vertex to keep translations out of second moments.
+    let (mut vertices, faces) = mesh;
+    let origin = vertices[0];
+    for p in &mut vertices {
+        *p = sub(*p, origin);
+    }
+    let triangle = |f: [usize; 3]| f.map(|i| vertices[i]);
+    let area = |[a, b, c]: [V; 3]| {
+        let n = cross(sub(b, a), sub(c, a));
+        0.5 * dot(n, n).sqrt()
+    };
+    let mut centroid = [0.; 3];
+    let mut surface = 0.;
+    for &f in &faces {
+        let [a, b, c] = triangle(f);
+        let weight = area([a, b, c]);
+        surface += weight;
+        for i in 0..3 {
+            centroid[i] += weight * (a[i] + b[i] + c[i]) / 3.;
+        }
+    }
+    positive(surface)?;
+    centroid = centroid.map(|x| x / surface);
+    let shell = mode == "shell";
+    let volume = |[a, b, c]: [V; 3]| dot(a, cross(b, c)).abs() / 6.;
+    let mut com = centroid;
+    if !shell {
+        let mut sum = [0.; 3];
+        let mut mass = 0.;
+        for &f in &faces {
+            let points = triangle(f).map(|p| sub(p, centroid));
+            let w = volume(points);
+            mass += w;
+            for p in points {
+                for i in 0..3 {
+                    sum[i] += p[i] * w / 4.;
+                }
+            }
+        }
+        positive(mass)?;
+        com = from_fn(|i| centroid[i] + sum[i] / mass);
+    }
+    let mut weight = 0.;
+    let mut second = [[0.; 3]; 3];
+    for &f in &faces {
+        let points = triangle(f).map(|p| sub(p, com));
+        let w = if shell { area(points) } else { volume(points) };
+        weight += w;
+        let sum: V = from_fn(|i| points[0][i] + points[1][i] + points[2][i]);
+        let factor = w / if shell { 12. } else { 20. };
+        for i in 0..3 {
+            for j in 0..3 {
+                second[i][j] +=
+                    factor * (sum[i] * sum[j] + points.iter().map(|p| p[i] * p[j]).sum::<f64>());
+            }
+        }
+    }
+    let tensor = from_fn(|i| {
+        from_fn(|j| {
+            if i == j {
+                second[(i + 1) % 3][(i + 1) % 3] + second[(i + 2) % 3][(i + 2) % 3]
+            } else {
+                -second[i][j]
+            }
+        })
+    });
+    Ok((positive(weight)?, from_fn(|i| origin[i] + com[i]), tensor))
+}
+
 fn part(v: &Value) -> Result<Properties, String> {
     let density = match v.get("density") {
         None => 600.,
@@ -139,7 +220,13 @@ fn part(v: &Value) -> Result<Properties, String> {
         k @ ("box" | "sphere" | "cylinder") => primitive(v, k, density),
         _ => {
             let mesh = crate::recipe::build(v, 0, &mut 64)?;
-            let (volume, com, tensor) = crate::solid::moments(mesh)?;
+            let (volume, com, tensor) = match v.get("mesh_inertia") {
+                Some(mode) if v["kind"] == "mesh" => {
+                    mesh_properties(mesh, mode.as_str().ok_or("expected mesh inertia name")?)?
+                }
+                Some(_) => return Err("mesh inertia requires a mesh".into()),
+                None => crate::solid::moments(mesh)?,
+            };
             Ok((
                 positive(volume * density)?,
                 com,

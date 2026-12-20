@@ -259,7 +259,14 @@ impl View {
             return Ok(json!({"hit":false}));
         }
         let labels = self.skin.as_ref().map_or(&self.t.labels, |s| &s.labels);
-        let (body, part) = labels.get(slot - 1).ok_or("bad pick index")?;
+        let selected = self
+            .skin
+            .as_ref()
+            .and_then(|s| s.source_parts.get(slot - 1))
+            .copied()
+            .flatten()
+            .unwrap_or(slot - 1);
+        let (body, part) = labels.get(selected).ok_or("bad pick index")?;
         let z = f32::from_le_bytes(img.depth[..4].try_into()?) as f64;
         let end = if v["end"].is_null() {
             uv
@@ -274,7 +281,7 @@ impl View {
             v["snap"].as_f64().unwrap_or(0.),
         )?;
         Ok(
-            json!({"hit":true,"body":body,"part":part,"point":point,"delta":delta,"visual":slot>self.t.labels.len()}),
+            json!({"hit":true,"body":body,"part":part,"point":point,"delta":delta,"visual":selected>=self.t.labels.len()}),
         )
     }
     fn goto(&mut self, to: usize, driver: &Driver, manual: Option<Vec<f64>>) -> R<()> {

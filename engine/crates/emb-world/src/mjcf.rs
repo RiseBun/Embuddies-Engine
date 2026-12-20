@@ -883,36 +883,8 @@ fn compile(xml: &str, read: &dyn Fn(&str) -> R<Vec<u8>>) -> R<String> {
                         c.warnings.insert("Image textures are omitted.".into());
                     }
                     "mesh" => {
-                        attrs(&a, "name class file scale")?;
-                        let file = req(&a, "file")?;
-                        let path = if dir.is_empty() {
-                            file.into()
-                        } else {
-                            format!("{}/{file}", dir.trim_end_matches('/'))
-                        };
-                        let bytes = files.bytes(&path)?;
-                        let fmt = Path::new(file)
-                            .extension()
-                            .and_then(|x| x.to_str())
-                            .ok_or("mesh format")?
-                            .to_ascii_lowercase();
-                        let key = get(
-                            &a,
-                            "name",
-                            Path::new(file)
-                                .file_stem()
-                                .and_then(|x| x.to_str())
-                                .ok_or("mesh name")?,
-                        );
-                        let (v, t) =
-                            asset::decode(&bytes, &fmt, arr(&a, "scale", [1.; 3])?, false, None)?;
-                        if c.meshes
-                            .insert(
-                                key.to_string(),
-                                json!({"kind":"mesh","vertices":v,"faces":t}),
-                            )
-                            .is_some()
-                        {
+                        let (key, mesh) = mesh_asset(&a, &mut files, dir)?;
+                        if c.meshes.insert(key, mesh).is_some() {
                             return Err("duplicate mesh".into());
                         }
                     }
@@ -1443,4 +1415,107 @@ impl Compiler {
         }
         Ok(())
     }
+}
+
+// Modified Rust port of mjCMesh::ApplyTransformations in user_mesh.cc,
+// MuJoCo 3.3.1, Copyright 2021 DeepMind Technologies Limited, Apache-2.0.
+// Geometry stays in the asset frame. Body inertia is integrated separately.
+fn mesh_asset(a: &Attr, files: &mut Files<'_>, dir: &str) -> R<(String, Value)> {
+    use emb_geometry::{hull, solid};
+    attrs(
+        a,
+        "name class file scale vertex face refpos refquat inertia",
+    )?;
+    let mode = get(a, "inertia", "legacy");
+    if !matches!(mode, "legacy" | "exact" | "convex" | "shell") {
+        return Err("invalid mesh inertia".into());
+    }
+    let scale = arr(a, "scale", [1.; 3])?;
+    if scale.contains(&0.) {
+        return Err("zero mesh scale".into());
+    }
+    let origin = arr(a, "refpos", Z)?;
+    let [w, x, y, z] = unit(arr(a, "refquat", ID)?)?;
+    let (name, mut vertices, mut faces) = if a.contains_key("file") {
+        if a.contains_key("vertex") || a.contains_key("face") {
+            return Err("ambiguous mesh sources".into());
+        }
+        let file = req(a, "file")?;
+        let path = if dir.is_empty() {
+            file.into()
+        } else {
+            format!("{}/{file}", dir.trim_end_matches('/'))
+        };
+        let bytes = files.bytes(&path)?;
+        let file = Path::new(file);
+        let fmt = file
+            .extension()
+            .and_then(|x| x.to_str())
+            .ok_or("mesh format")?
+            .to_ascii_lowercase();
+        let key = get(
+            a,
+            "name",
+            file.file_stem()
+                .and_then(|x| x.to_str())
+                .ok_or("mesh name")?,
+        );
+        let (v, t) = asset::decode(&bytes, &fmt, [1.; 3], false, None)?;
+        (key, v, t)
+    } else {
+        let nums = numbers(req(a, "vertex")?)?;
+        if !(12..=900_000).contains(&nums.len()) || nums.len() % 3 != 0 {
+            return Err("expected at least four mesh points in xyz triples".into());
+        }
+        let v: Vec<V> = nums.chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect();
+        let mut t = vec![];
+        if a.contains_key("face") {
+            let mut words = req(a, "face")?.split_whitespace();
+            while let Some(first) = words.next() {
+                if t.len() >= 600_000 {
+                    return Err("too many mesh faces".into());
+                }
+                let parse = |s: &str| {
+                    s.parse::<usize>()
+                        .ok()
+                        .filter(|i| *i < v.len())
+                        .ok_or("mesh triangle index out of bounds")
+                };
+                t.push([
+                    parse(first)?,
+                    parse(words.next().ok_or("incomplete triangle")?)?,
+                    parse(words.next().ok_or("incomplete triangle")?)?,
+                ]);
+            }
+        }
+        (req(a, "name")?, v, t)
+    };
+    if name.is_empty() {
+        return Err("missing mesh name".into());
+    }
+    for p in &mut vertices {
+        let local = rot([w, -x, -y, -z], sub(*p, origin));
+        *p = std::array::from_fn(|i| local[i] * scale[i]);
+        if !p.iter().all(|x| x.is_finite()) {
+            return Err("mesh transformation overflow".into());
+        }
+    }
+    let (v, t) = if faces.is_empty() {
+        hull::hull(vertices)?
+    } else {
+        // MuJoCo file loaders fix winding for reflections. Inline exact faces
+        // are authored directly in the transformed coordinate handedness.
+        if (a.contains_key("file") || mode != "exact")
+            && scale.iter().filter(|&&d| d < 0.).count() % 2 != 0
+        {
+            for f in &mut faces {
+                f.swap(1, 2);
+            }
+        }
+        solid::transform((vertices, faces), [1.; 3], ID, Z)?
+    };
+    Ok((
+        name.into(),
+        json!({"kind":"mesh","vertices":v,"faces":t,"mesh_inertia":mode}),
+    ))
 }

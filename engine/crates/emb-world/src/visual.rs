@@ -9,6 +9,8 @@ pub type Label = (String, String);
 pub struct Visuals {
     pub rig: std::sync::Arc<Rig>,
     pub labels: Vec<Label>,
+    /// Source part index for camera-only surfaces derived from a collision mesh.
+    pub source_parts: Vec<Option<usize>>,
     pub colors: Vec<V>,
     pub materials: Vec<[f64; 2]>,
 }
@@ -30,10 +32,17 @@ fn vec3(v: &Value, k: &str, default: V) -> R<V> {
 }
 pub fn compile(doc: &Value, joints: &[String], parts: &[Label]) -> R<Option<Visuals>> {
     let nodes = doc["bodies"].as_array().ok_or("missing bodies")?;
-    if !nodes.iter().any(|b| b.get("visuals").is_some()) {
+    let original_mesh = |p: &Value| p["kind"] == "mesh" && p.get("mesh_inertia").is_some();
+    if !nodes.iter().any(|b| {
+        b.get("visuals").is_some()
+            || b["parts"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(original_mesh))
+    }) {
         return Ok(None);
     }
     let mut labels = parts.to_vec();
+    let mut source_parts = vec![None; parts.len()];
     let mut used: HashSet<_> = labels.iter().cloned().collect();
     let mut fixed = HashMap::<&str, V>::new();
     let mut surfaces = vec![];
@@ -61,15 +70,43 @@ pub fn compile(doc: &Value, joints: &[String], parts: &[Label]) -> R<Option<Visu
         if floating {
             ordinal += 1
         }
-        let Some(list) = b.get("visuals") else {
-            continue;
+        let explicit = match b.get("visuals") {
+            Some(list) => list.as_array().ok_or("expected visuals array")?.as_slice(),
+            None => &[],
         };
-        for v in list.as_array().ok_or("expected visuals array")? {
+        // An explicit replacement always wins. Otherwise read the current edited
+        // part directly, without copying any vertices into the persistent scene.
+        let originals = b["parts"].as_array().into_iter().flatten().filter(|p| {
+            original_mesh(p)
+                && !explicit.iter().any(|v| {
+                    v["replaces"]
+                        .as_array()
+                        .is_some_and(|ids| ids.contains(&p["id"]))
+                })
+        });
+        for (v, derived) in explicit
+            .iter()
+            .map(|v| (v, false))
+            .chain(originals.map(|v| (v, true)))
+        {
             let id = v["id"]
                 .as_str()
                 .filter(|x| !x.is_empty())
                 .ok_or("missing visual id")?;
-            let label = (name.to_string(), id.to_string());
+            let mut label = (name.to_string(), id.to_string());
+            if derived {
+                let source = parts
+                    .iter()
+                    .position(|p| p == &label)
+                    .ok_or("missing mesh source")?;
+                hidden.push(source);
+                source_parts.push(Some(source));
+                while used.contains(&label) {
+                    label.1.push_str("@surface");
+                }
+            } else {
+                source_parts.push(None);
+            }
             if !used.insert(label.clone()) {
                 return Err("duplicate camera label".into());
             }
@@ -138,6 +175,7 @@ pub fn compile(doc: &Value, joints: &[String], parts: &[Label]) -> R<Option<Visu
     let rig = Rig::mounted(hidden, surfaces, &free, None)?;
     Ok(Some(Visuals {
         rig: rig.into(),
+        source_parts,
         labels,
         colors,
         materials,

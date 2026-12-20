@@ -146,3 +146,65 @@ fn fixed_guide_applies_force_to_both_ends() {
     assert!(t.world.state.v[1] < 0.);
     assert!(t.world.tendon_state()[0].1 < 0.);
 }
+
+#[test]
+fn channel_mass_modes_keep_original_faces() {
+    let xml = include_str!("../../../../examples/channel.xml");
+    let mut topology = None;
+    for (mode, expected) in [
+        ("exact", 0.75264),
+        ("legacy", 0.9265460596413031),
+        ("convex", 0.96768),
+        ("shell", 41.472),
+    ] {
+        let doc = from_upload(&xml.replace("exact", mode), &HashMap::new()).unwrap();
+        let s: Value = serde_json::from_str(&doc).unwrap();
+        let parts = s["bodies"][0]["parts"].as_array().unwrap();
+        let (mass, center, _) = emb_geometry::mass::compound(parts).unwrap();
+        assert!((mass - expected).abs() < 1e-11);
+        assert!((center[0] - 0.13).abs() < 1e-12);
+        let faces = &parts[0]["faces"];
+        assert_eq!(faces.as_array().unwrap().len(), 28);
+        assert_eq!(topology.get_or_insert_with(|| faces.clone()), faces);
+        assert_eq!(s["collision_proxies"]["fork"], "convex_hull");
+        let scene = scene::compile(doc.as_bytes()).unwrap();
+        let skin = emb_world::visual::compile(&s, &scene.joints, &scene.labels)
+            .unwrap()
+            .unwrap();
+        assert_eq!(skin.labels.len(), scene.labels.len() + 1);
+        assert_eq!(skin.source_parts.last(), Some(&Some(0)));
+        assert_eq!(skin.labels.last().unwrap().1, "fork@surface");
+    }
+}
+
+#[test]
+fn inline_mesh_cloud_and_invalid_topology() {
+    let xml = r#"<mujoco><asset><mesh name="a" vertex="0 0 0 1 0 0 0 1 0 0 0 1 .1 .1 .1"/></asset>
+    <worldbody><geom type="mesh" mesh="a"/></worldbody></mujoco>"#;
+    let doc = from_upload(xml, &HashMap::new()).unwrap();
+    let s: Value = serde_json::from_str(&doc).unwrap();
+    assert_eq!(
+        s["bodies"][0]["parts"][0]["faces"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    for attr in [
+        "scale='0 1 1'",
+        "refquat='0 0 0 0'",
+        "inertia='other'",
+        "face='0 2 5'",
+        "face='1 2'",
+        "face='0 1 2'",
+        "file='absent.obj'",
+    ] {
+        let bad = xml.replace("vertex=", &format!("{attr} vertex="));
+        assert!(from_upload(&bad, &HashMap::new()).is_err(), "{attr}");
+    }
+    assert!(from_upload(
+        &xml.replace("0 0 1 .1 .1 .1", "1 1 0 .1 .1 0"),
+        &HashMap::new()
+    )
+    .is_err());
+}
