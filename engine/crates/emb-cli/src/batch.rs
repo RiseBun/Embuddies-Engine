@@ -1,0 +1,123 @@
+//! Stream reproducible native trajectories, one JSON object per control boundary.
+use emb_cuda::physics::ContactBatch;
+use emb_world::{family, native::coordinates, scene};
+use serde_json::json;
+use std::{
+    ffi::OsString,
+    fs,
+    io::{self, Write},
+};
+type R<T> = Result<T, Box<dyn std::error::Error>>;
+const HELP: &str =
+    "emb batch FAMILY.json ACTIONS.json [--worlds N] [--stride N] [--seed N] [--cuda-physics N]";
+enum Commands {
+    Shared(Vec<Vec<f64>>),
+    Separate(Vec<Vec<Vec<f64>>>),
+}
+pub fn run(mut args: impl Iterator<Item = OsString>) -> R<()> {
+    let raw = fs::read_to_string(args.next().ok_or(HELP)?)?;
+    let data = fs::read(args.next().ok_or(HELP)?)?;
+    let controls = match serde_json::from_slice(&data) {
+        Ok(xs) => Commands::Shared(xs),
+        Err(_) => Commands::Separate(serde_json::from_slice(&data)?),
+    };
+    let (mut n, mut stride, mut seed, mut device) = (1usize, 1usize, 7u64, None);
+    while let Some(k) = args.next() {
+        let v = args.next().ok_or(HELP)?;
+        let v = v.to_str().ok_or(HELP)?;
+        match k.to_str().ok_or(HELP)? {
+            "--worlds" => n = v.parse()?,
+            "--stride" => stride = v.parse()?,
+            "--seed" => seed = v.parse()?,
+            "--cuda-physics" if device.is_none() => device = Some(v.parse::<i32>()?),
+            _ => return Err(HELP.into()),
+        }
+    }
+    if !(1..=4096).contains(&n) || !(1..=512).contains(&stride) {
+        return Err(HELP.into());
+    }
+    let mut scenes = Vec::with_capacity(n);
+    let mut attempts = Vec::with_capacity(n);
+    for lane in 0..n {
+        let mut selected = None;
+        for attempt in 0..16 {
+            let sample = family::sample(&raw, seed, lane as u64, attempt)?;
+            let t = scene::compile(sample.as_bytes())?;
+            let depth = t.world.initial_penetration();
+            if depth.is_finite() && depth <= 1e-5 {
+                selected = Some(t);
+                attempts.push(attempt);
+                break;
+            }
+        }
+        scenes.push(selected.ok_or("initial overlap after 16 samples")?);
+    }
+    let steps = match &controls {
+        Commands::Shared(xs) => xs.len(),
+        Commands::Separate(xs) => xs.len(),
+    };
+    if steps == 0 {
+        return Err("empty action sequence".into());
+    }
+    for i in 0..steps {
+        let valid = match &controls {
+            Commands::Shared(xs) => scenes.iter().all(|s| s.world.valid_target(&xs[i])),
+            Commands::Separate(xs) => {
+                xs[i].len() == n
+                    && scenes
+                        .iter()
+                        .zip(&xs[i])
+                        .all(|(s, u)| s.world.valid_target(u))
+            }
+        };
+        if !valid {
+            return Err(format!("invalid lane count or actuator target at frame {i}").into());
+        }
+    }
+    let mut gpu = device
+        .map(|id| ContactBatch::new(id, &scenes.iter().map(|s| &s.world).collect::<Vec<_>>(), n))
+        .transpose()?;
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    let t = &scenes[0];
+    writeln!(
+        out,
+        "{}",
+        json!({"schema":"emb.batch.v1","backend":if gpu.is_some(){"cuda"}else{"cpu"},"device":device,"seed":seed,"stride":stride,"attempts":attempts,"joints":t.joints,"free_bodies":t.free.iter().map(|x|&x.0).collect::<Vec<_>>(),"parts":t.labels,"dt":t.dt})
+    )?;
+    for i in 0..=steps {
+        let mut states = Vec::with_capacity(n);
+        for t in &scenes {
+            let w = &t.world;
+            let (q, v) = coordinates(w);
+            states.push(json!({"qpos":q,"qvel":v,"ncon":w.contacts.len(),"contacts":w.contacts.iter().map(|c|json!({"a":c.a,"b":c.b,"impulse":c.impulse})).collect::<Vec<_>>() }));
+        }
+        writeln!(
+            out,
+            "{}",
+            json!({"tick":scenes[0].world.state.tick,"states":states})
+        )?;
+        out.flush()?;
+        if i == steps {
+            break;
+        }
+        let shared;
+        let u = match &controls {
+            Commands::Shared(xs) => {
+                shared = vec![xs[i].clone(); n];
+                &shared
+            }
+            Commands::Separate(xs) => &xs[i],
+        };
+        if let Some(g) = &mut gpu {
+            let full = g.step_full(u, stride)?;
+            for (s, row) in scenes.iter_mut().zip(full.chunks_exact(g.full_width())) {
+                s.world.sync_device(row, stride as u64)?;
+            }
+        } else {
+            for (s, a) in scenes.iter_mut().zip(u) {
+                s.world.advance(a, stride)?;
+            }
+        }
+    }
+    Ok(())
+}

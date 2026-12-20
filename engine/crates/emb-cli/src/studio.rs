@@ -7,13 +7,16 @@ use std::{ffi::OsString, fs, path::PathBuf};
 mod server;
 type R<T> = Result<T, Box<dyn std::error::Error>>;
 const HELP: &str =
-    "emb studio SCENE.json [--port 8121] [--cuda auto|N] [--open] [--actions FILE --stride N | --imitation DIR]";
+    "emb studio SCENE.json [--port 8121] [--cuda auto|N] [--cuda-physics N] [--open] [--actions FILE --stride N | --imitation DIR]";
 enum Driver {
     Manual(usize),
     Replay(Vec<Vec<f64>>, usize),
     Learned(Model),
 }
 struct View {
+    ordinal: Option<i32>,
+    solver: Option<emb_cuda::physics::ContactBatch>,
+    dirty: bool,
     raw: String,
     doc: Value,
     t: scene::Scene,
@@ -27,7 +30,7 @@ struct View {
     at: usize,
 }
 impl View {
-    fn new(raw: String, driver: &Driver) -> R<Self> {
+    fn new(raw: String, driver: &Driver, ordinal: Option<i32>) -> R<Self> {
         let t = scene::compile(raw.as_bytes())?;
         let doc: Value = serde_json::from_str(&raw)?;
         let crate::simulate::Palette {
@@ -46,7 +49,13 @@ impl View {
         };
         let start = t.world.clone();
         let row = Self::initial(&start);
+        let solver = ordinal
+            .map(|id| emb_cuda::physics::ContactBatch::new(id, &[&start], 1))
+            .transpose()?;
         Ok(Self {
+            solver,
+            ordinal,
+            dirty: false,
             raw,
             doc,
             t,
@@ -161,7 +170,11 @@ impl View {
             Driver::Learned(m) => m.stride,
             Driver::Manual(n) | Driver::Replay(_, n) => *n,
         };
-        let from = if to < self.at { 0 } else { self.at };
+        let from = if to < self.at || self.dirty {
+            0
+        } else {
+            self.at
+        };
         if to > 100000
             || (to - from) * stride > 100000
             || (manual.is_some() && (!matches!(driver, Driver::Manual(_)) || to != self.at + 1))
@@ -178,12 +191,20 @@ impl View {
         } else {
             self.row.clone()
         };
+        // A failed seek must never promote partial device state to the next request.
+        if let Some(gpu) = &mut self.solver {
+            self.dirty = true;
+            if from == 0 {
+                gpu.reset()?;
+            }
+        }
         for i in from..to {
             let u = match driver {
                 Driver::Replay(rows, _) => rows.get(i).ok_or("end of recording")?.clone(),
                 Driver::Learned(m) => m.act(i, &row, &self.ids)?,
                 Driver::Manual(_) => manual
                     .as_ref()
+                    .filter(|_| i == self.at)
                     .or_else(|| self.history.get(i))
                     .ok_or("no recorded action")?
                     .clone(),
@@ -191,15 +212,38 @@ impl View {
             if !w.valid_target(&u) {
                 return Err("invalid actuator target or range".into());
             }
-            let hits = w.control_interval(&u, None, stride)?;
+            let hits = if let Some(gpu) = &mut self.solver {
+                // Imitation observes integrated impulses, not only the last contact.
+                let mut hits = vec![[0.; 3]; w.part_count()];
+                for _ in 0..stride {
+                    let row = gpu.step_full(std::slice::from_ref(&u), 1)?;
+                    w.sync_device(&row, 1)?;
+                    for hit in &w.contacts {
+                        for (k, d) in hit.impulse.iter().enumerate() {
+                            hits[hit.a][k] -= d;
+                            hits[hit.b][k] += d;
+                        }
+                    }
+                }
+                if hits.iter().flatten().any(|x| !x.is_finite()) {
+                    return Err("nonfinite impulse".into());
+                }
+                hits
+            } else {
+                w.control_interval(&u, None, stride)?
+                    .into_iter()
+                    .map(|x| x.impulse)
+                    .collect::<Vec<_>>()
+            };
             let (q, v) = coordinates(&w);
             row = json!({"tick":w.state.tick,"time":w.state.tick as f64*self.t.dt,"action":u,
-        "qpos":q,"qvel":v,"ncon":w.contacts.len(),"part_impulse":hits.iter().map(|x|x.impulse).collect::<Vec<_>>()});
+        "qpos":q,"qvel":v,"ncon":w.contacts.len(),"part_impulse":hits});
         }
         if let Some(u) = manual {
             self.history.truncate(self.at);
             self.history.push(u)
         }
+        self.dirty = false;
         self.at = to;
         self.t.world = w;
         self.row = row;
@@ -222,7 +266,7 @@ impl Studio {
             Driver::Replay(rows, _) => ("actions", rows.len()),
             Driver::Learned(m) => ("imitation", m.phases.len()),
         };
-        let mut state = json!({"rev":self.rev,"at":v.at,"length":len,"driver":driver,"row":v.row,"undo":self.undo.len(),"redo":self.redo.len(),"joints":v.t.joints});
+        let mut state = json!({"physics":if v.solver.is_some(){"cuda"}else{"cpu"},"physics_device":v.ordinal,"rev":self.rev,"at":v.at,"length":len,"driver":driver,"row":v.row,"undo":self.undo.len(),"redo":self.redo.len(),"joints":v.t.joints});
         if full {
             state["scene"] = v.doc.clone();
             if let Some((name, uploads, bytes)) = self.gpu.as_ref().and_then(|d| d.stats().ok()) {
@@ -251,7 +295,7 @@ impl Studio {
                     "/undo" => self.undo.last().ok_or("nothing to undo")?.clone(),
                     _ => self.redo.last().ok_or("nothing to redo")?.clone(),
                 };
-                let next = View::new(raw, &self.driver)?;
+                let next = View::new(raw, &self.driver, self.view.ordinal)?;
                 let prev = std::mem::replace(&mut self.view, next).raw;
                 if op == "/undo" {
                     self.undo.pop();
@@ -287,6 +331,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> R<()> {
     let mut actions = None;
     let mut model = None;
     let mut cuda = None;
+    let mut ordinal = None;
     let mut open = false;
     while let Some(k) = args.next() {
         if k == "--open" {
@@ -295,6 +340,9 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> R<()> {
         }
         let v = args.next().ok_or(HELP)?;
         match k.to_str().ok_or(HELP)? {
+            "--cuda-physics" if ordinal.is_none() => {
+                ordinal = Some(v.to_str().ok_or(HELP)?.parse::<i32>()?)
+            }
             "--cuda" if cuda.is_none() => cuda = Some(v),
             "--port" => port = v.to_str().ok_or(HELP)?.parse()?,
             "--stride" => stride = Some(v.to_str().ok_or(HELP)?.parse::<usize>()?),
@@ -317,7 +365,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> R<()> {
     } else {
         Driver::Manual(n)
     };
-    let view = View::new(fs::read_to_string(file)?, &driver)?;
+    let view = View::new(fs::read_to_string(file)?, &driver, ordinal)?;
     let gpu = match cuda {
         None => None,
         Some(s) if s == "auto" => match emb_cuda::CudaCamera::new(0) {
@@ -354,6 +402,7 @@ mod tests {
         let view = View::new(
             include_str!("../../../../examples/linear.json").into(),
             &driver,
+            None,
         )
         .unwrap();
         Studio {

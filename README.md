@@ -5,6 +5,7 @@
 | 入口 | 实际执行 | 依赖 |
 | --- | --- | --- |
 | `World.load("scene.json", backend="rust")` | Engine 场景、刚体与关节步进、快照和分支 | 默认原生包，CPU 无需安装其他仿真器 |
+| `emb batch / studio / ppo --cuda-physics 0` | Rust 原生接触求解，PPO 支持 GPU 更新 | CUDA 版独立程序与 NVIDIA 驱动 |
 | `train --cuda-physics --contacts` | Rust NVPTX 批量接触与关节求解 | 支持 CUDA 的构建、驱动和 Python 训练环境 |
 | `World.load("world.xml")` | MJCF 由 MuJoCo 求解，Rust 调用其动态库 | 单独安装 reference 构建和 MuJoCo 3.3.1 |
 | `warp_batch.py --lab` | MuJoCo Warp 步进，Isaac Lab 管理任务 | 独立对照环境 |
@@ -36,6 +37,24 @@ does not establish lateral, joint-force, or real-hardware accuracy.
 新功能见 [机器人训练与实拍数据工作流](ROBOTICS.md) 和 [L40S 验证报告](VALIDATION.md)。
 用于具身研究的环境编译、编辑、仿真和轨迹采集工具。输入是带稳定 ID 的零件和关节描述，输出是可编辑场景、可执行 MJCF、批量评测和控制步对齐的 HDF5 数据。
 
+## 独立程序的 GPU 物理与训练
+
+```sh
+EMB_CUDA_BUILD=1 cargo build -r --locked -p emb-cli
+emb batch examples/transfer.json examples/transfer-actions.json --worlds 8 --stride 20 --cuda-physics 0 > states.jsonl
+emb studio examples/transfer.json --actions examples/transfer-actions.json --stride 20 --cuda-physics 0 --cuda auto --open
+emb ppo examples/linear.json examples/linear.json new-run --worlds 32 --updates 240 --seed 7 --cuda-physics 0
+emb episodes examples/linear.json new-eval --episodes 128 --seed 5792 --workers 4 --policy new-run
+python scripts/audit_cuda_physics.py target/release/emb
+```
+
+Windows PowerShell 编译前设置 `$env:EMB_CUDA_BUILD='1'`。使用已有 CUDA 版 emb 时无需 Rust、Python 或其他仿真引擎。上面的 Python 仅用于自动比对。相机选项 `--cuda` 与求解器选项 `--cuda-physics` 相互独立。物理默认使用 CPU，指定 CUDA 设备失败时直接报错。
+
+- `batch` 按种子（默认 7）和世界编号采样场景 variations。支持 1 至 4096 个世界，控制间隔 1 至 512 步。输入可为 [帧][关节] 共享控制或 [帧][世界][关节] 独立控制。首行输出场景布局、采样尝试编号和后端，随后输出初态和每个控制边界的坐标、速度及末步接触冲量。CPU 逐世界执行作为核对基准。CUDA 同批要求步长、关节数、碰撞记录宽度一致。完整状态读回和 JSON 序列化有开销。
+- Studio 单世界回放逐物理步累加部件冲量供模仿策略使用。倒带重放历史，编辑后重建求解器。界面指标栏显示物理后端，右下角按钮只切换相机。
+- `ppo` 使用 Rust 实现的关节目标跟踪课程。GPU 路径在设备端执行接触步进、策略采样、优势估计和 Adam 更新。主机编排课程、评测与导出，策略文件可在 CPU 回放。CPU 训练改用 `--workers 4`，不能与 GPU 选项同时指定。
+- Windows RTX 4070 Laptop 单次实测，linear 单关节、种子 7、32 个世界、240 轮，含启动与评测的总耗时 CPU 四线程 12.97 秒，GPU 70.39 秒。两端 held5 均从 5/32 升至 32/32，训练后平均绝对误差分别为 0.005946 和 0.005966。两份策略在 CPU 上另用种子 5792 测试固定目标，均 128/128 达到终止条件。该小任务不能代表抓取成功率或大批量吞吐。
+
 ## 原生 Studio
 
 ```sh
@@ -62,7 +81,7 @@ emb simulate examples/transfer.json examples/transfer-actions.json --stride 20 -
 emb episodes examples/transfer.json dataset --episodes 8 --workers 4 --actions examples/transfer-actions.json --stride 20 --frames --visual --studio --cuda 0
 ```
 
-- Studio 的 `--cuda auto` 尝试设备 0，初始化失败会打印原因并使用 CPU。显式编号要求设备可用。可在右下角切换 CPU 与 CUDA。拾取保留 CPU 单射线。上述三个命令的物理步进均在 CPU 完成。
+- Studio 的 `--cuda auto` 尝试设备 0，初始化失败会打印原因并使用 CPU。显式编号要求设备可用。可在右下角切换 CPU 与 CUDA。拾取保留 CPU 单射线。仅指定相机选项时物理步进仍在 CPU 完成。
 - Rust 库 `emb-cuda` 管理驱动上下文、相机、缓冲区和视觉几何缓存。普通视口只回传 RGB，精细光影需要额外通道消除边缘噪声。GPU 对象按进程复用，场景编辑后重新上传变化的几何。
 - 离线采集要求 `--frames`。每个世界按物理推进顺序编码相机姿态，每批最多 16 帧，遇到尺寸、布局变化或容量限制提前提交。结束时写出尾批。多个采集线程共享一个 CUDA 相机，GPU 提交串行，批内按像素并行。camera.json 记录设备名称和提交批数。恢复采集时检查相机设备和二进制，避免混用不同配置。
 - `python scripts/audit_cuda_studio.py /path/to/emb --device 0 --repeat 5 --out NEW.json` 需要 NumPy。它比较同一视角的 CPU 和 CUDA，检查场景修改与撤销后的缓存，核对逐帧深度、法线、编号、颜色、状态及恢复行为。帧耗时包含本机 HTTP 往返与读回，不含浏览器绘制或设备初始化。

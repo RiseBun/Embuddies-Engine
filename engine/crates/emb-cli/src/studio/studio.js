@@ -61,7 +61,7 @@ function refresh(full){
  el('undo').disabled=!S.undo;el('redo').disabled=!S.redo;
  el('time').max=S.length;el('time').value=S.at;
  el('index').textContent=S.at+' / '+S.length;
- el('metrics').textContent='T '+(S.row.time||0).toFixed(3)+' s　·　'+S.row.ncon+' contacts　·　r'+S.rev;
+ el('metrics').textContent=S.physics.toUpperCase()+' · T '+(S.row.time||0).toFixed(3)+' s　·　'+S.row.ncon+' contacts　·　r'+S.rev;
  [...el('joints').querySelectorAll('input')].forEach((x,i)=>{if(x.disabled)x.value=S.row.qpos[i].toFixed(5)});
  el('play').disabled=!S.length;el('step').disabled=S.at>=S.length;
 }

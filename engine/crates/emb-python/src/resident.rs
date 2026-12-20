@@ -37,7 +37,7 @@ impl Tracking {
         };
         let count = home.len() / stride;
         let _guard = device.enter()?;
-        let api = &device.api;
+        let api = &device.core.api;
         let mut prepare = null_mut();
         let mut score = null_mut();
         unsafe {
@@ -59,7 +59,7 @@ impl Tracking {
                 (STATUS, 4),
             ] {
                 api.check(
-                    (api.cuMemAlloc_v2)(&mut device.buffers[slot], bytes),
+                    (api.cuMemAlloc_v2)(&mut device.core.buffers[slot], bytes),
                     "allocate tracking buffer",
                 )?;
                 api.check(

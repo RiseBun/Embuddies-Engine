@@ -2,7 +2,6 @@
 //! Each batch retains a primary context. Never change the caller's context
 //! outside an operation. Device allocations are private, never Python pointers.
 pub use emb_cuda::COMPILED;
-use emb_cuda::{Api, Context, Guard};
 use emb_dynamics::{DeviceLink, Model};
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
@@ -20,46 +19,28 @@ pub mod resident;
 #[path = "tactile.rs"]
 mod tactile;
 type Handle = *mut c_void;
-type Pointer = u64;
 type ResultD<T> = Result<T, String>;
 type View = (u64, Vec<f64>, Vec<f64>);
 
+// Extension kernels share the native solver's allocations. Only the
+// Python-specific adapters remain on the wrapper.
 struct Device {
-    api: Arc<Api>,
-    context: Context,
-    module: Handle,
-    function: Handle,
-    gather_fn: Handle,
-    actor_fn: Handle,
-    actor_capacity: [usize; 5],
-    learner: std::sync::Weak<()>,
-    name: String,
-    buffers: [Pointer; 12],
-    stride: u32,
+    core: emb_cuda::physics::RawDevice,
 }
-// SAFETY: exclusively owned driver handles may transfer between threads.
-// All accesses push the retained context. Python holds exclusive mutable borrows.
+impl std::ops::Deref for Device {
+    type Target = emb_cuda::physics::RawDevice;
+    fn deref(&self) -> &Self::Target {
+        &self.core
+    }
+}
+impl std::ops::DerefMut for Device {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.core
+    }
+}
+// SAFETY: only moved under exclusive ownership. GPU operations enter the retained context.
 unsafe impl Send for Device {}
 impl Device {
-    fn enter(&self) -> ResultD<Guard> {
-        self.context.enter()
-    }
-    fn context(ordinal: i32, stride: u32, kernel: &std::ffi::CStr) -> ResultD<Self> {
-        let context = Context::new(ordinal, kernel)?;
-        Ok(Self {
-            api: context.api(),
-            module: context.module(),
-            function: context.function(),
-            name: context.name().into(),
-            context,
-            gather_fn: null_mut(),
-            actor_fn: null_mut(),
-            actor_capacity: [0; 5],
-            learner: std::sync::Weak::new(),
-            buffers: [0; 12],
-            stride,
-        })
-    }
     fn new(
         ordinal: i32,
         models: &[DeviceLink],
@@ -67,220 +48,11 @@ impl Device {
         stride: u32,
         geometry: &[u64],
     ) -> ResultD<Self> {
-        let mut gpu = Self::context(
-            ordinal,
-            stride,
-            if stride == 0 {
-                c"advance"
-            } else {
-                c"advance_contact"
-            },
-        )?;
-        let _guard = gpu.enter()?;
-        let api = gpu.api.clone();
-        unsafe {
-            let bytes = std::mem::size_of_val(models);
-            let workspace = if stride == 0 {
-                0
-            } else {
-                let worlds = width / stride as usize;
-                if worlds == 0 || width % stride as usize != 0 || models.len() % worlds != 0 {
-                    return Err("invalid CUDA batch dimensions".into());
-                }
-                let bytes =
-                    emb_dynamics::contact::scratch_bytes(models.len() / worlds, stride as usize)
-                        .ok_or("invalid CUDA contact stride")?;
-                worlds.checked_mul(bytes).ok_or("GPU workspace overflow")?
-            };
-            for (addr, n) in gpu.buffers.iter_mut().zip([
-                bytes,
-                width * 8,
-                width * 8,
-                width * 8,
-                workspace,
-                std::mem::size_of_val(geometry),
-            ]) {
-                api.check((api.cuMemAlloc_v2)(addr, n.max(8)), "allocate GPU buffer")?;
-            }
-            api.check(
-                (api.cuMemcpyHtoD_v2)(gpu.buffers[0], models.as_ptr().cast(), bytes),
-                "upload links",
-            )?;
-            if !geometry.is_empty() {
-                api.check(
-                    (api.cuMemcpyHtoD_v2)(
-                        gpu.buffers[5],
-                        geometry.as_ptr().cast(),
-                        std::mem::size_of_val(geometry),
-                    ),
-                    "upload collision hulls",
-                )?;
-            }
-            Ok(gpu)
-        }
-    }
-    // Caller holds this device's context. Writes candidate only.
-    unsafe fn launch_candidate(&self, count: u32, n: u32, steps: u32, dt: f64) -> ResultD<()> {
-        self.launch_loaded(count, n, steps, dt, 0)
-    }
-    unsafe fn launch_loaded(
-        &self,
-        count: u32,
-        n: u32,
-        steps: u32,
-        dt: f64,
-        load_count: u32,
-    ) -> ResultD<()> {
-        let api = &self.api;
-        let mut args = [null_mut(); 12];
-        args[11] = std::ptr::addr_of!(load_count).cast_mut().cast();
-        args[10] = std::ptr::addr_of!(self.buffers[5]).cast_mut().cast();
-        args[9] = std::ptr::addr_of!(self.buffers[4]).cast_mut().cast();
-        args[8] = std::ptr::addr_of!(self.stride).cast_mut().cast();
-        for i in 0..4 {
-            args[i] = std::ptr::addr_of!(self.buffers[i]).cast_mut().cast();
-        }
-        args[4] = std::ptr::addr_of!(count).cast_mut().cast();
-        args[5] = std::ptr::addr_of!(n).cast_mut().cast();
-        // Limit each contact dispatch on Windows display GPUs. The initial
-        // buffer remains immutable until all substeps have been validated.
-        let mut remaining = steps;
-        while remaining > 0 {
-            let chunk = if self.stride == 0 {
-                remaining
-            } else {
-                remaining.min(16)
-            };
-            args[6] = std::ptr::addr_of!(chunk).cast_mut().cast();
-            args[7] = std::ptr::addr_of!(dt).cast_mut().cast();
-            api.check(
-                (api.cuLaunchKernel)(
-                    self.function,
-                    count.div_ceil(64),
-                    1,
-                    1,
-                    64,
-                    1,
-                    1,
-                    0,
-                    null_mut(),
-                    args.as_mut_ptr(),
-                    null_mut(),
-                ),
-                "launch",
-            )?;
-            remaining -= chunk;
-            args[1] = args[2];
-        }
-        Ok(())
-    }
-    fn reset(&self, state: &[f64]) -> ResultD<()> {
-        let _guard = self.enter()?;
-        unsafe {
-            self.api.check(
-                (self.api.cuMemcpyHtoD_v2)(
-                    self.buffers[1],
-                    state.as_ptr().cast(),
-                    std::mem::size_of_val(state),
-                ),
-                "upload state",
-            )
-        }
-    }
-    fn step(
-        &mut self,
-        commands: &[f64],
-        count: u32,
-        n: u32,
-        steps: u32,
-        dt: f64,
-    ) -> ResultD<Vec<f64>> {
-        let _guard = self.enter()?;
-        self.step_inner(commands, count, n, steps, dt, false)
-    }
-    // The caller holds the device context and validates control dimensions.
-    fn step_inner(
-        &mut self,
-        commands: &[f64],
-        count: u32,
-        n: u32,
-        steps: u32,
-        dt: f64,
-        compact: bool,
-    ) -> ResultD<Vec<f64>> {
-        self.step_loaded(commands, count, n, steps, dt, compact, 0)
-    }
-    fn step_loaded(
-        &mut self,
-        commands: &[f64],
-        count: u32,
-        n: u32,
-        steps: u32,
-        dt: f64,
-        compact: bool,
-        load_count: u32,
-    ) -> ResultD<Vec<f64>> {
-        if load_count > 0
-            && (emb_dynamics::contact::width(n as usize, load_count as usize)
-                != self.stride as usize
-                || commands.len()
-                    != count as usize * (2 * n as usize + 1 + 6 * load_count as usize))
-        {
-            return Err("invalid CUDA wrench buffer".into());
-        }
-        let api = self.api.clone();
-        let mut next = vec![
-            0.;
-            if compact {
-                count as usize * 2 * n as usize
-            } else if self.stride == 0 {
-                commands.len()
-            } else {
-                count as usize * self.stride as usize
-            }
-        ];
-        let bytes = std::mem::size_of_val(commands);
-        unsafe {
-            api.check(
-                (api.cuMemcpyHtoD_v2)(self.buffers[3], commands.as_ptr().cast(), bytes),
-                "upload actions",
-            )?;
-            self.launch_loaded(count, n, steps, dt, load_count)?;
-            if compact {
-                self.gather(count, n)?;
-            }
-            api.check(
-                (api.cuMemcpyDtoH_v2)(
-                    next.as_mut_ptr().cast(),
-                    self.buffers[if compact { 3 } else { 2 }],
-                    next.len() * 8,
-                ),
-                "read GPU candidate",
-            )?;
-        }
-        if !next.iter().all(|x: &f64| x.is_finite()) {
-            return Err(if self.stride == 0 {
-                "GPU rejected unstable batch"
-            } else {
-                "GPU contact solve failed: unstable state or more than 64 simultaneous contacts"
-            }
-            .into());
-        }
-        self.buffers.swap(1, 2);
-        Ok(next)
-    }
-}
-impl Drop for Device {
-    fn drop(&mut self) {
-        unsafe {
-            if let Ok(_guard) = self.enter() {
-                for ptr in self.buffers {
-                    if ptr != 0 {
-                        (self.api.cuMemFree_v2)(ptr);
-                    }
-                }
-            }
-        }
+        // SAFETY: all callers pack device_links/device_record and preserve
+        // the device slot contract across physics and extension launches.
+        let core =
+            unsafe { emb_cuda::physics::RawDevice::new(ordinal, models, width, stride, geometry)? };
+        Ok(Self { core })
     }
 }
 #[pyclass]

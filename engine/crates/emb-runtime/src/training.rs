@@ -1,10 +1,11 @@
-//! CPU tracking in persistent worker-owned contact worlds. The caller owns
-//! the learner and never shares a mutable physics state with a worker.
+//! Joint tracking with persistent CPU workers or GPU-resident physics and PPO.
+//! Curriculum, held-out evaluation tasks and policy serialization are shared.
 use emb_agent::{
     curriculum::{Curriculum, Reset},
     ppo::{Policy, Ppo},
     tracking::{Batch, Summary, Task},
 };
+use emb_cuda::{learner::ResidentPpo, physics::ContactBatch};
 use emb_world::{native::World, scene::Scene};
 use std::{
     sync::mpsc::{self, Receiver, Sender},
@@ -170,15 +171,17 @@ pub struct Training {
     pub policy: Vec<u8>,
     pub layout: Layout,
     pub workers: usize,
+    pub gpu: Option<String>,
+    pub training_upload: usize,
+    pub training_download: usize,
 }
-fn evaluate(pool: &mut Pool, policy: &Policy, task: &Task) -> R<Metrics> {
-    pool.reset()?;
+fn evaluate(pool: &mut dyn Batch, policy: &Policy, task: &Task) -> R<Metrics> {
     let Summary {
         mean_reward,
         tail,
         positions,
     } = task.evaluate(pool, policy)?;
-    let n = pool.state.len();
+    let n = pool.shape().0;
     let held = (0..n)
         .filter(|&i| tail.chunks_exact(n).all(|row| row[i] != 0))
         .count();
@@ -202,9 +205,23 @@ pub fn train(
     workers: usize,
     updates: usize,
     seed: u64,
+    log: impl FnMut(Round) -> R<()>,
+) -> R<Training> {
+    train_with(scenes, evaluation, n, workers, updates, seed, None, log)
+}
+#[allow(clippy::too_many_arguments)]
+pub fn train_with(
+    scenes: &[Scene],
+    evaluation: &Scene,
+    n: usize,
+    workers: usize,
+    updates: usize,
+    seed: u64,
+    cuda: Option<i32>,
     mut log: impl FnMut(Round) -> R<()>,
 ) -> R<Training> {
-    if !(1..=256).contains(&n)
+    let limit = if cuda.is_some() { 4096 } else { 256 };
+    if !(1..=limit).contains(&n)
         || !(1..=64).contains(&workers)
         || !(1..=100000).contains(&updates)
         || scenes.is_empty()
@@ -219,41 +236,80 @@ pub fn train(
         }
     }
     let d = layout.joints.len();
-    let mut learner = Ppo::new(d, n, HORIZON, seed)?;
+    let learner = Ppo::new(d, n, HORIZON, seed)?;
     let mut course = Curriculum::new(n, d, scenes.len(), seed)?;
     let probe = Curriculum::new(n, d, 1, seed.wrapping_add(10000))?;
     let normal = layout.task(probe.stress(), false);
     let stress = layout.task(probe.stress(), true);
     let assess = |p: &Policy| -> R<[Metrics; 2]> {
-        let mut pool = Pool::new(std::slice::from_ref(evaluation), n, workers)?;
-        Ok([
-            evaluate(&mut pool, p, &normal)?,
-            evaluate(&mut pool, p, &stress)?,
-        ])
+        if let Some(ordinal) = cuda {
+            let mut pool = ContactBatch::new(ordinal, &[&evaluation.world], n)?;
+            let baseline = evaluate(&mut pool, p, &normal)?;
+            pool.reset()?;
+            Ok([baseline, evaluate(&mut pool, p, &stress)?])
+        } else {
+            let mut pool = Pool::new(std::slice::from_ref(evaluation), n, workers)?;
+            pool.reset()?;
+            let baseline = evaluate(&mut pool, p, &normal)?;
+            pool.reset()?;
+            Ok([baseline, evaluate(&mut pool, p, &stress)?])
+        }
     };
     let before = assess(learner.policy())?;
-    let mut pool = Pool::new(scenes, n, workers)?;
-    let actual = pool.workers.len();
+    let mut gpu = None;
+    let mut actual = 0;
+    let mut training_upload = 0;
+    let mut training_download = 0;
+    enum Engine {
+        Cpu(Pool, Ppo),
+        Cuda(ResidentPpo),
+    }
+    let mut engine = if let Some(ordinal) = cuda {
+        drop(learner);
+        let worlds = scenes.iter().map(|s| &s.world).collect::<Vec<_>>();
+        let run = ResidentPpo::new(ContactBatch::new(ordinal, &worlds, n)?, HORIZON, seed)?;
+        gpu = Some(run.name().to_owned());
+        Engine::Cuda(run)
+    } else {
+        let pool = Pool::new(scenes, n, workers)?;
+        actual = pool.workers.len();
+        Engine::Cpu(pool, learner)
+    };
     for i in 0..updates {
-        pool.reset()?;
         let levels = course.levels();
         let task = layout.task(course.begin()?, true);
         let t = i as f64;
         let total = updates as f64;
-        let summary = learner.rollout(&task, &mut pool, 0.32 * (1. - 0.85 * t / total))?;
-        let loss = learner.update(0.003 * (1. - 0.9 * t / total))?;
-        let wins = course.finish(&summary.tail)?;
+        let std = 0.32 * (1. - 0.85 * t / total);
+        let lr = 0.003 * (1. - 0.9 * t / total);
+        let (reward, tail, loss) = match &mut engine {
+            Engine::Cpu(pool, learner) => {
+                pool.reset()?;
+                let summary = learner.rollout(&task, pool, std)?;
+                (summary.mean_reward, summary.tail, learner.update(lr)?)
+            }
+            Engine::Cuda(trainer) => {
+                let (reward, tail, _, loss, up, down) = trainer.train(&task, std, lr)?;
+                training_upload += up;
+                training_download += down;
+                (reward, tail, loss)
+            }
+        };
+        let wins = course.finish(&tail)?;
         log(Round {
             number: i + 1,
-            reward: summary.mean_reward,
+            reward,
             loss,
             levels,
             wins,
             next: course.levels(),
         })?;
     }
-    drop(pool);
-    let policy = learner.policy().encode();
+    let policy = match &engine {
+        Engine::Cpu(_, learner) => learner.policy().encode(),
+        Engine::Cuda(trainer) => trainer.checkpoint()?,
+    };
+    drop(engine);
     let after = assess(&Policy::decode(&policy)?)?;
     Ok(Training {
         before,
@@ -261,6 +317,9 @@ pub fn train(
         layout,
         policy,
         workers: actual,
+        gpu,
+        training_upload,
+        training_download,
     })
 }
 

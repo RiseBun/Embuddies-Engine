@@ -4,6 +4,7 @@ version.workspace=true
 edition.workspace=true
 license.workspace=true
 [dependencies]
+emb-cuda={path="../emb-cuda"}
 emb-world={path="../emb-world",default-features=false}
 emb-branch={path="../emb-branch",default-features=false}
 emb-agent={path="../emb-agent",default-features=false}

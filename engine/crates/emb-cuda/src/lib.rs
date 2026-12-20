@@ -1,4 +1,6 @@
 //! Native CUDA context and camera. No interpreter, CUDA SDK or simulator at runtime.
+pub mod learner;
+pub mod physics;
 pub mod sequence;
 use libloading::Library;
 use std::{

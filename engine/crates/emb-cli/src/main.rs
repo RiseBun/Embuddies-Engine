@@ -1,3 +1,4 @@
+mod batch;
 mod capture;
 mod edit;
 mod generate;
@@ -6,6 +7,13 @@ mod ppo;
 mod simulate;
 mod studio;
 fn main() {
+    if std::env::args_os().nth(1).is_some_and(|s| s == "batch") {
+        if let Err(e) = batch::run(std::env::args_os().skip(2)) {
+            eprintln!("emb batch: {e}");
+            std::process::exit(2)
+        }
+        return;
+    }
     if std::env::args_os().nth(1).is_some_and(|s| s == "studio") {
         if let Err(e) = studio::run(std::env::args_os().skip(2)) {
             eprintln!("emb studio: {e}");
