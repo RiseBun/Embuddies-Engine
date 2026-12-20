@@ -31,6 +31,71 @@ pub struct Surface {
     pub vertices: Vec<V>,
     pub faces: Vec<[usize; 3]>,
 }
+// Connect corners only across a smooth, consistently oriented manifold edge.
+// Weight by the interior angle so splitting a quad along either diagonal
+// contributes the same normal. Hard rims and detached sheets stay separate.
+fn root(parent: &mut [usize], mut x: usize) -> usize {
+    while parent[x] != x {
+        parent[x] = parent[parent[x]];
+        x = parent[x];
+    }
+    x
+}
+fn next(i: usize) -> usize {
+    if i % 3 == 2 {
+        i - 2
+    } else {
+        i + 1
+    }
+}
+fn smooth(s: &Surface, faces: &[V]) -> Vec<V> {
+    let n = 3 * s.faces.len();
+    let mut parent: Vec<_> = (0..n).collect();
+    let vertex = |i: usize| s.faces[i / 3][i % 3];
+    let key = |i: &usize| {
+        let (a, b) = (vertex(*i), vertex(next(*i)));
+        (a.min(b), a.max(b))
+    };
+    let mut edges: Vec<_> = (0..n).collect();
+    edges.sort_unstable_by_key(key);
+    for group in edges.chunk_by(|a, b| key(a) == key(b)) {
+        if let &[i, j] = group {
+            if vertex(i) != vertex(next(j)) || dot(faces[i / 3], faces[j / 3]) < 0.83 {
+                continue;
+            }
+            for (a, b) in [(i, next(j)), (next(i), j)] {
+                let x = root(&mut parent, a);
+                let y = root(&mut parent, b);
+                parent[x] = y;
+            }
+        }
+    }
+    drop(edges);
+    let mut summed = vec![[0.; 3]; n];
+    for i in 0..n {
+        let j = next(i);
+        let p = s.vertices[vertex(i)];
+        let u = sub(s.vertices[vertex(j)], p);
+        let v = sub(s.vertices[vertex(next(j))], p);
+        let c = cross(u, v);
+        let angle = dot(c, c).sqrt().atan2(dot(u, v));
+        let r = root(&mut parent, i);
+        summed[r] = add(summed[r], mul(faces[i / 3], angle));
+    }
+    for i in 0..n {
+        let r = root(&mut parent, i);
+        if i == r {
+            let a = summed[i];
+            summed[i] = mul(a, 1. / dot(a, a).max(1e-24).sqrt());
+        }
+    }
+    for i in 0..n {
+        let a = summed[parent[i]];
+        let f = faces[i / 3];
+        summed[i] = if dot(a, f) > 0.83 { a } else { f };
+    }
+    summed
+}
 impl Rig {
     pub fn new(hidden: Vec<usize>, surfaces: Vec<Surface>) -> Result<Self, &'static str> {
         let count = surfaces.len();
@@ -44,7 +109,7 @@ impl Rig {
         for (slot, s) in surfaces.into_iter().enumerate() {
             let tris = groups.entry(s.link).or_default();
             let before = tris.len();
-            let mut normals = vec![[0.; 3]; s.vertices.len()];
+            let mut faces = Vec::with_capacity(s.faces.len());
             for face in &s.faces {
                 if face.iter().any(|&i| i >= s.vertices.len()) {
                     return Err("bad face");
@@ -55,14 +120,14 @@ impl Rig {
                 if !m.is_finite() {
                     return Err("invalid visual mesh");
                 }
-                if m < 1e-28 {
-                    continue;
-                }
-                for &i in face {
-                    normals[i] = add(normals[i], mul(n, 1. / m.sqrt()))
-                }
+                faces.push(if m < 1e-28 {
+                    [0.; 3]
+                } else {
+                    mul(n, 1. / m.sqrt())
+                });
             }
-            for ix in s.faces {
+            let corners = smooth(&s, &faces);
+            for (index, ix) in s.faces.into_iter().enumerate() {
                 let [a, b, c] = ix.map(|i| s.vertices[i]);
                 let u = sub(b, a);
                 let v = sub(c, a);
@@ -71,16 +136,7 @@ impl Rig {
                 if m < 1e-28 {
                     continue;
                 }
-                let face = mul(n, 1. / m.sqrt());
-                let n = ix.map(|i| {
-                    let a = normals[i];
-                    let v = mul(a, 1. / dot(a, a).max(1e-24).sqrt());
-                    if dot(face, v) > 0.83 {
-                        v
-                    } else {
-                        face
-                    }
-                });
+                let n = std::array::from_fn(|k| corners[index * 3 + k]);
                 tris.push(Triangle { a, u, v, n, slot });
             }
             if before == tris.len() {
@@ -127,5 +183,48 @@ impl Rig {
                 Ok(Instance { group, p, r })
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cylindrical_rim_keeps_sharp_cap_and_radial_side_normals() {
+        let mut vertices = vec![[0., 0., 1.]];
+        let mut faces = vec![];
+        for i in 0..32 {
+            let (y, x) = (i as f64 * std::f64::consts::PI / 16.).sin_cos();
+            vertices.extend([[x, y, 1.], [x, y, 0.]]);
+            let a = 2 * i + 1;
+            let b = 2 * ((i + 1) % 32) + 1;
+            faces.extend([[0, a, b], [a, a + 1, b], [b, a + 1, b + 1]]);
+        }
+        let rig = Rig::new(
+            vec![],
+            vec![Surface {
+                link: None,
+                vertices,
+                faces,
+            }],
+        )
+        .unwrap();
+        for group in rig.groups[0].tris.chunks_exact(3) {
+            for n in group[0].n {
+                assert!(n[2] > 0.999999)
+            }
+            for tri in &group[1..] {
+                for (p, n) in [tri.a, add(tri.a, tri.u), add(tri.a, tri.v)]
+                    .into_iter()
+                    .zip(tri.n)
+                {
+                    assert!(
+                        (p[0] - n[0]).abs() < 1e-10
+                            && (p[1] - n[1]).abs() < 1e-10
+                            && n[2].abs() < 1e-10
+                    );
+                }
+            }
+        }
     }
 }

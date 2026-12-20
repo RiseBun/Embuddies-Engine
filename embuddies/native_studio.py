@@ -106,8 +106,8 @@ class NativeScene:
     def __init__(self, scene, authored=None):
         self.authored = authored if authored is not None else scene
         self.scene = scene
-        self._skin = None
         self.world = World.load(scene)
+        self._skin = True if self.world._visual is not None else None
         self.dt = self.world.timestep
         self.nu = len(self.world.joints)
         self.mass_properties = {}

@@ -442,13 +442,15 @@ class Desk:
     def summary(self):
         m = self.model
 
-        def part(b, p):
+        def part(b, p, visual=False):
             return dict(
                 id=p["id"],
                 body=b["id"],
                 kind=p["kind"],
+                visual=visual,
+                finish=p.get("finish","auto"),
                 recipe=({k:p[k] for k in GEOMETRY if k in p}
-                        if self.native and "inertial" not in b else None),
+                        if self.native and not visual and "inertial" not in b else None),
                 color=p.get("rgba", [0.35, 0.55, 0.8, 1]),
                 pos=p.get("pos", [0, 0, 0]),
                 density=p.get("density", 600),
@@ -495,6 +497,7 @@ class Desk:
                     pos=b.get("pos", [0, 0, 0]),
                     joint=b.get("joint", {}).get("type", "fixed"),
                     parts=[part(b, p) for p in b["parts"]],
+                    visuals=[part(b,p,True) for p in b.get("visuals",[])] if self.native else [],
                 )
                 for b in self.scene["bodies"]
             ],

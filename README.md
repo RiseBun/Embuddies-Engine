@@ -36,6 +36,35 @@ does not establish lateral, joint-force, or real-hardware accuracy.
 新功能见 [机器人训练与实拍数据工作流](ROBOTICS.md) 和 [L40S 验证报告](VALIDATION.md)。
 用于具身研究的环境编译、编辑、仿真和轨迹采集工具。输入是带稳定 ID 的零件和关节描述，输出是可编辑场景、可执行 MJCF、批量评测和控制步对齐的 HDF5 数据。
 
+## 分离机器人外观与物理几何
+
+```sh
+emb urdf examples/inspection-visual.urdf robot.json
+emb edit robot.json examples/appearance.json painted.json
+# commands.json 示例为 [[0.2,0.02],[0.3,0.04]]
+emb simulate painted.json commands.json --stride 20 --frames camera --visual --studio
+emb simulate painted.json commands.json --stride 20 --frames collision
+```
+
+Rust 把每个 link 的 visual 转成所属刚体的 visuals。replaces 指定仅在视觉模式隐藏的碰撞零件。焊接到同一刚体的其他零件若缺少视觉模型，仍显示原几何。支持基础形状、相对路径 OBJ/STL 开放网格和命名或内联 RGBA 颜色。渲染使用不透明 RGB，暂不加载纹理或 DAE。仅需物理时用 emb urdf INPUT OUTPUT --collision-only 跳过外观和外部视觉文件。
+
+在 Studio 导入 robot.json 后，选择树中的“外观”条目即可改位置、缩放、颜色和表面材质。批量修改使用 visual 操作，参见 examples/appearance.json。外观不会重算刚体惯量。--visual 控制几何，--studio 启用材质和阴影。视觉模式下 part.u16 的索引对应 camera.json 的 camera_labels，背景为 0。力和冲量始终使用 states.jsonl 的碰撞零件顺序。
+
+```python
+from embuddies import World
+from embuddies.record import record
+
+world = World.load("painted.json")
+try:
+    rgb = world.render(visual=True, shading="studio")["rgb"]
+    collision_ids = world.render(visual=False)["part_id"]
+finally:
+    world.close()
+record("painted.json", [[0.2, 0.02], [0.3, 0.04]], "episode.h5", stride=20)
+```
+
+record 默认采用已嵌入的外观，visual=False 可显式采集碰撞视图。自包含外观使用 embuddies.native.v3，网格和材质存入 scene_json。读取 part_id 使用 camera_labels，接触力使用 labels。相机帧对应执行后的状态，CLI 另含初始帧。scripts/audit_urdf_visual.py EMB 新目录 [--cuda] 检查两种输出的时序、像素和物理量。CUDA 允许 RGB 量化差异最多 1 级，深度、分割与法线逐值核对。
+
 ## 从 URDF 到原生世界
 
 ```sh
@@ -59,7 +88,7 @@ finally:
 
 原生 CLI 和 Python 的 arm_import.import_arm 及 World.load 共用 Rust 导入器。输入应为可信的固定基座机器人，根节点固定，至少一个有界 revolute 或 prismatic 关节。关节按文档深度优先排列，世界用活动连杆名寻址。JSON 的 urdf.joints 保存对应原关节名，urdf.owners 映射焊接后的所属刚体。固定零件的位姿、质心和惯量合并到所属刚体。
 
-- 碰撞体支持 box、sphere、cylinder、目录内相对路径 OBJ/STL。碰撞几何用于预览，暂不加载 visual、材质、ROS 包、传感器或 transmission。缺少显式惯量的活动零件按碰撞体和 600 kg/m³ 估算，多个形状按质量相加。无碰撞、无惯量的固定空坐标架不贡献质量。
+- 碰撞体支持 box、sphere、cylinder、目录内相对路径 OBJ/STL。支持单独的外观层，暂不加载 ROS 包、传感器或 transmission。缺少显式惯量的活动零件按碰撞体和 600 kg/m³ 估算，多个形状按质量相加。无碰撞、无惯量的固定空坐标架不贡献质量。
 - 关节 effort 为力或力矩上限，velocity 仅保存为元数据。引擎设置默认位置驱动，转动 kp/kd 为 10/0.5，移动为 100/2。初始位置取限位内离零最近的值。训练前按硬件校准。暂不支持 continuous、mimic、多自由度和非零干摩擦。
 - urdf-normalize 将旋转惯性坐标系的惯量改写为连杆系完整张量，保留质心和其他 XML。用新文件名，建议与原文件同目录以保留相对网格路径。MuJoCo 3.3.1 直接读取示例原文件时与解析惯量有差异。scripts/audit_urdf.py 接受 emb 二进制路径，分别报告直接读取、解析惯量校准和规范化文件的 500 步无接触对照，后两项要求最大误差小于 1e-8。此测试不验证接触求解或电机真实性。
 

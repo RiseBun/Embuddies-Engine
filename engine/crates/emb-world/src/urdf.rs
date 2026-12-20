@@ -102,6 +102,16 @@ fn geometry(c: N, dir: &Path) -> R<Value> {
                 .ok_or("mesh extension")?
                 .to_ascii_lowercase();
             let data = std::fs::read(path).map_err(|e| e.to_string())?;
+            if c.has_tag_name("visual") {
+                let (vertices, faces) = asset::visual(
+                    &data,
+                    &fmt,
+                    vector(n.attribute("scale").unwrap_or("1 1 1"))?,
+                    ID,
+                    [0.; 3],
+                )?;
+                return Ok(json!({"kind":"surface","vertices":vertices,"faces":faces}));
+            }
             let (vertices, faces) = asset::decode(
                 &data,
                 &fmt,
@@ -169,7 +179,22 @@ fn drive(n: N) -> R<Value> {
     }
     Ok(j)
 }
+fn color(m: N) -> R<[f64; 4]> {
+    let rgba: [f64; 4] = attr(need(m, "color")?, "rgba")?
+        .split_whitespace()
+        .map(number)
+        .collect::<R<Vec<_>>>()?
+        .try_into()
+        .map_err(|_| "expected four rgba components")?;
+    if rgba.iter().any(|x| !(0.0..=1.).contains(x)) {
+        return Err("rgba outside [0,1]".into());
+    }
+    Ok(rgba)
+}
 pub fn load(file: &Path) -> R<String> {
+    load_options(file, true)
+}
+pub fn load_options(file: &Path, include_visuals: bool) -> R<String> {
     let file = file.canonicalize().map_err(|e| e.to_string())?;
     let dir = file.parent().ok_or("missing robot directory")?;
     let xml = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
@@ -177,6 +202,15 @@ pub fn load(file: &Path) -> R<String> {
     let robot = doc.root_element();
     if !robot.has_tag_name("robot") {
         return Err("expected URDF robot".into());
+    }
+    let mut palette = HashMap::new();
+    for m in robot
+        .children()
+        .filter(|n| include_visuals && n.has_tag_name("material"))
+    {
+        if palette.insert(attr(m, "name")?, color(m)?).is_some() {
+            return Err("duplicate material".into());
+        }
     }
     let mut links = HashMap::new();
     for node in robot.children().filter(|x| x.has_tag_name("link")) {
@@ -246,6 +280,36 @@ pub fn load(file: &Path) -> R<String> {
                 tensors[idx].push((m, p, t, ID));
             }
         }
+        let replaces: Vec<_> = parts[start..].iter().map(|x| x["id"].clone()).collect();
+        for (k, v) in link
+            .children()
+            .filter(|x| include_visuals && x.has_tag_name("visual"))
+            .enumerate()
+        {
+            let mut shape = geometry(v, dir).map_err(|e| format!("{name} visual {k}: {e}"))?;
+            let Frame(pos, q) = f.at(v)?;
+            let rgba = match one(v, "material")? {
+                None => [0.65, 0.68, 0.72, 1.],
+                Some(m) if one(m, "color")?.is_some() => color(m)?,
+                Some(m) => *palette
+                    .get(attr(m, "name")?)
+                    .ok_or("unknown visual material")?,
+            };
+            shape["id"] = json!(v
+                .attribute("name")
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("{name}_v{k}")));
+            shape["pos"] = json!(pos);
+            shape["quat"] = json!(q);
+            shape["rgba"] = json!(rgba);
+            shape["finish"] = json!("coat");
+            shape["replaces"] = json!(replaces);
+            let body = &mut bodies[idx];
+            if body.get("visuals").is_none() {
+                body["visuals"] = json!([]);
+            }
+            body["visuals"].as_array_mut().unwrap().push(shape);
+        }
         // Depth first in document order. Welded frames inherit the owner's pose.
         for &(child, j) in children.get(name).into_iter().flatten().rev() {
             let moving = attr(j, "type")? != "fixed";
@@ -267,7 +331,8 @@ pub fn load(file: &Path) -> R<String> {
     let scene = json!({"bodies":bodies,"urdf":{"name":attr(robot,"name")?,"joints":joints,"owners":owners},
   "task":{"goal":goal,"horizon":40,"tolerance":0.1}});
     let raw = serde_json::to_string_pretty(&scene).map_err(|e| e.to_string())?;
-    crate::scene::compile(raw.as_bytes())?;
+    let checked = crate::scene::compile(raw.as_bytes())?;
+    crate::visual::compile(&scene, &checked.joints, &checked.labels)?;
     Ok(raw)
 }
 

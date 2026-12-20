@@ -1,12 +1,12 @@
 //! File-in, JSON Lines-out CPU simulation. No embedded language runtime.
-use emb_world::{native::coordinates, scene};
+use emb_world::{native::coordinates, scene, visual};
 use serde_json::json;
 use std::{
     ffi::OsString,
     fs,
     io::{self, Write},
 };
-const HELP:&str="emb simulate SCENE.json ACTIONS.json [--stride N] [--frames NEW_DIR]\nActions are an array of position vectors. Emits one initial state and one JSON line per command.";
+const HELP:&str="emb simulate SCENE.json ACTIONS.json [--stride N] [--frames NEW_DIR [--visual] [--studio]]\nActions are an array of position vectors. Emits one initial state and one JSON line per command.";
 pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::error::Error>> {
     let scene = args.next().ok_or(HELP)?;
     if scene == "--help" || scene == "-h" {
@@ -16,7 +16,16 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::
     let input = args.next().ok_or(HELP)?;
     let mut stride = None;
     let mut dir = None;
+    let (mut show, mut studio) = (false, false);
     while let Some(opt) = args.next() {
+        if opt == "--visual" && !show {
+            show = true;
+            continue;
+        }
+        if opt == "--studio" && !studio {
+            studio = true;
+            continue;
+        }
         let arg = args.next().ok_or(HELP)?;
         if opt == "--stride" && stride.is_none() {
             stride = Some(arg.to_str().ok_or(HELP)?.parse::<usize>()?);
@@ -25,6 +34,9 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::
         } else {
             return Err(HELP.into());
         }
+    }
+    if (show || studio) && dir.is_none() {
+        return Err(HELP.into());
     }
     let stride = stride.unwrap_or(1);
     if !(1..=100000).contains(&stride) {
@@ -36,7 +48,9 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::
     if actions.iter().any(|a| a.len() != t.joints.len()) {
         return Err("action dimension mismatch".into());
     }
-    let mut sensors = dir.map(|d| Sensors::new(d, &raw)).transpose()?;
+    let mut sensors = dir
+        .map(|d| Sensors::new(d, &raw, &t, show, studio))
+        .transpose()?;
     let mut out = io::BufWriter::new(io::stdout().lock());
     let (q, v) = coordinates(&t.world);
     let row = json!({"schema":"emb.simulate.v1","tick":0,"time":0.,"dt":t.dt,"stride":stride,"joints":t.joints,"free_bodies":t.free.iter().map(|x|&x.0).collect::<Vec<_>>(),"parts":t.labels,"qpos":q,"qvel":v,"initial_penetration":t.world.initial_penetration()});
@@ -70,6 +84,8 @@ type V = [f64; 3];
 struct Sensors {
     camera: Camera,
     colors: Vec<V>,
+    visuals: Option<visual::Visuals>,
+    finishes: Option<Vec<[f64; 2]>>,
     dir: PathBuf,
     streams: [io::BufWriter<fs::File>; 5],
     frames: usize,
@@ -82,7 +98,7 @@ fn unit(v: V) -> ResultT<V> {
     Ok(v.map(|x| x / norm))
 }
 impl Sensors {
-    fn new(dir: PathBuf, raw: &[u8]) -> ResultT<Self> {
+    fn new(dir: PathBuf, raw: &[u8], t: &scene::Scene, show: bool, studio: bool) -> ResultT<Self> {
         let doc: serde_json::Value = serde_json::from_slice(raw)?;
         let origin: V = match doc.get("camera") {
             Some(x) => serde_json::from_value(x.clone())?,
@@ -107,6 +123,7 @@ impl Sensors {
             intrinsics: [f, f, 79.5, 59.5],
         };
         let mut colors = vec![];
+        let mut finishes = vec![];
         for b in doc["bodies"].as_array().ok_or("expected bodies")? {
             for part in b["parts"].as_array().ok_or("expected parts")? {
                 let color = match part.get("rgba") {
@@ -118,8 +135,19 @@ impl Sensors {
                     ],
                 };
                 colors.push(color);
+                if studio {
+                    finishes.push(visual::finish(part)?)
+                }
             }
         }
+        let visuals = if show {
+            let v = visual::compile(&doc, &t.joints, &t.labels)?.ok_or("no visual surfaces")?;
+            colors.extend_from_slice(&v.colors);
+            finishes.extend_from_slice(&v.materials);
+            Some(v)
+        } else {
+            None
+        };
         fs::create_dir(&dir)?;
         let open = |name: &str| fs::File::create_new(dir.join(name)).map(io::BufWriter::new);
         let streams = [
@@ -133,12 +161,21 @@ impl Sensors {
             camera,
             dir,
             colors,
+            visuals,
+            finishes: studio.then_some(finishes),
             streams,
             frames: 0,
         })
     }
     fn write(&mut self, t: &scene::Scene, row: &serde_json::Value) -> ResultT<()> {
-        let img = self.camera.render(&t.world, &self.colors)?;
+        let img = self.camera.capture(
+            &t.world,
+            &self.colors,
+            self.finishes.as_deref(),
+            4,
+            if self.finishes.is_some() { 4 } else { 1 },
+            self.visuals.as_ref().map(|v| &v.rig),
+        )?;
         for (out, data) in self
             .streams
             .iter_mut()
@@ -155,7 +192,14 @@ impl Sensors {
             file.flush()?;
         }
         let c = self.camera;
-        let meta = json!({"schema":"emb.sensor.v1","frames":self.frames,"width":c.width,"height":c.height,"origin":c.origin,"axes":c.axes,"intrinsics":c.intrinsics,"layout":"frame, row, column, channel; top left; little endian","rgb.u8":"RGB","depth.f32":"optical metres, background 0","part.u16":"1-based index in states.jsonl parts, background 0","normal.f32":"world XYZ","states.jsonl":"initial frame then one per action"});
+        let mut meta = json!({"schema":"emb.sensor.v1","frames":self.frames,"width":c.width,"height":c.height,"origin":c.origin,"axes":c.axes,"intrinsics":c.intrinsics,"layout":"frame, row, column, channel; top left; little endian","rgb.u8":"RGB","depth.f32":"optical metres, background 0","part.u16":"1-based index in states.jsonl parts, background 0","normal.f32":"world XYZ","states.jsonl":"initial frame then one per action"});
+        if let Some(v) = self.visuals {
+            meta["camera_labels"] = json!(v.labels);
+            meta["part.u16"] = json!("1-based index in camera_labels, background 0");
+        }
+        if self.finishes.is_some() {
+            meta["shading"] = json!("studio");
+        }
         let tmp = self.dir.join("camera.tmp");
         fs::write(&tmp, serde_json::to_vec_pretty(&meta)?)?;
         fs::rename(tmp, self.dir.join("camera.json"))?;

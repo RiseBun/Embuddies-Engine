@@ -196,6 +196,10 @@ class World:
                 _FINISH[part.get("finish","auto")] for body in scene["bodies"]
                 for part in body["parts"]
             ]
+            if any(b.get("visuals") for b in scene["bodies"]):
+                rig, rgb, finishes, names = _native.VisualRig.from_scene(
+                    json.dumps(scene, allow_nan=False), self.joints, self.labels)
+                self._visual = (rig, self._colors + rgb, self._materials + finishes, tuple(names))
             self.timestep = compiled.dt
             self._native = compiled.dynamics()
         elif self.backend == "mujoco":

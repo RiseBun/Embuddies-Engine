@@ -10,14 +10,18 @@ fn main() {
     {
         let result = (|| -> Result<(), String> {
             use std::io::Write;
-            let args: Vec<_> = std::env::args_os().skip(2).collect();
+            let mut args: Vec<_> = std::env::args_os().skip(2).collect();
+            let proxy = op == "urdf" && args.len() == 3 && args[2] == "--collision-only";
+            if proxy {
+                args.pop();
+            }
             let [input, output] = args.as_slice() else {
-                return Err("usage: emb urdf ROBOT.urdf NEW_SCENE.json or emb urdf-normalize ROBOT.urdf NEW.urdf".into());
+                return Err("usage: emb urdf ROBOT.urdf NEW_SCENE.json [--collision-only] or emb urdf-normalize ROBOT.urdf NEW.urdf".into());
             };
             let scene = if op == "urdf-normalize" {
                 emb_world::urdf::link_frame_xml(input.as_ref())?
             } else {
-                emb_world::urdf::load(input.as_ref())?
+                emb_world::urdf::load_options(input.as_ref(), !proxy)?
             };
             let mut file = std::fs::OpenOptions::new()
                 .write(true)

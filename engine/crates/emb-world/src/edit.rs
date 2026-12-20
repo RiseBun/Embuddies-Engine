@@ -153,6 +153,15 @@ fn apply(doc: &mut Value, op: &Value) -> R<()> {
     }
     let b = &mut doc["bodies"][i];
     match kind {
+        "visual" => {
+            fields(op, &["op", "body", "part", "value"])?;
+            let k = index(&b["visuals"], id(op, "part")?)?;
+            merge(
+                &mut b["visuals"][k],
+                value,
+                &["pos", "quat", "scale", "rgba", "finish"],
+            )?;
+        }
         "remove_body" => {
             fields(op, &["op", "body"])?;
             doc["bodies"].as_array_mut().unwrap().remove(i);
@@ -276,6 +285,7 @@ pub fn edit(source: &str, request: &str) -> R<(String, String)> {
         }
     }
     let compiled = scene::compile(result.as_bytes())?;
+    crate::visual::compile(&doc, &compiled.joints, &compiled.labels)?;
     if let Some(goal) = doc["task"].get("goal") {
         let targets: Vec<f64> = serde_json::from_value(goal.clone()).map_err(|e| e.to_string())?;
         if !compiled.world.valid_target(&targets) {

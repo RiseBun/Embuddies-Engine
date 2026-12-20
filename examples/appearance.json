@@ -1,0 +1,74 @@
+{
+  "ops": [
+    {
+      "op": "visual",
+      "body": "base",
+      "part": "collar",
+      "value": {
+        "finish": "steel"
+      }
+    },
+    {
+      "op": "visual",
+      "body": "base",
+      "part": "motor",
+      "value": {
+        "finish": "satin"
+      }
+    },
+    {
+      "op": "visual",
+      "body": "beam",
+      "part": "joint_cap",
+      "value": {
+        "finish": "steel"
+      }
+    },
+    {
+      "op": "visual",
+      "body": "beam",
+      "part": "shell",
+      "value": {
+        "finish": "satin"
+      }
+    },
+    {
+      "op": "visual",
+      "body": "beam",
+      "part": "rail",
+      "value": {
+        "finish": "polymer"
+      }
+    },
+    {
+      "op": "visual",
+      "body": "beam",
+      "part": "shaft",
+      "value": {
+        "finish": "steel"
+      }
+    },
+    {
+      "op": "visual",
+      "body": "slider",
+      "part": "rod",
+      "value": {
+        "finish": "steel"
+      }
+    },
+    {
+      "op": "visual",
+      "body": "slider",
+      "part": "probe",
+      "value": {
+        "rgba": [
+          0.03,
+          0.74,
+          0.88,
+          1
+        ],
+        "scale": 1.3
+      }
+    }
+  ]
+}

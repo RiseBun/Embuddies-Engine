@@ -4,6 +4,7 @@ pub mod graph;
 pub mod native;
 pub mod scene;
 pub mod urdf;
+pub mod visual;
 #[cfg(feature = "reference")]
 mod reference;
 #[cfg(feature = "reference")]

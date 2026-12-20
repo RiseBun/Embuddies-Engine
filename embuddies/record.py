@@ -12,12 +12,15 @@ from . import World
 
 
 def record(scene, actions, out, *, stride=1, width=160, height=120, efforts=None,
-           shading="sensor", workers=1, shadow_samples=1, surfaces=None, cuda_device=None, batch_size=16):
+           shading="sensor", workers=1, shadow_samples=1, surfaces=None, cuda_device=None, batch_size=16, visual=None):
     """Record the post-action observation after each control interval."""
     if not isinstance(stride, int) or not 1 <= stride <= 10000:
         raise ValueError("stride must be in 1..10000")
     if type(batch_size) is not int or not 1<=batch_size<=256:
         raise ValueError("batch_size must be in 1..256")
+    if not isinstance(scene, dict) and Path(scene).suffix.lower() == ".urdf":
+        from .arm_import import import_arm
+        scene = import_arm(scene)
     raw = Path(scene).read_bytes() if not isinstance(scene, dict) else json.dumps(
         scene, sort_keys=True, allow_nan=False
     ).encode()
@@ -29,11 +32,19 @@ def record(scene, actions, out, *, stride=1, width=160, height=120, efforts=None
     tmp = None
     try:
         if surfaces:
+            if visual is False:
+                raise ValueError("explicit surfaces conflict with collision view")
             world.attach_visuals(surfaces)
+        if visual is None:
+            visual = world._visual is not None
+        if visual and world._visual is None:
+            raise ValueError("scene has no visual surfaces")
+        schema = ("embuddies.native.v2" if surfaces else
+                  "embuddies.native.v3" if visual else "embuddies.native.v1")
         with tempfile.NamedTemporaryFile(dir=out.parent, delete=False) as f:
             tmp = Path(f.name)
         with h5py.File(tmp, "w") as h:
-            h.attrs.update(schema="embuddies.native.v2" if surfaces else "embuddies.native.v1",dt=world.timestep,stride=stride,
+            h.attrs.update(schema=schema,visual_source="external" if surfaces else "scene_json" if visual else "collision",dt=world.timestep,stride=stride,
                            scene_sha256=hashlib.sha256(raw).hexdigest(),
                            labels=json.dumps(world.labels),joints=json.dumps(world.joints),
                            free_bodies=json.dumps(world.free_bodies),alignment="post_action",
@@ -54,7 +65,7 @@ def record(scene, actions, out, *, stride=1, width=160, height=120, efforts=None
                 h.attrs.update(drive="position_plus_effort",effort_units="N for slides, Nm for hinges")
             planes = ("rgb","depth","part_id","normal")
             camera = dict(shading=shading,workers=workers,shadow_samples=shadow_samples,
-                          visual=bool(surfaces),cuda_device=cuda_device)
+                          visual=visual,cuda_device=cuda_device)
             batch = 1 if cuda_device is None else min(batch_size,4194304//max(1,width*height))
             if batch < 1:
                 raise ValueError("camera pixel budget exceeded")

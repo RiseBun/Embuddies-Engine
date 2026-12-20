@@ -99,6 +99,12 @@ type Source = (
 );
 #[pymethods]
 impl VisualRig {
+    #[staticmethod]
+    fn from_scene(py:Python<'_>,raw:&str,joints:Vec<String>,labels:Vec<(String,String)>)
+        ->PyResult<(Self,Vec<V>,Vec<[f64;2]>,Vec<(String,String)>)>{
+        let v=py.allow_threads(||emb_world::visual::from_json(raw,&joints,&labels)).map_err(PyValueError::new_err)?;
+        Ok((Self(v.rig.into()),v.colors,v.materials,v.labels))
+    }
     #[new]
     fn new(py: Python<'_>, hidden: Vec<usize>, sources: Vec<Source>) -> PyResult<Self> {
         if sources.len() > 1024

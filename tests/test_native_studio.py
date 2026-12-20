@@ -29,6 +29,19 @@ class NativeStudio(unittest.TestCase):
         if code==200:
             self.state = r.json()
 
+    def test_visual_override(self):
+        from embuddies.arm_import import import_arm
+        src = Path(__file__).resolve().parents[1] / "examples/inspection-visual.urdf"
+        self.post("json", import_arm(src))
+        probe = next(x for x in self.state["bodies"][2]["visuals"] if x["id"]=="probe")
+        self.assertTrue(probe["visual"])
+        before = self.get("/frame", studio=True).content
+        proxy = self.get("/frame", studio=False).content
+        self.post("edit_batch", {"ops":[dict(op="visual",body="beam",part="shell",
+                                          value=dict(rgba=[0.05,0.8,0.1,1],finish="steel"))]})
+        self.assertNotEqual(before, self.get("/frame", studio=True).content)
+        self.assertEqual(proxy, self.get("/frame", studio=False).content)
+
     def test_kinematics_and_timeline(self):
         self.assertEqual(self.state["runtime"],"rust")
         self.assertFalse(list(self.root.rglob("*.xml")))

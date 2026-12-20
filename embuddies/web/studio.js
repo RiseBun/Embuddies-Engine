@@ -62,15 +62,16 @@ function choose(b,p,btn){
  $('recipe').value=p.recipe?JSON.stringify(p.recipe,null,2):'';
  selected=p;$('finish').value=p.finish||'auto';$('draft').hidden=true;if(loaded===S.key)viewport?.select(p.id);
  document.querySelectorAll('#tree button').forEach(x=>x.classList.toggle('chosen',btn===x));
- $('part').textContent=p.id;$('body').textContent=b.id+' · '+p.kind+' · 刚体质量 '+num(b.mass)+' kg'+({cylinder_box:' · 旧版盒体近似',mesh_box:' · 旧版盒体近似',cylinder_48:' · 48 边圆柱接触',convex_cells:' · Rust 多凸体接触',convex_hull:' · 凸包接触（填平凹陷）'}[S.proxies?.[p.id]]||'');
+ $('part').textContent=p.visual?'外观 · '+p.id:p.id;$('body').textContent=b.id+' · '+p.kind+' · 刚体质量 '+num(b.mass)+' kg'+({cylinder_box:' · 旧版盒体近似',mesh_box:' · 旧版盒体近似',cylinder_48:' · 48 边圆柱接触',convex_cells:' · Rust 多凸体接触',convex_hull:' · 凸包接触（填平凹陷）'}[S.proxies?.[p.id]]||'');
  showMass(b);
  if(p.recipe?.kind==='bevel'){
   $('roundRadius').value=p.recipe.radius*1000;
   $('roundSegments').value=p.recipe.segments;
  }
+ $('density').disabled=$('friction').disabled=!!p.visual;
  $('color').value=paint(p.color);$('scale').value=1;$('density').value=p.density;$('friction').value=p.friction;
  for(const [key,vec] of [['position',p.pos],['origin',b.pos]])$(key).replaceChildren(...vec.map((v,i)=>{
- const label=el('label','XYZ'[i]),input=el('input');input.type='number';input.step=.01;input.value=v;label.append(input);return label
+ const label=el('label','XYZ'[i]),input=el('input');input.type='number';input.step=.01;input.value=v;input.disabled=!!p.visual&&key==='origin';label.append(input);return label
  }))
 }
 $('revertSolid').onclick=()=>{$('recipe').value=JSON.stringify(selected.recipe,null,2)};
@@ -100,10 +101,10 @@ function renderTree(){
  for(const b of S.bodies){
  const row=el('details'),summary=el('summary',b.id);summary.append(el('span',b.joint));row.append(summary);
  row.open=b.id==='axis2'||S.bodies.length<=3;
- for(const p of b.parts){
- const btn=el('button',p.id),dot=el('i');btn.dataset.part=p.id;dot.style.background=paint(p.color);btn.prepend(dot);
+ for(const p of [...b.parts,...(b.visuals||[])]){
+ const btn=el('button',p.visual?'外观 · '+p.id:p.id),dot=el('i');btn.dataset.part=p.id;btn.dataset.owner=b.id;dot.style.background=paint(p.color);btn.prepend(dot);
  btn.onclick=()=>{choose(b,p,btn);tab('edit');if(compact.matches)document.body.classList.add('fold')};row.append(btn);
- if(p.id===selected?.id){first=[b,p,btn];row.open=true}
+ if(p.id===selected?.id&&b.id===selected.body){first=[b,p,btn];row.open=true}
  else if(!first || (!selected&&p.id==='cover1'))first=[b,p,btn]
  }
  $('tree').append(row)
@@ -120,7 +121,7 @@ $('patchDoc').oninput=clearPatch;
 $('makePatch').onclick=()=>{
  if(!selected)return;
  clearPatch();
- $('patchDoc').value=JSON.stringify({ops:[{op:'part',body:selected.body,part:selected.id,value:{finish:'satin',rgba:[.35,.62,.76,1]}}]},null,2);
+ $('patchDoc').value=JSON.stringify({ops:[{op:selected.visual?'visual':'part',body:selected.body,part:selected.id,value:{finish:'satin',rgba:[.35,.62,.76,1]}}]},null,2);
 };
 $('checkPatch').onclick=async()=>{
  if(busy||moveDraft)return message('请先完成当前操作');
@@ -145,6 +146,10 @@ $('applyPatch').onclick=()=>{
 };
 function setState(state){
  if(!S||S.key!==state.key)clearPatch();
+ if(state.runtime==='rust'&&state.bodies.some(b=>b.visuals?.length)&&!S?.bodies.some(b=>b.visuals?.length)){
+  studioCamera=true;
+  $('rustCamera').classList.add('on');
+ }
  $('batchEdit').hidden=state.runtime!=='rust';
  pause();if(!S)$('worlds').value=state.default_worlds;S=state;step=0;
  const rust=S.runtime==='rust';
@@ -330,10 +335,10 @@ async function pickAt(a,end,snap){
   if(base!==shown||pending||S.key!==base.key||step!==base.step)return;
   if(!hit.hit)return message('未命中物体');
   const body=S.bodies.find(b=>b.id===hit.body);
-  const part=body.parts.find(p=>p.id===hit.part);
+  const part=[...body.parts,...(body.visuals||[])].find(p=>p.id===hit.part);
   if(part){
    $('filter').value='';$('filter').dispatchEvent(new Event('input'));
-   const btn=[...$('tree').querySelectorAll('button')].find(b=>b.dataset.part===hit.part);
+   const btn=[...$('tree').querySelectorAll('button')].find(b=>b.dataset.owner===hit.body&&b.dataset.part===hit.part);
    if(btn){btn.parentElement.open=true;choose(body,part,btn);tab('edit');btn.scrollIntoView({block:'nearest'})}
   }
   const label=hit.body+' / '+hit.part+' · '+(hit.depth*1000).toFixed(1)+' mm';
@@ -382,7 +387,18 @@ $('armDemo').onclick=()=>action('arm_demo',{});
 $('preset').onclick=()=>action('preset',{joints:+$('dof').value});
 $('generate').onclick=()=>action('generate',{prompt:$('prompt').value},'EUA 正在设计并验证新场景…');
 $('history').onchange=e=>action('restore',{revision:e.target.value});
-$('save').onclick=()=>action('edit',{id:selected.id,finish:$('finish').value,pos:[...$('position').querySelectorAll('input')].map(x=>+x.value),origin:[...$('origin').querySelectorAll('input')].map(x=>+x.value),scale:+$('scale').value,density:+$('density').value,color:$('color').value,friction:+$('friction').value});
+$('save').onclick=()=>{
+ if(selected?.visual){
+  const rgba=$('color').value.slice(1).match(/../g).map(c=>parseInt(c,16)/255);
+  rgba.push(selected.color[3]??1);
+  const factor=+$('scale').value;
+  const scale=Array.isArray(selected.scale)?selected.scale.map(x=>factor*x):selected.scale*factor;
+  if(!Number.isFinite(factor)||factor<=0)return message('缩放倍数必须大于零');
+  const value={rgba,scale,finish:$('finish').value,pos:[...$('position').querySelectorAll('input')].map(x=>+x.value)};
+  return action('edit_batch',{ops:[{op:'visual',body:selected.body,part:selected.id,value}]});
+ }
+ return action('edit',{id:selected.id,finish:$('finish').value,pos:[...$('position').querySelectorAll('input')].map(x=>+x.value),origin:[...$('origin').querySelectorAll('input')].map(x=>+x.value),scale:+$('scale').value,density:+$('density').value,color:$('color').value,friction:+$('friction').value});
+};
 $('apply').onclick=()=>action('goal',{goal:[...$('joints').querySelectorAll('input')].map(x=>+x.value)});
 $('limit-mode').onchange=()=>{$('limit-params').hidden=$('limit-mode').value!=='soft'};
 $('limit-axis').onchange=()=>{
@@ -424,6 +440,7 @@ $('upload').onchange=async e=>{
  catch(e){message('文件解析失败：'+e.message)}
 };
 async function downloadPart(format){
+ if(selected?.visual)return message('请导出场景 JSON 以保留外观模型');
  if(busy||!selected)return;
  if(!$('draft').hidden)return message('请先保存编辑再导出零件');
  busy=true;

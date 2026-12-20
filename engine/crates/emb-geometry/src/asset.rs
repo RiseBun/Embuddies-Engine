@@ -165,18 +165,25 @@ fn stl(data: &[u8]) -> Result<Mesh, String> {
 }
 /// Visual surfaces may be open. Keep the original vertex splits at seams.
 pub fn visual(data: &[u8], format: &str, scale: V, q: [f64; 4], pos: V) -> Result<Mesh, String> {
-    if data.len() > 32 * 1024 * 1024
+    if data.len() > 32 * 1024 * 1024 {
+        return Err("visual asset budget".into());
+    }
+    let mesh = match format {
+        "obj" => obj(data)?,
+        "stl" => stl(data)?,
+        _ => return Err("unknown visual format".into()),
+    };
+    transform_visual(mesh, scale, q, pos)
+}
+pub fn transform_visual((mut v, f): Mesh, scale: V, q: [f64; 4], pos: V) -> Result<Mesh, String> {
+    if v.len() > 3_000_000
+        || f.len() > 1_000_000
         || !scale.iter().all(|x| x.is_finite() && *x != 0.)
         || !q.iter().all(|x| x.is_finite())
         || (q.iter().map(|v| v * v).sum::<f64>() - 1.).abs() > 1e-6
     {
         return Err("bad visual transform or size".into());
     }
-    let (mut v, f) = match format {
-        "obj" => obj(data)?,
-        "stl" => stl(data)?,
-        _ => return Err("unknown visual format".into()),
-    };
     let [w, x, y, z] = q;
     let u = [x, y, z];
     for p in &mut v {
