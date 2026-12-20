@@ -1,0 +1,60 @@
+smooth adhesion/active_adhesion.xml 209
+smooth balloons/balloons.xml 30
+smooth car/car.xml 8
+smooth cards/cards.xml 318
+smooth cube/cube_3x3x3.xml 66
+smooth flex/bunny.xml 25
+smooth flex/bunny_with_uv.xml 25
+skip flex/floppy.xml nv/mocap/plugin/flex/flags 1153 0 0 1 0
+skip flex/gripper.xml nv/mocap/plugin/flex/flags 1047 0 0 2 0
+smooth flex/gripper_trilinear.xml 33
+skip flex/jelly.xml nv/mocap/plugin/flex/flags 1536 1 0 1 0
+smooth flex/press.xml 386
+smooth flex/pulley.xml 121
+skip flex/scene.xml nv/mocap/plugin/flex/flags 0 0 0 0 0
+smooth flex/softbox.xml 224
+skip flex/sphere_full.xml nv/mocap/plugin/flex/flags 891 0 0 1 0
+smooth flex/sphere_radial.xml 302
+smooth flex/sphere_trilinear.xml 48
+skip flex/trampoline.xml nv/mocap/plugin/flex/flags 762 0 0 1 0
+smooth flex/trilinear.xml 24
+smooth hammock/hammock.xml 312
+skip humanoid/100_humanoids.xml nv/mocap/plugin/flex/flags 2700 0 0 0 0
+skip humanoid/22_humanoids.xml nv/mocap/plugin/flex/flags 594 0 0 0 0
+smooth humanoid/humanoid.xml 27
+skip humanoid/humanoid100.xml nv/mocap/plugin/flex/flags 627 0 0 0 0
+smooth mug/mug.xml 6
+smooth plugin/actuator/pid.xml 4
+smooth plugin/elasticity/belt.xml 57
+smooth plugin/elasticity/cable.xml 118
+smooth plugin/elasticity/coil.xml 214
+skip plugin/elasticity/flag_flex.xml nv/mocap/plugin/flex/flags 513 0 1 1 0
+smooth plugin/elasticity/mannequin.xml 6
+smooth plugin/elasticity/pancake_flex.xml 243
+skip plugin/elasticity/plate_flex.xml nv/mocap/plugin/flex/flags 768 1 1 1 0
+skip plugin/elasticity/poncho_flex.xml nv/mocap/plugin/flex/flags 1458 0 1 1 0
+skip plugin/elasticity/scene.xml nv/mocap/plugin/flex/flags 0 0 0 0 0
+smooth plugin/sdf/bowl.xml 18
+smooth plugin/sdf/cow.xml 12
+smooth plugin/sdf/gear.xml 2
+smooth plugin/sdf/mug.xml 6
+smooth plugin/sdf/nutbolt.xml 6
+smooth plugin/sdf/primitives.xml 48
+skip plugin/sdf/scene.xml nv/mocap/plugin/flex/flags 0 0 0 0 0
+smooth plugin/sdf/torus.xml 18
+smooth plugin/sensor/touch_grid.xml 5
+smooth replicate/bowl.xml 18
+skip replicate/bunnies.xml nv/mocap/plugin/flex/flags 750 1 0 0 0
+skip replicate/container.xml nv/mocap/plugin/flex/flags 0 1 0 0 0
+smooth replicate/cylinder.xml 18
+smooth replicate/helix.xml 12
+skip replicate/leaves.xml nv/mocap/plugin/flex/flags 1800 0 0 0 0
+smooth replicate/newton_cradle.xml 42
+skip replicate/particle.xml nv/mocap/plugin/flex/flags 3000 1 0 0 0
+smooth replicate/particle_free.xml 162
+skip replicate/particle_free2d.xml nv/mocap/plugin/flex/flags 675 1 0 0 0
+skip replicate/scene.xml nv/mocap/plugin/flex/flags 0 1 0 0 0
+smooth replicate/stonehenge.xml 456
+smooth replicate/tendon.xml 222
+smooth slider_crank/slider_crank.xml 3
+smooth tendon_arm/arm26.xml 2

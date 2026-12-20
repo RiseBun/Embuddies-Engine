@@ -106,7 +106,7 @@ impl Layout {
         self.get_state(full, mask, &mut keys[index * n..index * n + n])
     }
 }
-fn normalize<const D: usize>(a: &mut [f64; D]) -> f64 {
+pub(crate) fn normalize<const D: usize>(a: &mut [f64; D]) -> f64 {
     let length = a.iter().map(|v| v * v).sum::<f64>().sqrt();
     if length < 1e-15 {
         a.fill(0.);
@@ -119,7 +119,7 @@ fn normalize<const D: usize>(a: &mut [f64; D]) -> f64 {
     }
     length
 }
-fn mul([w, x, y, z]: [f64; 4], [a, b, c, d]: [f64; 4]) -> [f64; 4] {
+pub(crate) fn mul([w, x, y, z]: [f64; 4], [a, b, c, d]: [f64; 4]) -> [f64; 4] {
     [
         w * a - x * b - y * c - z * d,
         w * b + x * a + y * d - z * c,
@@ -145,9 +145,9 @@ fn difference(q: &[f64], p: &[f64], dt: f64) -> [f64; 3] {
 }
 #[derive(Debug)]
 pub struct Joints {
-    entries: Vec<(usize, usize, usize, bool)>,
-    nq: usize,
-    nv: usize,
+    pub(crate) entries: Vec<(usize, usize, usize, bool)>,
+    pub(crate) nq: usize,
+    pub(crate) nv: usize,
 }
 impl Joints {
     pub fn new(types: &[i32]) -> Result<Self> {

@@ -25,7 +25,14 @@ emb-core2 adapts engine_support.c state operations and joint position
 arithmetic, engine_util_spatial.c quaternion operations and the public
 MuJoCo header declarations (generated Rust layouts and constants).
 
+emb-core2/src/step.rs and step/ adapt rigid-body kinematics, COM-frame
+inertias, CRB, RNE, sparse factorization, passive joint forces, contact
+regularization, primitive collision and time stepping from the engine files
+below. Modified storage, implicit derivative and solver details are in docs/core2.md.
+
 Upstream files and Git blob IDs:
+- src/engine/engine_collision_primitive.c db6a6c14a0a86c0595e7f090859a1ee6bb3103ef
+- src/engine/engine_solver.c f23d8bf5ad4f05d7664cbf3d3a700065bd01419c
 - src/engine/engine_support.c 4f5d06af3a353b32c12f31cbf3cfbbd55d34255a
 - src/engine/engine_setconst.c eece506c164b1abed8ad625e7025a655517b8156
 - src/engine/engine_derivative.c deb2c0c9316c6049f8b257665427fe3defe4d6fd

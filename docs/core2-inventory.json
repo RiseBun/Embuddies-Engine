@@ -2484,14 +2484,14 @@
    38,
    "mj_kinematics",
    "6410b4a8ade2149674ac9a188aa21905e05672ecb51bf5f863b14d8aa241550c",
-   null
+   "Model::frames (rigid subset)"
   ],
   [
    "src/engine/engine_core_smooth.c",
    183,
    "mj_comPos",
    "7fe6e1ea469d9c630552af803276295080b76bebc6d7e39a20188b27edab6f21",
-   null
+   "Model::frames (rigid subset)"
   ],
   [
    "src/engine/engine_core_smooth.c",
@@ -2547,7 +2547,7 @@
    1530,
    "mj_crb",
    "dfa3672250d2045d372a3a4bd595fae6142252c6c6e949a999d474f973f77447",
-   null
+   "Model::crb (dense output)"
   ],
   [
    "src/engine/engine_core_smooth.c",
@@ -2568,7 +2568,7 @@
    1660,
    "mj_factorI",
    "2504348c266be61d344586d73c13f5b8db2f81e06577001ab5125b11be77cd5a",
-   null
+   "Factor::new"
   ],
   [
    "src/engine/engine_core_smooth.c",
@@ -2582,7 +2582,7 @@
    1806,
    "mj_solveLD",
    "5d9e4f713874f8a63bd21b709440537e96337ee62716fdc8711828831498e7b9",
-   null
+   "Factor::solve"
   ],
   [
    "src/engine/engine_core_smooth.c",
@@ -2610,7 +2610,7 @@
    2010,
    "mj_comVel",
    "492873ad1360afd675e050b77fd0c667905f7fa9be658b9b7d756d310996ad1f",
-   null
+   "Model::rne (fused)"
   ],
   [
    "src/engine/engine_core_smooth.c",
@@ -2624,7 +2624,7 @@
    2147,
    "mj_rne",
    "97ed1e2b8cb1ec6183c374e7140fe2f3aa9c388d972a0c40579593396ae48da1",
-   null
+   "Model::rne (bias only)"
   ],
   [
    "src/engine/engine_core_smooth.c",
@@ -3107,14 +3107,14 @@
    872,
    "mj_Euler",
    "ffc1afb4ff4dcec3d6a09b191065671f778dbec224f7e97a181b695b95d641c2",
-   null
+   "Model::step (joint damping)"
   ],
   [
    "src/engine/engine_forward.c",
    892,
    "mj_RungeKutta",
    "3fe06c9b406a8acdb637cbee9bae1b9597e26e08053c962f0316c15367a06abf",
-   null
+   "Model::step (RK4)"
   ],
   [
    "src/engine/engine_forward.c",
@@ -3128,7 +3128,7 @@
    1063,
    "mj_implicit",
    "8ae6a144e7bd3356d96a081a948183e3b13cda944d8144fb2eb0d496e3f80db9",
-   null
+   "Model::eval (subset)"
   ],
   [
    "src/engine/engine_forward.c",
@@ -3156,14 +3156,14 @@
    1159,
    "mj_forward",
    "8b3d8c2b9b400adee049f5d21d68201afa4b21c50c36d6b495beb9eba3bfc7f8",
-   null
+   "Model::forward (subset)"
   ],
   [
    "src/engine/engine_forward.c",
    1166,
    "mj_step",
    "553cca4c92399d7343c3d376f45432c63471995aff31919ed2c73a369b656960",
-   null
+   "Model::step (subset)"
   ],
   [
    "src/engine/engine_forward.c",
@@ -3604,7 +3604,7 @@
    2025,
    "mj_resetData",
    "da17caba1e6e2344bfc2f81ecafd9426c6fcc80a3f1b06c0d23d68137438e608",
-   null
+   "Model::reset (qpos, qvel and time)"
   ],
   [
    "src/engine/engine_io.c",
@@ -3779,7 +3779,7 @@
    436,
    "mj_passive",
    "844817b190f0431b2884995aaee26f081dea6ebff966672d46ff9aa74b22f7ef",
-   null
+   "Model::eval (joint springs and damping)"
   ],
   [
    "src/engine/engine_passive.c",
@@ -4668,7 +4668,7 @@
    389,
    "mj_jac",
    "575789f94d29f9f4e708a875854809970ac47a530db9943c888b176e7fa6cb77",
-   null
+   "Model::jacobian (translation)"
   ],
   [
    "src/engine/engine_support.c",
@@ -25865,8 +25865,8 @@
   ]
  ],
  "api": {
-  "mj_Euler": null,
-  "mj_RungeKutta": null,
+  "mj_Euler": "Model::step (joint damping)",
+  "mj_RungeKutta": "Model::step (RK4)",
   "mj_addBufferVFS": null,
   "mj_addContact": null,
   "mj_addFileVFS": null,
@@ -25878,8 +25878,8 @@
   "mj_checkPos": null,
   "mj_checkVel": null,
   "mj_collision": null,
-  "mj_comPos": null,
-  "mj_comVel": null,
+  "mj_comPos": "Model::frames (rigid subset)",
+  "mj_comVel": "Model::rne (fused)",
   "mj_compareFwdInv": null,
   "mj_compile": null,
   "mj_constraintUpdate": null,
@@ -25887,7 +25887,7 @@
   "mj_copyData": null,
   "mj_copyModel": null,
   "mj_copySpec": null,
-  "mj_crb": null,
+  "mj_crb": "Model::crb (dense output)",
   "mj_defaultLROpt": null,
   "mj_defaultOption": null,
   "mj_defaultSolRefImp": null,
@@ -25903,7 +25903,7 @@
   "mj_energyVel": null,
   "mj_factorM": null,
   "mj_flex": null,
-  "mj_forward": null,
+  "mj_forward": "Model::forward (subset)",
   "mj_forwardSkip": null,
   "mj_freeLastXML": null,
   "mj_freeStack": null,
@@ -25918,7 +25918,7 @@
   "mj_getState": "Layout::get_state",
   "mj_getTotalmass": null,
   "mj_id2name": null,
-  "mj_implicit": null,
+  "mj_implicit": "Model::eval (subset)",
   "mj_integratePos": "Joints::integrate_pos",
   "mj_invConstraint": null,
   "mj_invPosition": null,
@@ -25929,7 +25929,7 @@
   "mj_isPyramidal": null,
   "mj_isSparse": null,
   "mj_island": null,
-  "mj_jac": null,
+  "mj_jac": "Model::jacobian (translation)",
   "mj_jacBody": null,
   "mj_jacBodyCom": null,
   "mj_jacDot": null,
@@ -25937,7 +25937,7 @@
   "mj_jacPointAxis": null,
   "mj_jacSite": null,
   "mj_jacSubtreeCom": null,
-  "mj_kinematics": null,
+  "mj_kinematics": "Model::frames (rigid subset)",
   "mj_loadAllPluginLibraries": null,
   "mj_loadModel": null,
   "mj_loadPluginLibrary": null,
@@ -25958,7 +25958,7 @@
   "mj_objectVelocity": null,
   "mj_parseXML": null,
   "mj_parseXMLString": null,
-  "mj_passive": null,
+  "mj_passive": "Model::eval (joint springs and damping)",
   "mj_printData": null,
   "mj_printFormattedData": null,
   "mj_printFormattedModel": null,
@@ -25971,10 +25971,10 @@
   "mj_recompile": null,
   "mj_referenceConstraint": null,
   "mj_resetCallbacks": null,
-  "mj_resetData": null,
+  "mj_resetData": "Model::reset (qpos, qvel and time)",
   "mj_resetDataDebug": null,
   "mj_resetDataKeyframe": null,
-  "mj_rne": null,
+  "mj_rne": "Model::rne (bias only)",
   "mj_rnePostConstraint": null,
   "mj_saveLastXML": null,
   "mj_saveModel": null,
@@ -25995,7 +25995,7 @@
   "mj_stackAllocInt": null,
   "mj_stackAllocNum": null,
   "mj_stateSize": "Layout::state_size",
-  "mj_step": null,
+  "mj_step": "Model::step (subset)",
   "mj_step1": null,
   "mj_step2": null,
   "mj_subtreeVel": null,

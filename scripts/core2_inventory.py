@@ -11,6 +11,20 @@ from mujoco.introspect import functions
 from core2_layout import PIN, ROOT, TYPES, structs
 
 PORTS = {
+    "mj_kinematics": "Model::frames (rigid subset)",
+    "mj_comPos": "Model::frames (rigid subset)",
+    "mj_crb": "Model::crb (dense output)",
+    "mj_rne": "Model::rne (bias only)",
+    "mj_comVel": "Model::rne (fused)",
+    "mj_jac": "Model::jacobian (translation)",
+    "mj_factorI": "Factor::new", "mj_solveLD": "Factor::solve",
+    "mj_passive": "Model::eval (joint springs and damping)",
+    "mj_forward": "Model::forward (subset)",
+    "mj_step": "Model::step (subset)",
+    "mj_Euler": "Model::step (joint damping)",
+    "mj_RungeKutta": "Model::step (RK4)",
+    "mj_implicit": "Model::eval (subset)",
+    "mj_resetData": "Model::reset (qpos, qvel and time)",
     "mj_stateSize": "Layout::state_size", "mj_getState": "Layout::get_state",
     "mj_setState": "Layout::set_state", "mj_setKeyframe": "Layout::set_keyframe",
     "mj_integratePos": "Joints::integrate_pos", "mj_differentiatePos": "Joints::differentiate_pos",
