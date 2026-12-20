@@ -5,7 +5,7 @@ from threading import Lock
 from types import SimpleNamespace
 
 import torch
-from ._native import Articulations, ContactBatch
+from ._native import Articulations
 from .dynamics import mechanism
 
 
@@ -34,17 +34,17 @@ class TensorReach:
         self.robot = SimpleNamespace(names=names,joints={k:(i,i) for i,k in enumerate(names)})
         self.q = range(len(names))
         if contacts:
-            from .contact import compile_contact
+            from .contact import compile_physics
             if len(scenes)!=1:
                 raise ValueError("contacts require a shared training scene")
             scene=scenes[paths[0]]
             self.contact_response=scene.get("contact_response")
             self.collision_proxies=scene.get("collision_proxies",{})
             self.cylinder_proxy=scene.get("cylinder_proxy")
-            keys,_,spec=compile_contact(scene)
-            if keys!=names:
+            compiled=compile_physics(scene)
+            if compiled.joints!=names:
                 raise ValueError("joint order mismatch")
-            self._session=ContactBatch(*spec,1,1).resident(self.n,ordinal)
+            self._session=compiled.batch(1,1).resident(self.n,ordinal)
         else:
             index={k:i for i,k in enumerate(specs)}
             template=Articulations([spec for _,spec in specs.values()],1)

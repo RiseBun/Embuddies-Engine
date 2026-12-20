@@ -177,14 +177,14 @@ class World:
         if self.backend == "rust":
             if not is_scene:
                 raise ValueError("Rust expects Engine scene JSON")
-            from .contact import compile_contact
+            from .contact import compile_physics
 
             scene = deepcopy(path) if isinstance(path, dict) else json.loads(Path(path).read_bytes())
             if timestep is not None:
                 scene["dt"] = timestep
-            joints, labels, spec = compile_contact(scene)
-            self.joints, self.labels = tuple(joints), tuple(labels)
-            self.free_bodies = tuple(b["id"] for b in scene["bodies"] if b.get("joint",{}).get("type") == "free")
+            compiled = compile_physics(scene)
+            self.joints, self.labels = tuple(compiled.joints), tuple(compiled.labels)
+            self.free_bodies = tuple(name for name, _ in compiled.owners)
             self.task = deepcopy(scene.get("task", {}))
             self._origin = scene.get("camera", [0,-1,0.9])
             self._axes = scene.get("axes", [1,0,0,0,0.6,0.8])
@@ -194,8 +194,8 @@ class World:
                 _FINISH[part.get("finish","auto")] for body in scene["bodies"]
                 for part in body["parts"]
             ]
-            self.timestep = spec[0]
-            self._native = _native.Dynamics(*spec)
+            self.timestep = compiled.dt
+            self._native = compiled.dynamics()
         elif self.backend == "mujoco":
             if is_scene:
                 raise ValueError("MuJoCo expects compiled MJCF")

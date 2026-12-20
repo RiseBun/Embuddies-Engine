@@ -15,7 +15,22 @@ def convex_geometry(part):
     return convex_hull(vertices)
 
 
+def compile_physics(scene):
+    """Compile inline Engine JSON directly into a reusable Rust template."""
+    from ._native import CompiledScene
+
+    def convert(value):
+        if isinstance(value, (np.ndarray, np.generic)):
+            return value.tolist()
+        raise TypeError(f"unsupported scene value {type(value).__name__}")
+
+    fields = ("bodies", "dt", "collision_proxies", "cylinder_proxy", "contact_response")
+    physics = {k: scene[k] for k in fields if k in scene}
+    return CompiledScene(json.dumps(physics, allow_nan=False, default=convert).encode())
+
+
 def compile_contact(scene):
+    """Legacy tuple exporter kept for diagnostics and parity checks."""
     scene = deepcopy(scene)
     drives = [b["id"] for b in scene["bodies"] if b.get("joint",{}).get("type") in ("slide","hinge")]
     origins = {None: np.zeros(3)}
@@ -178,19 +193,14 @@ class ContactWorld:
         self._count = count
         self._ordinal = ordinal
         self._camera = None
-        self.joints,self.labels,spec = compile_contact(scene)
-        self.dt = spec[0]
-        self._collider_count = len(spec[2])
-        # Several convex cells can share a single part label. Only the
-        # positive-mass owner receives the load, once per body.
-        self._owners = {}
-        for i, collider in enumerate(spec[2]):
-            mount = collider[-1]
-            if collider[3] > 0:
-                self._owners[self.labels[mount[1]][0]] = i
+        compiled = compile_physics(scene)
+        self.joints, self.labels = compiled.joints, compiled.labels
+        self.dt = compiled.dt
+        self._collider_count = compiled.colliders
+        self._owners = dict(compiled.owners)
         self.cuda = cuda
-        self._batch = (ContactBatch(*spec,1,1).cuda(count,ordinal) if cuda
-                       else ContactBatch(*spec,count,workers))
+        self._batch = (compiled.batch(1, 1).cuda(count, ordinal) if cuda
+                       else compiled.batch(count, workers))
         self.device = self._batch.device if cuda else "cpu"
         self.cuda_scratch_bytes = self._batch.workspace_bytes if cuda else 0
         self._initial = self._batch.snapshot()

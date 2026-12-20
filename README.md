@@ -36,6 +36,20 @@ does not establish lateral, joint-force, or real-hardware accuracy.
 新功能见 [机器人训练与实拍数据工作流](ROBOTICS.md) 和 [L40S 验证报告](VALIDATION.md)。
 用于具身研究的环境编译、编辑、仿真和轨迹采集工具。输入是带稳定 ID 的零件和关节描述，输出是可编辑场景、可执行 MJCF、批量评测和控制步对齐的 HDF5 数据。
 
+## 独立 Rust 场景编译与采集
+
+```bash
+cargo build --locked --release -p emb-cli
+target/release/emb simulate examples/linear.json examples/linear-actions.json --stride 10 --frames run-001
+```
+
+Windows 可使用同一命令对应的 emb.exe。若设置了 CARGO_TARGET_DIR，请使用该目录内的 release 产物。simulate 通过 emb-world 直接编译内联场景，在 CPU 上步进并使用原生相机。运行此子命令不需要 Python、MuJoCo、Blender 或 Isaac Lab。其他子命令仍可能需要 Python。
+
+- 动作文件是二维 JSON 数组。每行按 joints 顺序给出关节位置目标。自由刚体不占用动作列。stride 为每条动作保持的物理步数，默认 1。首行状态提供顺序和初始穿透深度。后续每行包括命令、时钟、位置、速度和逐零件接触统计。此命令执行已有动作，不生成策略，也不会因目标达到而提前终止。
+- 省略 --frames 时仅输出 JSON Lines。指定时必须使用全新目录，父目录需已存在。目录中 states.jsonl 对齐复位帧和每次控制后的图像。camera.json 最后写入，缺失时应视为未完整导出。按帧、行、列、通道排列，分辨率 160×120。rgb.u8 为 RGB，depth.f32 为光轴深度（米），part.u16 从 1 开始索引 parts，0 为背景，normal.f32 为世界系 XYZ 法线。多字节数据使用小端。每帧原始图像约 394 KiB。
+- 编译器支持有序的固定平移父级、滑动和转动关节、根级自由刚体、复合惯量和显式惯量、凸包与凸分解、布尔和扫掠几何。最多 512 个碰撞体。外部文件和 MJCF 需要先转换为内联 Engine JSON。相机使用物理几何，不加载外观贴图。Panda 的 XML 导入与动作生成仍需独立准备。
+- World.load、ContactWorld 和接触训练模板使用同一 Rust 编译器。旧 compile_contact 保留用于元组导出和数值比较。安装原生 wheel 后从源码目录外运行 `python REPO/scripts/audit_scene.py PATH_TO_EMB --panda PATH_TO_PANDA_XML`，可比对新旧编译的状态与冲量、各传感器输出以及 Panda 夹持回放。不提供 --panda 时跳过机械臂样例。
+
 ## 原生场景生成与采集
 
 安装原生 wheel 后，从源码目录外运行。将下方的 REPO 替换为仓库路径。示例中的固定台面、驱动滑台和自由刚体均由 Engine JSON 定义。

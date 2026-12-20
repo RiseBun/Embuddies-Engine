@@ -4,6 +4,7 @@ version.workspace=true
 edition.workspace=true
 license.workspace=true
 [dependencies]
+emb-world={path="../emb-world",default-features=false}
 emb-dynamics={path="../emb-dynamics"}
 emb-geometry={path="../emb-geometry"}
 serde_json="1"

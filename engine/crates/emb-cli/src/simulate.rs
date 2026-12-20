@@ -1,0 +1,164 @@
+//! File-in, JSON Lines-out CPU simulation. No embedded language runtime.
+use emb_world::{native::coordinates, scene};
+use serde_json::json;
+use std::{
+    ffi::OsString,
+    fs,
+    io::{self, Write},
+};
+const HELP:&str="emb simulate SCENE.json ACTIONS.json [--stride N] [--frames NEW_DIR]\nActions are an array of position vectors. Emits one initial state and one JSON line per command.";
+pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::error::Error>> {
+    let scene = args.next().ok_or(HELP)?;
+    if scene == "--help" || scene == "-h" {
+        println!("{HELP}");
+        return Ok(());
+    }
+    let input = args.next().ok_or(HELP)?;
+    let mut stride = None;
+    let mut dir = None;
+    while let Some(opt) = args.next() {
+        let arg = args.next().ok_or(HELP)?;
+        if opt == "--stride" && stride.is_none() {
+            stride = Some(arg.to_str().ok_or(HELP)?.parse::<usize>()?);
+        } else if opt == "--frames" && dir.is_none() {
+            dir = Some(PathBuf::from(arg));
+        } else {
+            return Err(HELP.into());
+        }
+    }
+    let stride = stride.unwrap_or(1);
+    if !(1..=100000).contains(&stride) {
+        return Err(HELP.into());
+    }
+    let raw = fs::read(scene)?;
+    let mut t = scene::compile(&raw)?;
+    let actions: Vec<Vec<f64>> = serde_json::from_slice(&fs::read(input)?)?;
+    if actions.iter().any(|a| a.len() != t.joints.len()) {
+        return Err("action dimension mismatch".into());
+    }
+    let mut sensors = dir.map(|d| Sensors::new(d, &raw)).transpose()?;
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    let (q, v) = coordinates(&t.world);
+    let row = json!({"schema":"emb.simulate.v1","tick":0,"time":0.,"dt":t.dt,"stride":stride,"joints":t.joints,"free_bodies":t.free.iter().map(|x|&x.0).collect::<Vec<_>>(),"parts":t.labels,"qpos":q,"qvel":v,"initial_penetration":t.world.initial_penetration()});
+    if let Some(s) = &mut sensors {
+        s.write(&t, &row)?;
+    }
+    writeln!(out, "{row}")?;
+    for u in actions {
+        let hits = t.world.control_interval(&u, None, stride)?;
+        let (q, v) = coordinates(&t.world);
+        let tick = t.world.state.tick;
+        let row = json!({"action":u,"tick":tick,"time":t.dt*tick as f64,"qpos":q,"qvel":v,"ncon":t.world.contacts.len(),
+  "part_impulse":hits.iter().map(|p|p.impulse).collect::<Vec<_>>(),
+  "part_steps":hits.iter().map(|p|p.active_steps).collect::<Vec<_>>(),
+  "part_first":hits.iter().map(|p|p.first.map_or(-1,i64::from)).collect::<Vec<_>>() });
+        if let Some(s) = &mut sensors {
+            s.write(&t, &row)?;
+        }
+        writeln!(out, "{row}")?;
+    }
+    out.flush()?;
+    if let Some(s) = sensors {
+        s.finish()?;
+    }
+    Ok(())
+}
+use emb_dynamics::camera::Camera;
+use std::path::PathBuf;
+type ResultT<T> = Result<T, Box<dyn std::error::Error>>;
+type V = [f64; 3];
+struct Sensors {
+    camera: Camera,
+    colors: Vec<V>,
+    dir: PathBuf,
+    streams: [io::BufWriter<fs::File>; 5],
+    frames: usize,
+}
+fn unit(v: V) -> ResultT<V> {
+    let norm = v.iter().map(|x| x * x).sum::<f64>().sqrt();
+    if !norm.is_finite() || norm < 1e-10 {
+        return Err("degenerate camera axes".into());
+    }
+    Ok(v.map(|x| x / norm))
+}
+impl Sensors {
+    fn new(dir: PathBuf, raw: &[u8]) -> ResultT<Self> {
+        let doc: serde_json::Value = serde_json::from_slice(raw)?;
+        let origin: V = match doc.get("camera") {
+            Some(x) => serde_json::from_value(x.clone())?,
+            None => [0., -1., 0.9],
+        };
+        let a: [f64; 6] = match doc.get("axes") {
+            Some(x) => serde_json::from_value(x.clone())?,
+            None => [1., 0., 0., 0., 0.6, 0.8],
+        };
+        let r = unit([a[0], a[1], a[2]])?;
+        let projection: f64 = (0..3).map(|i| r[i] * a[i + 3]).sum();
+        let d = unit(std::array::from_fn(|i| projection * r[i] - a[i + 3]))?;
+        let z = std::array::from_fn(|i| {
+            r[(i + 1) % 3] * d[(i + 2) % 3] - r[(i + 2) % 3] * d[(i + 1) % 3]
+        });
+        let f = 60. / (std::f64::consts::PI / 8.).tan();
+        let camera = Camera {
+            width: 160,
+            height: 120,
+            origin,
+            axes: [r, d, z],
+            intrinsics: [f, f, 79.5, 59.5],
+        };
+        let mut colors = vec![];
+        for b in doc["bodies"].as_array().ok_or("expected bodies")? {
+            for part in b["parts"].as_array().ok_or("expected parts")? {
+                let color = match part.get("rgba") {
+                    None => [0.35, 0.55, 0.8],
+                    Some(x) => [
+                        x[0].as_f64().ok_or("invalid red")?,
+                        x[1].as_f64().ok_or("invalid green")?,
+                        x[2].as_f64().ok_or("invalid blue")?,
+                    ],
+                };
+                colors.push(color);
+            }
+        }
+        fs::create_dir(&dir)?;
+        let open = |name: &str| fs::File::create_new(dir.join(name)).map(io::BufWriter::new);
+        let streams = [
+            open("rgb.u8")?,
+            open("depth.f32")?,
+            open("part.u16")?,
+            open("normal.f32")?,
+            open("states.jsonl")?,
+        ];
+        Ok(Self {
+            camera,
+            dir,
+            colors,
+            streams,
+            frames: 0,
+        })
+    }
+    fn write(&mut self, t: &scene::Scene, row: &serde_json::Value) -> ResultT<()> {
+        let img = self.camera.render(&t.world, &self.colors)?;
+        for (out, data) in self
+            .streams
+            .iter_mut()
+            .zip([img.rgb, img.depth, img.ids, img.normals])
+        {
+            out.write_all(&data)?
+        }
+        writeln!(self.streams[4], "{row}")?;
+        self.frames += 1;
+        Ok(())
+    }
+    fn finish(mut self) -> ResultT<()> {
+        for file in &mut self.streams {
+            file.flush()?;
+        }
+        let c = self.camera;
+        let meta = json!({"schema":"emb.sensor.v1","frames":self.frames,"width":c.width,"height":c.height,"origin":c.origin,"axes":c.axes,"intrinsics":c.intrinsics,"layout":"frame, row, column, channel; top left; little endian","rgb.u8":"RGB","depth.f32":"optical metres, background 0","part.u16":"1-based index in states.jsonl parts, background 0","normal.f32":"world XYZ","states.jsonl":"initial frame then one per action"});
+        let tmp = self.dir.join("camera.tmp");
+        fs::write(&tmp, serde_json::to_vec_pretty(&meta)?)?;
+        fs::rename(tmp, self.dir.join("camera.json"))?;
+        Ok(())
+    }
+}

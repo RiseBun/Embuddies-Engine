@@ -346,10 +346,10 @@ class Desk:
                     env["PYTHONPATH"]=str(Path(__file__).resolve().parent.parent)
                     env["PYTHONDONTWRITEBYTECODE"]="1"
             if backend in ("contacts","cuda_contacts"):
-                from .contact import compile_contact
+                from .contact import compile_physics
                 native_scene = self.model.scene if self.native else self.scene
-                _,_,spec = compile_contact(native_scene)
-                if backend=="cuda_contacts" and len(spec[2])>512:
+                template = compile_physics(native_scene)
+                if backend=="cuda_contacts" and template.colliders>512:
                     raise ValueError("CUDA contacts require at most 512 colliders")
                 native_path = out / "contact-scene.json"
                 atomic(native_path, encoded(native_scene))

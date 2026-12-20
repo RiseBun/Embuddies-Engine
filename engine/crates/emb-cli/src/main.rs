@@ -1,6 +1,14 @@
 mod capture;
 mod mesh;
+mod simulate;
 fn main() {
+    if std::env::args_os().nth(1).is_some_and(|s| s == "simulate") {
+        if let Err(message) = simulate::run(std::env::args_os().skip(2)) {
+            eprintln!("emb simulate: {message}");
+            std::process::exit(2);
+        }
+        return;
+    }
     if std::env::args_os().nth(1).is_some_and(|s| s == "mass") {
         let mut args = std::env::args_os().skip(2);
         let result = (|| -> Result<(), String> {

@@ -263,6 +263,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(articulations::locate, m)?)?;
     m.add_class::<articulations::CameraRows>()?;
     m.add_class::<articulations::VisualRig>()?;
+    m.add_class::<articulations::CompiledScene>()?;
     m.add_class::<articulations::Dynamics>()?;
     m.add_class::<articulations::Checkpoint>()?;
     m.add_class::<articulations::Decision>()?;

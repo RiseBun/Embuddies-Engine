@@ -1,6 +1,7 @@
 pub mod family;
 pub mod graph;
 pub mod native;
+pub mod scene;
 #[cfg(feature = "reference")]
 mod reference;
 #[cfg(feature = "reference")]

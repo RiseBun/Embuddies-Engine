@@ -631,6 +631,55 @@ use emb_world::native::{coordinates, Snapshot};
 #[pyclass(frozen)]
 pub struct Checkpoint(Snapshot);
 
+/// Immutable compiled template; no Python collider tuples are constructed.
+#[pyclass(frozen)]
+pub struct CompiledScene(emb_world::scene::Scene);
+#[pymethods]
+impl CompiledScene {
+    #[new]
+    fn new(py: Python<'_>, raw: Vec<u8>) -> PyResult<Self> {
+        py.allow_threads(|| emb_world::scene::compile(&raw))
+            .map(Self)
+            .map_err(PyValueError::new_err)
+    }
+    #[getter]
+    fn dt(&self) -> f64 {
+        self.0.dt
+    }
+    #[getter]
+    fn joints(&self) -> Vec<String> {
+        self.0.joints.clone()
+    }
+    #[getter]
+    fn labels(&self) -> Vec<(String, String)> {
+        self.0.labels.clone()
+    }
+    #[getter]
+    fn owners(&self) -> Vec<(String, usize)> {
+        self.0.free.clone()
+    }
+    #[getter]
+    fn colliders(&self) -> usize {
+        self.0.world.bodies().len()
+    }
+    fn dynamics(&self) -> Dynamics {
+        Dynamics {
+            session: Some(Session::new(self.0.world.clone())),
+            task: None,
+            dt: self.0.dt,
+        }
+    }
+    fn batch(&self, py: Python<'_>, count: usize, workers: usize) -> PyResult<ContactBatch> {
+        if !(1..=256).contains(&count) || !(1..=64).contains(&workers) {
+            return Err(PyValueError::new_err("invalid world or worker count"));
+        }
+        Ok(py.allow_threads(|| ContactBatch {
+            worlds: vec![self.0.world.clone(); count],
+            workers,
+        }))
+    }
+}
+
 #[pyclass]
 pub struct Dynamics {
     session: Option<Session>,
