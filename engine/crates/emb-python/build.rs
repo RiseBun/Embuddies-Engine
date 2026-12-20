@@ -65,6 +65,7 @@ fn main() {
         );
         ptx.replace_range(start..=end, &format!("{decl} {{ trap; ret; }}"));
     }
+    assert!(ptx.contains(".entry gather_joints("));
     assert!(ptx.contains(".entry camera_pixel("));
     assert!(ptx.contains(".entry prepare_reach(") && ptx.contains(".entry score_reach("));
     assert!(ptx.contains(".entry advance(") && ptx.contains(".entry advance_contact("));

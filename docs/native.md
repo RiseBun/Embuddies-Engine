@@ -171,7 +171,7 @@ The Rust PPO path runs a whole horizon with the GIL released. The same
 emb-agent tracking task drives CPU and CUDA batches with or without contacts.
 Python still sets up scenes, resets worlds, samples targets, handles curriculum
 boundaries and persists results. The actor and Adam remain on CPU. CUDA
-simulation still transfers commands and packed state each control step.
+simulation transfers commands and joint state each control step.
 The loop consumes only joint coordinates and velocities. Its five-step hold
 metric tests joint tracking, not object acquisition or collision avoidance.
 
@@ -184,3 +184,27 @@ the former Python step loop and native rollouts within each backend. It checks
 returns, terminal hits, positions, PPO update statistics, actor bytes and
 evaluation positions. Timings cover sampling only (eight worlds, 32 control
 steps, median of nine paired runs). Omit the flag on CPU-only hosts.
+
+### CUDA contact transport for Rust PPO
+
+In Rust PPO with `--contacts --cuda-physics`, each intermediate step runs
+a Rust PTX kernel to validate all packed state values. Each warp owns one
+world and returns only its joint positions and velocities in double precision.
+Actions still originate on the CPU. The last step downloads the entire batch
+for snapshot, visualization and subsequent simulation. Host policy inference,
+optimization and the synchronization at each step remain.
+
+The default reserves one extra packed device frame per active batch on first
+use. It retains the original device state for rollback until the final reward
+and observation are accepted. If the horizon fails, the batch, tick and
+sampler are restored together. Reset curriculum bookkeeping separately.
+Use `--host-exchange` for the earlier full-download path, which commits each
+step independently and needs no extra frame. Joint-only CUDA is unchanged.
+
+`report.json` includes `tracking_transfer` for CUDA contacts. The counters
+describe the last successful training horizon only. For H steps, N worlds,
+D drives and a full frame of F bytes, state readback changes from H*F to
+F+(H-1)*N*D*16. This excludes resets, uploads, driver overhead and evaluation.
+Run `python scripts/verify_compact.py measurements.json` with the installed
+CUDA wheel for rollback, curriculum training parity, snapshot continuation and
+paired latency checks. Compare latency separately from transfer volume.

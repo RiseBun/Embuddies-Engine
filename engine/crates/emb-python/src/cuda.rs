@@ -15,6 +15,8 @@ use std::{
 
 const PTX: &str = include_str!(concat!(env!("OUT_DIR"), "/device.ptx"));
 pub const COMPILED: bool = !PTX.is_empty();
+#[path = "compact.rs"]
+mod compact;
 #[path = "resident.rs"]
 pub mod resident;
 type Handle = *mut c_void;
@@ -80,6 +82,7 @@ struct Device {
     ctx: Handle,
     module: Handle,
     function: Handle,
+    gather_fn: Handle,
     name: String,
     buffers: [Pointer; 12],
     stride: u32,
@@ -123,6 +126,7 @@ impl Device {
                 ctx,
                 module: null_mut(),
                 function: null_mut(),
+                gather_fn: null_mut(),
                 name,
                 buffers: [0; 12],
                 stride,
@@ -265,10 +269,24 @@ impl Device {
         dt: f64,
     ) -> ResultD<Vec<f64>> {
         let _guard = self.enter()?;
-        let api = &self.api;
+        self.step_inner(commands, count, n, steps, dt, false)
+    }
+    // The caller holds the device context and validates control dimensions.
+    fn step_inner(
+        &mut self,
+        commands: &[f64],
+        count: u32,
+        n: u32,
+        steps: u32,
+        dt: f64,
+        compact: bool,
+    ) -> ResultD<Vec<f64>> {
+        let api = self.api.clone();
         let mut next = vec![
             0.;
-            if self.stride == 0 {
+            if compact {
+                count as usize * 2 * n as usize
+            } else if self.stride == 0 {
                 commands.len()
             } else {
                 count as usize * self.stride as usize
@@ -281,8 +299,15 @@ impl Device {
                 "upload actions",
             )?;
             self.launch_candidate(count, n, steps, dt)?;
+            if compact {
+                self.gather(count, n)?;
+            }
             api.check(
-                (api.cuMemcpyDtoH_v2)(next.as_mut_ptr().cast(), self.buffers[2], next.len() * 8),
+                (api.cuMemcpyDtoH_v2)(
+                    next.as_mut_ptr().cast(),
+                    self.buffers[if compact { 3 } else { 2 }],
+                    next.len() * 8,
+                ),
                 "read GPU candidate",
             )?;
         }
@@ -468,6 +493,7 @@ struct ContactSnapshot {
 }
 #[pyclass]
 pub struct CudaContacts {
+    last_read: usize,
     gpu: std::sync::Mutex<Device>,
     owner: Arc<()>,
     n: usize,
@@ -500,6 +526,7 @@ impl CudaContacts {
             gpu: std::sync::Mutex::new(gpu),
             owner: Arc::new(()),
             stride: row.len(),
+            last_read: 0,
             n,
             dt: m.timestep(),
             tick: w.state.tick,
@@ -509,6 +536,10 @@ impl CudaContacts {
 }
 #[pymethods]
 impl CudaContacts {
+    #[getter]
+    fn tracking_bytes(&self) -> (usize, usize) {
+        (self.last_read, self.state.len() * 8)
+    }
     fn camera_rows(&self, indices: Vec<usize>) -> PyResult<crate::articulations::CameraRows> {
         crate::articulations::check_selection(&indices, self.state.len() / self.stride)?;
         let mut rows = Vec::with_capacity(indices.len());

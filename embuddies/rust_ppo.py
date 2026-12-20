@@ -67,7 +67,7 @@ def run(out,dof=3,updates=240,seed=7,mode="rust_ppo",device="auto",train=None,
             if drive is not None:
                 drive=tuple(np.asarray(x).ravel().tolist() for x in drive)
             return tracking_rollout(batch,controller,sim.center.tolist(),sim.scale.tolist(),
-                                    sim.goal.ravel().tolist(),sim.decimation,horizon,std,drive)
+                                    sim.goal.ravel().tolist(),sim.decimation,horizon,std,drive,not host_exchange)
 
         def evaluate(policy,drive=None):
             _,tail,positions=collect(test,policy,targets,drive)
@@ -106,6 +106,11 @@ def run(out,dof=3,updates=240,seed=7,mode="rust_ppo",device="auto",train=None,
                     physics_device=getattr(env,"physics_device","cpu"),exchange="host" if cuda_physics else None,
                     contact_response=getattr(env,"contact_response",None),
                     collision_proxies=getattr(env,"collision_proxies",{}))
+        if contacts and cuda_physics:
+            read,frame=env.batch._batch.tracking_bytes
+            result["tracking_transfer"]=dict(mode="full" if host_exchange else "joints_then_full",
+                device_to_host_bytes_per_rollout=read,full_bytes_per_rollout=horizon*frame,
+                extra_device_bytes=0 if host_exchange else frame)
         if course:
             result["curriculum"]=dict(groups=len(paths),worlds=n,horizon=horizon,levels=course.levels,
                 history=history,stress_before=stress_before,stress_after=evaluate(saved,stress))

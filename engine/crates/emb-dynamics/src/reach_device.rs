@@ -118,3 +118,38 @@ pub unsafe extern "ptx-kernel" fn score_reach(
     *out.add(3 * n) = -penalty / n as f32;
     *out.add(3 * n + 1) = if ok { 1. } else { 0. };
 }
+
+// One warp per contact world. Validate the whole packed candidate, including
+// free bodies and contact workspace, before exporting just the joint prefix.
+// The launch uses a multiple of 32 threads; inactive warps exit as a unit.
+#[no_mangle]
+pub unsafe extern "ptx-kernel" fn gather_joints(
+    candidate: *const f64,
+    output: *mut f64,
+    count: u32,
+    dof: u32,
+    stride: u32,
+) {
+    let thread = index();
+    let world = thread / 32;
+    if world >= count as usize {
+        return;
+    }
+    let lane = thread % 32;
+    let row = candidate.add(world * stride as usize);
+    let mut bad = 0u32;
+    let mut j = lane;
+    while j < stride as usize {
+        bad |= (!(*row.add(j)).is_finite()) as u32;
+        j += 32;
+    }
+    let invalid: u32;
+    asm!("{{ .reg .pred p, q; setp.ne.u32 p, {1}, 0; vote.sync.any.pred q, p, 0xffffffff; selp.u32 {0}, 1, 0, q; }}",
+        out(reg32) invalid,in(reg32) bad,options(nostack));
+    let width = 2 * dof as usize;
+    let mut j = lane;
+    while j < width {
+        *output.add(world * width + j) = if invalid != 0 { f64::NAN } else { *row.add(j) };
+        j += 32;
+    }
+}

@@ -52,7 +52,7 @@ impl RustPolicy {
 use emb_agent::tracking::{Batch, Task};
 type Report = (f64, Vec<u8>, Vec<f64>);
 #[pyfunction]
-#[pyo3(signature = (batch, controller, center, scale, goals, steps, horizon, std, drive=None))]
+#[pyo3(signature = (batch, controller, center, scale, goals, steps, horizon, std, drive=None,compact=true))]
 #[allow(clippy::too_many_arguments)]
 pub fn tracking_rollout(
     py: Python<'_>,
@@ -65,6 +65,7 @@ pub fn tracking_rollout(
     horizon: usize,
     std: f64,
     drive: Option<(Vec<f64>, Vec<f64>)>,
+    compact: bool,
 ) -> PyResult<Report> {
     let task = Task {
         center,
@@ -97,6 +98,14 @@ pub fn tracking_rollout(
     dispatch!(crate::articulations::Articulations);
     dispatch!(crate::articulations::ContactBatch);
     dispatch!(crate::cuda::CudaBatch);
-    dispatch!(crate::cuda::CudaContacts);
+    if batch.is_instance_of::<crate::cuda::CudaContacts>() {
+        let mut b = batch.extract::<PyRefMut<'_, crate::cuda::CudaContacts>>()?;
+        if compact {
+            return b.compact(horizon, run);
+        }
+        let result = run(&mut *b)?;
+        b.note_full(horizon);
+        return Ok(result);
+    }
     Err(PyValueError::new_err("unsupported tracking batch"))
 }
