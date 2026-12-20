@@ -246,3 +246,102 @@ fn shared_floor_does_not_change_slide_when_a_tower_is_added() {
         }
     }
 }
+
+#[test]
+fn swept_thin_wall() {
+    for sphere in [false, true] {
+        let mut a = block([-0.03, 0., 0.], [0.003; 3], 1.);
+        a.sphere = sphere;
+        a.v[0] = 75.;
+        let b = block([0.; 3], [0.0005, 1., 1.], 0.);
+        let mut w = World::new(Model::new(vec![], 0.001, [0.; 3]).unwrap(), vec![a, b]).unwrap();
+        w.advance(&[], 1).unwrap();
+        assert!(
+            (w.bodies()[0].p[0] + 0.0035).abs() < 1e-8,
+            "{:?}",
+            w.bodies()[0].p
+        );
+        assert!(w.bodies()[0].v[0].abs() < 1e-6);
+        assert!((w.contacts.iter().map(|c| c.impulse[0]).sum::<f64>() - 75.).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn swept_round_corner_and_rotated_wall() {
+    let m = Model::new(vec![], 0.001, [0.; 3]).unwrap();
+    for y in [0.0025, 0.0015] {
+        let mut a = block([-0.03, 0.01 + y, 0.01 + y], [0.003; 3], 1.);
+        a.sphere = true;
+        a.v[0] = 75.;
+        let b = block([0.; 3], [0.0005, 0.01, 0.01], 0.);
+        let mut w = World::new(m.clone(), vec![b, a]).unwrap();
+        w.advance(&[], 1).unwrap();
+        if y > 0.002 {
+            assert!(w.contacts.is_empty());
+            assert!((w.bodies()[1].p[0] - 0.045).abs() < 1e-12);
+        } else {
+            assert_eq!(w.contacts.len(), 1);
+            let n = w.contacts[0].normal;
+            assert!((n[1] - 0.5).abs() < 1e-6 && (n[2] - 0.5).abs() < 1e-6);
+        }
+    }
+    for sphere in [false, true] {
+        let mut a = block([-0.018, -0.024, 0.], [0.003; 3], 1.);
+        a.sphere = sphere;
+        a.v = [45., 60., 0.];
+        let mut b = block([0.; 3], [0.0005, 0.08, 0.08], 0.);
+        b.quat = [0.8f64.sqrt(), 0., 0., 0.2f64.sqrt()];
+        a.quat = b.quat;
+        let mut w = World::new(m.clone(), vec![b, a]).unwrap();
+        w.advance(&[], 1).unwrap();
+        let p = w.bodies()[1].p;
+        assert!((p[0] * 0.6 + p[1] * 0.8 + 0.0035).abs() < 1e-8);
+    }
+}
+#[test]
+fn swept_momentum_and_multiple_impacts() {
+    let m = Model::new(vec![], 0.001, [0.; 3]).unwrap();
+    let mut a = block([-0.03, 0., 0.], [0.003; 3], 1.);
+    a.sphere = true;
+    a.v[0] = 75.;
+    let mut b = a.clone();
+    b.p[0] = 0.03;
+    b.v[0] = -75.;
+    let mut w = World::new(m.clone(), vec![a.clone(), b.clone()]).unwrap();
+    w.advance(&[], 1).unwrap();
+    for (i, sign) in [-1., 1.].into_iter().enumerate() {
+        assert!((w.bodies()[i].p[0] - sign * 0.003).abs() < 1e-8);
+        assert!(w.bodies()[i].v[0].abs() < 1e-8);
+    }
+    b.p[0] = 0.;
+    b.v[0] = 0.;
+    let wall = block([0.02, 0., 0.], [0.0005, 1., 1.], 0.);
+    let mut w = World::new(m, vec![a, b, wall]).unwrap();
+    w.advance(&[], 1).unwrap();
+    assert!(w.contacts.len() >= 3);
+    assert!((w.bodies()[1].p[0] - 0.0165).abs() < 1e-8);
+    assert!((w.bodies()[0].p[0] - 0.0105).abs() < 1e-8);
+    assert_eq!(w.state.tick, 1);
+}
+
+#[test]
+fn swept_event_limit_rolls_back() {
+    let m = Model::new(vec![], 0.001, [0.; 3]).unwrap();
+    let mut bodies = vec![block([0.; 3], [0.0005, 2., 2.], 0.)];
+    for i in 0..17 {
+        let mut ball = block(
+            [-0.01 - 0.003 * i as f64, 0.05 * i as f64, 0.],
+            [0.003; 3],
+            1.,
+        );
+        ball.sphere = true;
+        ball.v[0] = 75.;
+        bodies.push(ball);
+    }
+    let mut w = World::new(m, bodies).unwrap();
+    let initial = w.bodies()[1].p;
+    assert_eq!(w.advance(&[], 1), Err("too many impacts within one tick"));
+    assert_eq!(w.state.tick, 0);
+    assert_eq!(w.bodies()[1].p, initial);
+    assert!(w.contacts.is_empty());
+}

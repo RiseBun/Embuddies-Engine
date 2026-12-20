@@ -221,3 +221,93 @@ pub(super) fn hits(a: &Shape, b: &Shape) -> Vec<Hit> {
         best,
     )]
 }
+
+// Linear cast against the rounded box (or a point for sphere/sphere).
+// Between slab crossings the squared distance to the box is quadratic.
+// Solving each interval avoids phantom contacts near corners of an inflated AABB.
+fn cast_ball(a: &Shape, b: &Shape, u: V) -> Option<f64> {
+    let r = a.half[0] + if b.sphere { b.half[0] } else { 0. };
+    let half = if b.sphere { [0.; 3] } else { b.half };
+    let p = b.r.map(|axis| dot(sub(a.p, b.p), axis));
+    let v = b.r.map(|axis| dot(u, axis));
+    let mut lo = 0.;
+    for _ in 0..7 {
+        let mut hi = 1.;
+        for i in 0..3 {
+            if v[i] != 0. {
+                for side in [-half[i], half[i]] {
+                    let t = (side - p[i]) / v[i];
+                    if t > lo && t < hi {
+                        hi = t;
+                    }
+                }
+            }
+        }
+        let mut x = [0.; 3];
+        let mut w = [0.; 3];
+        for i in 0..3 {
+            let mid = p[i] + 0.5 * (lo + hi) * v[i];
+            if mid.abs() > half[i] {
+                x[i] = p[i] + lo * v[i] - mid.signum() * half[i];
+                w[i] = v[i];
+            }
+        }
+        let c = dot(x, x) - r * r;
+        if c <= 0. {
+            return (lo > 0.).then_some(lo);
+        }
+        let b = -dot(x, w);
+        let disc = b * b - dot(w, w) * c;
+        if b > 0. && disc > 0. {
+            let t = lo + c / (b + root64(disc));
+            if t <= hi {
+                return Some(t);
+            }
+        }
+        if hi >= 1. {
+            break;
+        }
+        lo = hi;
+    }
+    None
+}
+// Fractions of a tick. The two OBB intervals must overlap simultaneously
+// on all six face normals and the nine edge cross products.
+pub(super) fn cast(a: &Shape, b: &Shape, u: V) -> Option<f64> {
+    if a.sphere {
+        return cast_ball(a, b, u);
+    }
+    if b.sphere {
+        return cast_ball(b, a, mul(u, -1.));
+    }
+    let mut lo = 0f64;
+    let mut hi = 1f64;
+    let d = sub(b.p, a.p);
+    for i in 0..15 {
+        let axis = match i {
+            0..=2 => a.r[i],
+            3..=5 => b.r[i - 3],
+            _ => cross(a.r[(i - 6) / 3], b.r[i % 3]),
+        };
+        if dot(axis, axis) < 1e-18 {
+            continue;
+        }
+        let r = a.radius(axis) + b.radius(axis);
+        let x = dot(d, axis);
+        let v = dot(u, axis);
+        if v == 0. {
+            if x.abs() > r {
+                return None;
+            }
+        } else {
+            let t = (x - r) / v;
+            let s = (x + r) / v;
+            lo = lo.max(t.min(s));
+            hi = hi.min(t.max(s));
+            if lo >= hi {
+                return None;
+            }
+        }
+    }
+    (lo > 0.).then_some(lo)
+}

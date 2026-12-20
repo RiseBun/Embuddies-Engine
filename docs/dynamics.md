@@ -252,3 +252,33 @@ relaxing the bilateral dwell or timeout. Run the fixed Panda pressure suite
 with `python scripts/grip_audit.py pressure.json --require-force-success --reference`
 and EMB_PANDA_XML set. The gate covers both native force modes on this fixture.
 Reference feedback and action replay are reported separately.
+
+### High-speed passive contacts
+
+The rigid CPU and CUDA paths share a translational sweep for spheres and
+oriented boxes. The initial contact solve and gravity kick run once. A movable
+primitive travelling at least half its smallest half-extent tests relative
+motion over the remaining tick against passive primitives, including thin
+static obstacles. Both absolute and relative travel must clear that threshold.
+Swept bounds prune pairs before a 15-axis interval test or a piecewise quadratic
+distance test against the rounded box. The search costs O(fast shapes × shapes).
+The earliest new impact splits drift, then the usual manifold solver handles
+passive contacts, including simultaneous hits. Remaining time uses the new
+velocities. A tick can split at up to 16 impact times. Exceeding this limit
+fails the step. Reduce dt if the event or GPU contact budget is exhausted.
+
+A contact list can contain multiple impulses for a part pair during one tick.
+Sum them for total impulse. Reported force is impulse divided by the full
+physics dt, not peak impact force. Only the final tick is returned by a
+multi-tick call.
+
+The sweep assumes fixed orientation during prediction. Rotation is integrated
+during drift. Fast spinning bodies, offset compound parts, moving joint links,
+general convex hulls, contacts already overlapping at tick start and compliant
+response still require small timesteps. Near-grazing collisions below numerical
+resolution can be missed. This is not a general continuous solver for robot links.
+
+Run `python scripts/verify_impact.py impacts.json` against an installed native
+wheel. Use `--cpu-only` without CUDA. The analytic benchmark includes eight
+world replicas, snapshot replay, a 1 mm barrier, near misses, varying orientations,
+speeds and broadphase sizes. Use `--baseline` only to measure older versions.

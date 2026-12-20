@@ -682,146 +682,227 @@ fn resolve(
             b.v = add(b.v, mul(m.gravity, h))
         }
     }
-    place(bodies, mounts, f, shapes);
-    constraints.clear();
-    broadphase(shapes, bodies, mounts, proxies);
-    for a in 0..bodies.len() {
-        for b in Candidates::new(proxies, a, bodies.len()) {
-            let [i, j] = [mounts[a].owner, mounts[b].owner];
-            let x = &bodies[i];
-            let y = &bodies[j];
-            if i == j || excluded(mounts, bodies, a, b) || ignored(m, x, y) {
-                continue;
-            }
-            for (point, n, depth) in hits(&shapes[a], &shapes[b]) {
-                let t = cross(n, if n[0].abs() < 0.8 { ID[0] } else { ID[1] });
-                let t = mul(t, 1. / root64(dot(t, t)));
-                let rows = [n, t, cross(n, t)].map(|d| Row::new(m, f, l, [x, y], point, d));
-                if rows[0].den < 1e-12 {
+    let mut remaining = h;
+    for event in 0..=16 {
+        let impact = event != 0;
+        place(bodies, mounts, f, shapes);
+        constraints.clear();
+        broadphase(shapes, bodies, mounts, proxies);
+        for a in 0..bodies.len() {
+            for b in Candidates::new(proxies, a, bodies.len()) {
+                let [i, j] = [mounts[a].owner, mounts[b].owner];
+                let x = &bodies[i];
+                let y = &bodies[j];
+                if (impact && (x.link.is_some() || y.link.is_some()))
+                    || i == j
+                    || excluded(mounts, bodies, a, b)
+                    || ignored(m, x, y)
+                {
                     continue;
                 }
-                // Implicit Kelvin-Voigt normal response. Use the accumulated
-                // impulse in the residual so iterations do not harden the spring.
-                let (bias, softness) = match compliance {
-                    Response::Spring([k, d]) => (depth * k / (d + h * k), 1. / (h * (d + h * k))),
-                    Response::Relaxation(time, ratio) => {
-                        // Normal acceleration target. Undo the free bodies' gravity kick;
-                        // driven joint velocities are evaluated after the servo update.
-                        let gravity = dot(n, m.gravity)
-                            * ((y.mass > 0.) as u8 as f64 - (x.mass > 0.) as u8 as f64);
-                        let speed = rows[0].speed(bodies, [i, j], v) - h * gravity;
-                        // Smooth impedance ramp over the first millimetre.
-                        let u = (depth * 1000.).min(1.);
-                        let ramp = if u < 0.5 {
-                            2. * u * u
-                        } else {
-                            1. - 2. * (1. - u) * (1. - u)
-                        };
-                        let impedance = 0.90 + 0.05 * ramp;
-                        let scale = 1. / (0.95 * time);
-                        let omega = scale / ratio;
-                        let target =
-                            speed + h * (omega * omega * impedance * depth - 2. * scale * speed);
-                        // Approximate four pyramid edges by one regularized normal.
-                        let mu = bodies[a].friction.max(bodies[b].friction);
-                        let weight = 0.5 * mu * mu * (1. + mu * mu);
-                        (target, rows[0].den * weight * (1. - impedance) / impedance)
+                for (point, n, depth) in hits(&shapes[a], &shapes[b]) {
+                    let t = cross(n, if n[0].abs() < 0.8 { ID[0] } else { ID[1] });
+                    let t = mul(t, 1. / root64(dot(t, t)));
+                    let rows = [n, t, cross(n, t)].map(|d| Row::new(m, f, l, [x, y], point, d));
+                    if rows[0].den < 1e-12 {
+                        continue;
                     }
-                    Response::Rigid => ((0.18 * (depth - 1e-5).max(0.) / h).min(1.), 0.),
-                };
-                #[cfg(target_arch = "nvptx64")]
-                if constraints.len() == MAX_HITS {
-                    return Err("contact capacity");
+                    // Implicit Kelvin-Voigt normal response. Use the accumulated
+                    // impulse in the residual so iterations do not harden the spring.
+                    let (bias, softness) = match compliance {
+                        Response::Spring([k, d]) => {
+                            (depth * k / (d + h * k), 1. / (h * (d + h * k)))
+                        }
+                        Response::Relaxation(time, ratio) => {
+                            // Normal acceleration target. Undo the free bodies' gravity kick;
+                            // driven joint velocities are evaluated after the servo update.
+                            let gravity = dot(n, m.gravity)
+                                * ((y.mass > 0.) as u8 as f64 - (x.mass > 0.) as u8 as f64);
+                            let speed = rows[0].speed(bodies, [i, j], v) - h * gravity;
+                            // Smooth impedance ramp over the first millimetre.
+                            let u = (depth * 1000.).min(1.);
+                            let ramp = if u < 0.5 {
+                                2. * u * u
+                            } else {
+                                1. - 2. * (1. - u) * (1. - u)
+                            };
+                            let impedance = 0.90 + 0.05 * ramp;
+                            let scale = 1. / (0.95 * time);
+                            let omega = scale / ratio;
+                            let target = speed
+                                + h * (omega * omega * impedance * depth - 2. * scale * speed);
+                            // Approximate four pyramid edges by one regularized normal.
+                            let mu = bodies[a].friction.max(bodies[b].friction);
+                            let weight = 0.5 * mu * mu * (1. + mu * mu);
+                            (target, rows[0].den * weight * (1. - impedance) / impedance)
+                        }
+                        Response::Rigid => ((0.18 * (depth - 1e-5).max(0.) / h).min(1.), 0.),
+                    };
+                    #[cfg(target_arch = "nvptx64")]
+                    if constraints.len() == MAX_HITS {
+                        return Err("contact capacity");
+                    }
+                    constraints.push(Constraint {
+                        island: 0,
+                        tangent_step: tangent_step(&rows[1], &rows[2]),
+                        rows,
+                        mu: root64(bodies[a].friction * bodies[b].friction),
+                        lambda: [0.; 3],
+                        bias: if impact { 0. } else { bias },
+                        softness,
+                        hit: Contact {
+                            a,
+                            b,
+                            point,
+                            normal: n,
+                            depth,
+                            impulse: [0.; 3],
+                        },
+                    });
                 }
-                constraints.push(Constraint {
-                    island: 0,
-                    tangent_step: tangent_step(&rows[1], &rows[2]),
-                    rows,
-                    mu: root64(bodies[a].friction * bodies[b].friction),
-                    lambda: [0.; 3],
-                    bias,
-                    softness,
-                    hit: Contact {
-                        a,
-                        b,
-                        point,
-                        normal: n,
-                        depth,
-                        impulse: [0.; 3],
-                    },
-                });
             }
         }
-    }
-    if !contacts.is_empty() && matches!(compliance, Response::Rigid) {
-        for c in constraints.iter_mut() {
-            seed_contact(c, contacts, mounts, bodies, v, h);
+        if !impact && !contacts.is_empty() && matches!(compliance, Response::Rigid) {
+            for c in constraints.iter_mut() {
+                seed_contact(c, contacts, mounts, bodies, v, h);
+            }
+            for c in constraints.iter() {
+                if c.lambda[0] == 0. {
+                    continue;
+                }
+                let pair = [mounts[c.hit.a].owner, mounts[c.hit.b].owner];
+                for i in 0..3 {
+                    c.rows[i].apply(bodies, pair, v, c.lambda[i]);
+                }
+            }
         }
-        for c in constraints.iter() {
-            if c.lambda[0] == 0. {
+        let extended = islands(constraints, mounts, bodies);
+        let mut active = [u64::MAX; WORDS];
+        for sweep in 0..96 {
+            let mut next = [0u64; WORDS];
+            for c in constraints.iter_mut() {
+                let word = c.island / 64;
+                let bit = 1u64 << (c.island % 64);
+                if active[word] & bit == 0 {
+                    continue;
+                }
+                let mut change = 0f64;
+                let previous = c.lambda;
+                let pair = [mounts[c.hit.a].owner, mounts[c.hit.b].owner];
+                let r = &c.rows[0];
+                let old = c.lambda[0];
+                c.lambda[0] = (old
+                    + (c.bias - r.speed(bodies, pair, v) - c.softness * old)
+                        / (r.den + c.softness))
+                    .max(0.);
+                r.apply(bodies, pair, v, c.lambda[0] - old);
+                let old = c.lambda;
+                for i in 1..3 {
+                    let r = &c.rows[i];
+                    c.lambda[i] -= r.speed(bodies, pair, v) * c.tangent_step;
+                }
+                project_tangent(c);
+                for i in 1..3 {
+                    c.rows[i].apply(bodies, pair, v, c.lambda[i] - old[i])
+                }
+                for i in 0..3 {
+                    change = change.max((c.lambda[i] - previous[i]).abs())
+                }
+                if change >= 1e-12 && (sweep < 23 || extended[word] & bit != 0) {
+                    next[word] |= bit;
+                }
+            }
+            if next.iter().all(|&mask| mask == 0) {
+                break;
+            }
+            active = next;
+        }
+        if !impact {
+            contacts.clear();
+        }
+        for c in constraints.iter_mut() {
+            if impact && c.lambda[0] <= 1e-12 {
                 continue;
             }
-            let pair = [mounts[c.hit.a].owner, mounts[c.hit.b].owner];
-            for i in 0..3 {
-                c.rows[i].apply(bodies, pair, v, c.lambda[i]);
-            }
-        }
-    }
-    let extended = islands(constraints, mounts, bodies);
-    let mut active = [u64::MAX; WORDS];
-    for sweep in 0..96 {
-        let mut next = [0u64; WORDS];
-        for c in constraints.iter_mut() {
-            let word = c.island / 64;
-            let bit = 1u64 << (c.island % 64);
-            if active[word] & bit == 0 {
-                continue;
-            }
-            let mut change = 0f64;
-            let previous = c.lambda;
-            let pair = [mounts[c.hit.a].owner, mounts[c.hit.b].owner];
-            let r = &c.rows[0];
-            let old = c.lambda[0];
-            c.lambda[0] = (old
-                + (c.bias - r.speed(bodies, pair, v) - c.softness * old) / (r.den + c.softness))
-                .max(0.);
-            r.apply(bodies, pair, v, c.lambda[0] - old);
-            let old = c.lambda;
-            for i in 1..3 {
-                let r = &c.rows[i];
-                c.lambda[i] -= r.speed(bodies, pair, v) * c.tangent_step;
-            }
-            project_tangent(c);
-            for i in 1..3 {
-                c.rows[i].apply(bodies, pair, v, c.lambda[i] - old[i])
+            #[cfg(target_arch = "nvptx64")]
+            if contacts.len() == MAX_HITS {
+                return Err("impact capacity");
             }
             for i in 0..3 {
-                change = change.max((c.lambda[i] - previous[i]).abs())
+                c.hit.impulse = add(c.hit.impulse, mul(c.rows[i].dir, c.lambda[i]))
             }
-            if change >= 1e-12 && (sweep < 23 || extended[word] & bit != 0) {
-                next[word] |= bit;
+            c.hit.a = mounts[c.hit.a].part;
+            c.hit.b = mounts[c.hit.b].part;
+            contacts.push(c.hit.clone())
+        }
+
+        let time = if matches!(compliance, Response::Rigid) {
+            first_impact(shapes, bodies, mounts, remaining)
+        } else {
+            None
+        };
+        let advance = time.unwrap_or(remaining);
+        for b in bodies.iter_mut() {
+            if b.mass > 0. {
+                b.integrate(advance)?
             }
         }
-        if next.iter().all(|&mask| mask == 0) {
-            break;
-        }
-        active = next;
-    }
-    contacts.clear();
-    for c in constraints.iter_mut() {
-        for i in 0..3 {
-            c.hit.impulse = add(c.hit.impulse, mul(c.rows[i].dir, c.lambda[i]))
-        }
-        c.hit.a = mounts[c.hit.a].part;
-        c.hit.b = mounts[c.hit.b].part;
-        contacts.push(c.hit.clone())
-    }
-    for b in bodies.iter_mut() {
-        if b.mass > 0. {
-            b.integrate(h)?
+        remaining -= advance;
+        if time.is_none() {
+            return Ok(());
         }
     }
-    Ok(())
+    Err("too many impacts within one tick")
 }
 
+// Use post-impulse velocity. Slow, already touching and articulated pairs
+// stay on the ordinary discrete path. This pass also sees pairs outside
+// the current sweep-and-prune AABBs, including separate cells on one owner.
+fn first_impact(shapes: &[Shape], bodies: &[Body], mounts: &[Mount], h: f64) -> Option<f64> {
+    let mut first = None;
+    let mut end = h;
+    for (i, a) in shapes.iter().enumerate() {
+        let x = &bodies[mounts[i].owner];
+        if x.mass == 0. || a.complex() {
+            continue;
+        }
+        let r = if a.sphere {
+            a.half[0]
+        } else {
+            a.half[0].min(a.half[1]).min(a.half[2])
+        };
+        if dot(x.v, x.v) * h * h < r * r * 0.25 {
+            continue;
+        }
+        let (p, ra) = a.bounds();
+        for (j, b) in shapes.iter().enumerate() {
+            if mounts[i].owner == mounts[j].owner || b.complex() {
+                continue;
+            }
+            let y = &bodies[mounts[j].owner];
+            if y.link.is_some() || excluded(mounts, bodies, i, j) {
+                continue;
+            }
+            let u = mul(sub(x.v, y.v), h);
+            let length2 = dot(u, u);
+            if length2 < r * r * 0.25 {
+                continue;
+            }
+            let (q, rb) = b.bounds();
+            if (0..3).any(|k| (q[k] - p[k] - 0.5 * u[k]).abs() > ra[k] + rb[k] + 0.5 * u[k].abs()) {
+                continue;
+            }
+            if let Some(t) = super::collision::cast(a, b, u) {
+                // Move a sub-nanometre inside to let the regular narrow phase
+                // build the full contact patch, even at a face/face impact.
+                let dt = h * (t + 1e-10 / root64(length2));
+                if dt > 0. && dt < end {
+                    end = dt;
+                    first = Some(dt);
+                }
+            }
+        }
+    }
+    first
+}
 include!("contact_device.rs");
