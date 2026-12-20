@@ -208,3 +208,12 @@ F+(H-1)*N*D*16. This excludes resets, uploads, driver overhead and evaluation.
 Run `python scripts/verify_compact.py measurements.json` with the installed
 CUDA wheel for rollback, curriculum training parity, snapshot continuation and
 paired latency checks. Compare latency separately from transfer volume.
+
+### Without MuJoCo headers
+
+From the repository root run `cargo native-check` and `cargo native-test`.
+These select the standalone crates, including geometry tests, with default
+features off. The MuJoCo FFI, its branch and runtime crates are excluded.
+Keep running the full workspace suite for reference builds. To also compile
+the optional geometry example with MuJoCo headers available, run
+`cargo check --locked -p emb-geometry --features reference --example sculta_mug_mujoco`.

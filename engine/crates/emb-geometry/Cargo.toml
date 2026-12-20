@@ -8,5 +8,11 @@ license.workspace = true
 earcutr="0.4"
 serde_json="1"
 
-[dev-dependencies]
-emb-physics = { path = "../emb-physics" }
+emb-physics = { path = "../emb-physics", optional = true }
+
+[features]
+reference = ["dep:emb-physics"]
+
+[[example]]
+name = "sculta_mug_mujoco"
+required-features = ["reference"]
