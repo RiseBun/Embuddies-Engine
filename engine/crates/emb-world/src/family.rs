@@ -32,11 +32,23 @@ pub fn sample(source: &str, seed: u64, index: u64, attempt: u64) -> Result<Strin
         } else {
             Some(s["part"].as_str().ok_or("expected part")?)
         };
-        if !seen.insert((body, part, field)) {
+        let visual = match s.get("visual") {
+            Some(x) => Some(x.as_str().ok_or("expected visual id")?),
+            None => None,
+        };
+        if visual.is_some() && part.is_some() {
+            return Err("choose either part or visual".into());
+        }
+        if !seen.insert((body, part, visual, field)) {
             return Err(format!("repeated variation {field}"));
         }
         let target = unique(&mut scene["bodies"], body)?;
-        let target = if let Some(id) = part {
+        let target = if let Some(id) = visual {
+            if !matches!(field, "rgba" | "scale" | "pos") {
+                return Err("unsupported visual variation".into());
+            }
+            unique(&mut target["visuals"], id)?
+        } else if let Some(id) = part {
             unique(&mut target["parts"], id)?
         } else {
             if field != "pos" {
@@ -78,13 +90,17 @@ pub fn sample(source: &str, seed: u64, index: u64, attempt: u64) -> Result<Strin
             {
                 return Err(format!("invalid {field} range"));
             }
+            let part_key = match visual {
+                Some(id) => json!(["visual", id]),
+                None => json!(part),
+            };
             let key = json!([
                 "emb.family.v1",
                 seed,
                 index,
                 attempt,
                 body,
-                part,
+                part_key,
                 field,
                 channel
             ]);
@@ -139,4 +155,23 @@ mod tests {
             assert!(sample(&s.to_string(), 0, 0, 0).is_err());
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn independent_visual_draws_preserve_physics() {
+    let mut doc = json!({"bodies":[{"id":"arm","parts":[{"id":"box","kind":"box"}],"visuals":[{"id":"shell"}]}],
+      "variations":[{"body":"arm","part":"box","field":"density","min":200,"max":500}]});
+    let draw = |s: &Value| {
+        serde_json::from_str::<Value>(&sample(&s.to_string(), 123, 1, 0).unwrap()).unwrap()
+    };
+    let baseline = draw(&doc);
+    doc["variations"].as_array_mut().unwrap().push(
+        json!({"body":"arm","visual":"shell","field":"rgba","min":[0,0,0,1],"max":[1,1,1,1]}),
+    );
+    let s = draw(&doc);
+    assert_eq!(s["bodies"][0]["parts"], baseline["bodies"][0]["parts"]);
+    assert_eq!(s["bodies"][0]["visuals"][0]["rgba"][3], 1.);
+    doc["variations"][1]["field"] = json!("density");
+    assert!(sample(&doc.to_string(), 123, 1, 0).is_err());
 }

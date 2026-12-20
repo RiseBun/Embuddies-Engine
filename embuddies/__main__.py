@@ -9,6 +9,9 @@ def main():
     demo = sub.add_parser("native-demo", help="record an example RGB-D trajectory")
     demo.add_argument("out",type=Path)
     sub.add_parser("doctor")
+    packer = sub.add_parser("pack", help="convert a complete native episodes directory to HDF5")
+    packer.add_argument("folder",type=Path)
+    packer.add_argument("out",type=Path)
     record = sub.add_parser("record", help="Engine JSON and JSON control rows to native HDF5")
     record.add_argument("scene",type=Path)
     record.add_argument("actions",type=Path)
@@ -73,6 +76,10 @@ def main():
         args = vars(a)
         args.pop("op")
         run(**args)
+        return
+    if a.op == "pack":
+        from .episodes import pack
+        pack(a.folder,a.out)
         return
     if a.op == "compile":
         compile_scene(json.loads(a.scene.read_text()), a.folder, a.scene.parent)

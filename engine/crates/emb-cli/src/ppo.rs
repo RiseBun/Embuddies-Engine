@@ -18,7 +18,7 @@ fn input(path: &Path) -> R<(scene::Scene, String)> {
     let raw = fs::read(path)?;
     Ok((scene::compile(&raw)?, digest(&raw)))
 }
-fn contract(layout: &Layout) -> Value {
+pub(crate) fn contract(layout: &Layout) -> Value {
     json!({"joints":layout.joints,"limits":layout.limits,"dt":layout.dt,"stride":STRIDE,"schema":"emb.tracking.v1"})
 }
 fn metric(m: &Metrics) -> Value {

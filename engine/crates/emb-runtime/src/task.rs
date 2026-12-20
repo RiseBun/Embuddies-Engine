@@ -219,34 +219,38 @@ impl PositionTask {
                 return Err("invalid trial path");
             }
         }
+        let evaluate_chunk = |subset: &[Vec<Vec<f64>>]| {
+            subset
+                .iter()
+                .map(|path| {
+                    let mut task = self.clone();
+                    let mut fork = runtime.clone();
+                    let mut cumulative = 0.;
+                    for (i, u) in path.iter().enumerate() {
+                        let (last, _) = task.step(&mut fork, u)?;
+                        cumulative += last.reward;
+                        if task.done || i + 1 == path.len() {
+                            return Ok(Trial {
+                                last,
+                                cumulative,
+                                steps: i + 1,
+                                q: fork.world().state.q.clone(),
+                            });
+                        }
+                    }
+                    Err("empty trial")
+                })
+                .collect::<ResultT<Vec<_>>>()
+        };
+        if workers == 1 {
+            return evaluate_chunk(paths);
+        }
         std::thread::scope(|scope| {
             let mut jobs = Vec::new();
             for chunk in paths.chunks(paths.len().div_ceil(workers)) {
                 jobs.push(
                     std::thread::Builder::new()
-                        .spawn_scoped(scope, move || {
-                            chunk
-                                .iter()
-                                .map(|path| {
-                                    let mut task = self.clone();
-                                    let mut fork = runtime.clone();
-                                    let mut cumulative = 0.;
-                                    for (i, u) in path.iter().enumerate() {
-                                        let (last, _) = task.step(&mut fork, u)?;
-                                        cumulative += last.reward;
-                                        if task.done || i + 1 == path.len() {
-                                            return Ok(Trial {
-                                                last,
-                                                cumulative,
-                                                steps: i + 1,
-                                                q: fork.world().state.q.clone(),
-                                            });
-                                        }
-                                    }
-                                    Err("empty trial")
-                                })
-                                .collect::<ResultT<Vec<_>>>()
-                        })
+                        .spawn_scoped(scope, move || evaluate_chunk(chunk))
                         .map_err(|_| "could not start trial worker")?,
                 );
             }

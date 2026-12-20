@@ -55,7 +55,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::
     let (q, v) = coordinates(&t.world);
     let row = json!({"schema":"emb.simulate.v1","tick":0,"time":0.,"dt":t.dt,"stride":stride,"joints":t.joints,"free_bodies":t.free.iter().map(|x|&x.0).collect::<Vec<_>>(),"parts":t.labels,"qpos":q,"qvel":v,"initial_penetration":t.world.initial_penetration()});
     if let Some(s) = &mut sensors {
-        s.write(&t, &row)?;
+        s.write(&t.world, &row)?;
     }
     writeln!(out, "{row}")?;
     for u in actions {
@@ -67,7 +67,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::
   "part_steps":hits.iter().map(|p|p.active_steps).collect::<Vec<_>>(),
   "part_first":hits.iter().map(|p|p.first.map_or(-1,i64::from)).collect::<Vec<_>>() });
         if let Some(s) = &mut sensors {
-            s.write(&t, &row)?;
+            s.write(&t.world, &row)?;
         }
         writeln!(out, "{row}")?;
     }
@@ -81,7 +81,8 @@ use emb_dynamics::camera::Camera;
 use std::path::PathBuf;
 type ResultT<T> = Result<T, Box<dyn std::error::Error>>;
 type V = [f64; 3];
-struct Sensors {
+pub(crate) struct Sensors {
+    pub(crate) workers: usize,
     camera: Camera,
     colors: Vec<V>,
     visuals: Option<visual::Visuals>,
@@ -98,7 +99,13 @@ fn unit(v: V) -> ResultT<V> {
     Ok(v.map(|x| x / norm))
 }
 impl Sensors {
-    fn new(dir: PathBuf, raw: &[u8], t: &scene::Scene, show: bool, studio: bool) -> ResultT<Self> {
+    pub(crate) fn new(
+        dir: PathBuf,
+        raw: &[u8],
+        t: &scene::Scene,
+        show: bool,
+        studio: bool,
+    ) -> ResultT<Self> {
         let doc: serde_json::Value = serde_json::from_slice(raw)?;
         let origin: V = match doc.get("camera") {
             Some(x) => serde_json::from_value(x.clone())?,
@@ -158,6 +165,7 @@ impl Sensors {
             open("states.jsonl")?,
         ];
         Ok(Self {
+            workers: 4,
             camera,
             dir,
             colors,
@@ -167,12 +175,16 @@ impl Sensors {
             frames: 0,
         })
     }
-    fn write(&mut self, t: &scene::Scene, row: &serde_json::Value) -> ResultT<()> {
+    pub(crate) fn write(
+        &mut self,
+        world: &emb_world::native::World,
+        row: &serde_json::Value,
+    ) -> ResultT<()> {
         let img = self.camera.capture(
-            &t.world,
+            world,
             &self.colors,
             self.finishes.as_deref(),
-            4,
+            self.workers,
             if self.finishes.is_some() { 4 } else { 1 },
             self.visuals.as_ref().map(|v| &v.rig),
         )?;
@@ -187,7 +199,7 @@ impl Sensors {
         self.frames += 1;
         Ok(())
     }
-    fn finish(mut self) -> ResultT<()> {
+    pub(crate) fn finish(mut self) -> ResultT<()> {
         for file in &mut self.streams {
             file.flush()?;
         }

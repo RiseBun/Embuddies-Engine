@@ -24,7 +24,7 @@ def audit(path):
                     first = np.full(len(world.labels), -1)
                     active = np.zeros(len(world.labels), dtype=int)
                     if i:
-                        for j in range(scene["task"].get("decimation", 10)):
+                        for j in range(demo.attrs.get("interval_steps",scene.get("task",{}).get("decimation",10))):
                             world.step(demo["actions"][i-1].tolist())
                             touched = set()
                             for hit in world.contacts():
@@ -41,6 +41,12 @@ def audit(path):
                         np.testing.assert_array_equal(obs["part_impulse"][i], sums)
                         np.testing.assert_array_equal(obs["part_first"][i], first)
                         np.testing.assert_array_equal(obs["part_steps"][i], active)
+                    if "part_force" in obs:
+                        parts=np.zeros_like(sums)
+                        for hit in world.contacts():
+                            parts[world.labels.index(hit["a"])]-=hit["force"]
+                            parts[world.labels.index(hit["b"])]+=hit["force"]
+                        np.testing.assert_allclose(obs["part_force"][i],parts,rtol=0,atol=1e-10)
                     x = world.observe()
                     assert x.tick == obs["tick"][i]
                     for k in ("qpos", "qvel"):
@@ -48,12 +54,19 @@ def audit(path):
                         assert np.isfinite(err) and err <= 1e-10, (k, i, err)
                         peak = max(peak, float(err))
                     if "rgb" in obs:
-                        frame = world.render(160, 120)
+                        camera = demo["camera"].attrs
+                        studio = camera.get("studio", False)
+                        frame = world.render(160, 120,visual=bool(camera.get("visual", False)),
+                                             shading="studio" if studio else "sensor",
+                                             shadow_samples=4 if studio else 1)
                         for key in ("rgb", "part_id", "depth", "normal"):
                             np.testing.assert_array_equal(frame[key], obs[key][i])
                         frames += 1
                 samples += n
-                successes += int(demo.attrs["success"])
+                if f.attrs["schema"] != "embuddies.replays.v1":
+                    successes += int(demo.attrs["success"])
+                else:
+                    successes = None
             finally:
                 world.close()
         return dict(worlds=int(f.attrs["world_count"]), episodes=len(f["data"]),

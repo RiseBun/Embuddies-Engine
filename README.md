@@ -36,6 +36,23 @@ does not establish lateral, joint-force, or real-hardware accuracy.
 新功能见 [机器人训练与实拍数据工作流](ROBOTICS.md) 和 [L40S 验证报告](VALIDATION.md)。
 用于具身研究的环境编译、编辑、仿真和轨迹采集工具。输入是带稳定 ID 的零件和关节描述，输出是可编辑场景、可执行 MJCF、批量评测和控制步对齐的 HDF5 数据。
 
+## Rust 多世界采集与恢复
+
+原生 CPU 命令可直接运行，不启动 Python、Blender、Isaac Lab 或 MuJoCo。旧的 `generate` 和 `collect` 仍可用。
+
+```sh
+emb episodes examples/linear.json runs --episodes 8 --workers 4 --seed 73 --shooting --frames
+emb episodes examples/linear.json runs --episodes 8 --workers 2 --seed 73 --shooting --frames --resume
+emb episodes examples/transfer.json transfer-set --actions examples/transfer-actions.json --stride 20 --frames --visual --studio --episodes 1
+python -m embuddies pack runs runs.h5
+```
+
+- 位置任务可选候选动作搜索 `--shooting`、原生 PPO 检查点目录 `--policy RUN` 或默认目标跟踪。策略按 10 个物理步控制一次。固定动作 `--actions` 只记录回放，不推断任务成功。
+- 场景族可按 body 和 visual 名称随机化 rgba、pos、scale。视觉变化不会修改碰撞体。每轮保留初态、每步动作后状态、瞬时力和区间冲量。启用相机后，N 个动作对应 N+1 组 RGB、深度、法线和部件编号。
+- 每次使用新目录。中断后保持同一二进制、输入内容、种子和配置，可更改线程数（1–64）。只允许单进程写同一目录。逐轮校验已发布文件，损坏即报错。未发布的临时目录不计入结果。结束后检查 complete.json。
+- 打包需安装同版本 Python 包、h5py 和 numpy，在源码目录外运行。新文件采用 embuddies.transitions.v1 或 embuddies.replays.v1，转换时逐轮校验哈希。
+- 在已安装原生包的环境依次运行 `python scripts/audit_episodes.py /path/to/emb NEW_DIR` 与 `python scripts/study_episodes.py /path/to/emb NEW_DIR`。前者中断自己的采集子进程并测试恢复，后者比较相同 32 个训练世界、8 和 240 次更新的线性跟踪策略，并在 128 个密度及摩擦变化的世界检查固定抓取动作。抓取判据仅为释放前连续 5 个采样点抬升超过 70 mm，每个区间左右夹垫都有接触且无桌面接触。它不验证完整搬运或真机成功。
+
 ## 自由刚体外观、抓取和训练数据
 
 ```sh

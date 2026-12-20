@@ -273,24 +273,58 @@ pub fn rollout(scene: &mut Scene, goal: &[f64], policy: &Policy, steps: usize) -
     {
         return Err("invalid policy, goal or step count".into());
     }
-    let center: Vec<_> = layout.limits.iter().map(|[a, b]| 0.5 * (a + b)).collect();
-    let scale: Vec<_> = layout.limits.iter().map(|[a, b]| 0.5 * (b - a)).collect();
+    let control = TrackingControl::new(&layout, goal, policy)?;
     let mut actions = Vec::with_capacity(steps);
-    let d = goal.len();
-    let mut x = vec![0.; 3 * d];
     for _ in 0..steps {
-        let s = &scene.world.state;
+        let u = control.action(&scene.world)?;
+        scene.world.advance(&u, STRIDE)?;
+        actions.push(u);
+    }
+    Ok(actions)
+}
+
+/// Stateful simulation stays with the caller; this controller is read-only.
+pub struct TrackingControl<'a> {
+    policy: &'a Policy,
+    goal: Vec<f64>,
+    center: Vec<f64>,
+    scale: Vec<f64>,
+}
+impl<'a> TrackingControl<'a> {
+    pub fn new(layout: &Layout, goal: &[f64], policy: &'a Policy) -> R<Self> {
+        if goal.len() != layout.limits.len()
+            || goal.len() != policy.dof()
+            || goal
+                .iter()
+                .zip(&layout.limits)
+                .any(|(&x, [lo, hi])| !x.is_finite() || x < *lo || x > *hi)
+        {
+            return Err("tracking layout or goal mismatch".into());
+        }
+        Ok(Self {
+            policy,
+            goal: goal.to_vec(),
+            center: layout.limits.iter().map(|[a, b]| 0.5 * (a + b)).collect(),
+            scale: layout.limits.iter().map(|[a, b]| 0.5 * (b - a)).collect(),
+        })
+    }
+    pub fn action(&self, world: &World) -> R<Vec<f64>> {
+        let (scale, center, goal) = (&self.scale, &self.center, &self.goal);
+        let d = goal.len();
+        let s = &world.state;
+        if s.q.len() != d || s.v.len() != d {
+            return Err("wrong tracking state dimension".into());
+        }
+        let mut x = vec![0.; 3 * d];
         for j in 0..d {
             x[j] = ((s.q[j] - center[j]) / scale[j]) as f32 as f64;
             x[j + d] = (s.v[j] / scale[j] * 0.1) as f32 as f64;
             x[j + 2 * d] = ((goal[j] - center[j]) / scale[j]) as f32 as f64;
         }
-        let mut u = policy.predict(&x)?;
+        let mut u = self.policy.predict(&x)?;
         for j in 0..d {
             u[j] = center[j] + u[j] * scale[j];
         }
-        scene.world.advance(&u, STRIDE)?;
-        actions.push(u);
+        Ok(u)
     }
-    Ok(actions)
 }
