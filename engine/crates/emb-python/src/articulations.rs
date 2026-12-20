@@ -1,6 +1,26 @@
 use emb_dynamics::{batch_drive, Link, Model, State};
 use pyo3::{exceptions::PyValueError, prelude::*};
 type V = [f64; 3];
+use emb_dynamics::contact::tactile::{shear_ratio, Sensor};
+pub(crate) type SensorSpecs = Vec<(Vec<usize>, V, [f64; 4])>;
+pub(crate) fn build_sensors(specs: SensorSpecs, count: usize) -> PyResult<Vec<Sensor>> {
+    if specs.is_empty() || specs.len() > 256 {
+        return Err(PyValueError::new_err("expected 1..256 sensors"));
+    }
+    specs
+        .into_iter()
+        .map(|(parts, origin, q)| {
+            Sensor::new(parts, count, origin, q).map_err(PyValueError::new_err)
+        })
+        .collect()
+}
+#[pyfunction]
+pub fn pad_shear_ratios(rows: Vec<[[f64; 6]; 2]>, floor: f64) -> PyResult<Vec<Option<f64>>> {
+    rows.into_iter()
+        .map(|pads| shear_ratio(pads, floor).map_err(PyValueError::new_err))
+        .collect()
+}
+
 use emb_dynamics::camera::visual::{Rig, Surface};
 #[pyclass(frozen)]
 pub struct VisualRig(std::sync::Arc<Rig>);
@@ -412,6 +432,16 @@ impl ContactBatch {
     ) -> PyResult<crate::cuda::resident::ResidentReach> {
         crate::cuda::resident::ResidentReach::contacts(self.cuda(count, ordinal)?)
     }
+    fn sense(&self, py: Python<'_>, specs: SensorSpecs) -> PyResult<Vec<Vec<[f64; 6]>>> {
+        let sensors = build_sensors(specs, self.worlds[0].part_count())?;
+        py.allow_threads(|| {
+            self.worlds
+                .iter()
+                .map(|w| w.sense(&sensors))
+                .collect::<Result<_, _>>()
+        })
+        .map_err(PyValueError::new_err)
+    }
     fn cuda(&self, count: usize, ordinal: i32) -> PyResult<crate::cuda::CudaContacts> {
         if self.worlds.len() != 1 {
             return Err(PyValueError::new_err(
@@ -444,7 +474,7 @@ impl ContactBatch {
             })
             .collect()
     }
-    #[pyo3(signature=(actions,steps,efforts=None,loads=None))]
+    #[pyo3(signature=(actions,steps,efforts=None,loads=None,observe=true))]
     fn step(
         &mut self,
         py: Python<'_>,
@@ -452,12 +482,13 @@ impl ContactBatch {
         steps: usize,
         efforts: Option<Vec<Vec<f64>>>,
         loads: Option<Vec<Vec<[f64; 6]>>>,
+        observe: bool,
     ) -> PyResult<Vec<Observation>> {
         py.allow_threads(|| {
             self.advance_efforts(&actions, steps, efforts.as_deref(), loads.as_deref())
         })
         .map_err(PyValueError::new_err)?;
-        Ok(self.observe())
+        Ok(if observe { self.observe() } else { vec![] })
     }
 }
 

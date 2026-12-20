@@ -541,3 +541,50 @@ These are deterministic stress cases, not an estimate of real-world
 success probabilities. Neither setting limits crushing force or models
 deformation. Contact forces are impulse/dt in Rust and instantaneous
 constraint forces after forward evaluation in MuJoCo.
+
+## Contact sensors and tactile feedback
+
+The native solver exposes six-axis **contact** reactions in SI units at
+the most recent physics tick. These exclude joint reactions, gravity,
+inertial forces, and external loads that are not transmitted by contact.
+They model a net surface contact load, not a wrist strain gauge.
+
+```python
+from embuddies.contact import ContactWorld, pad_shear_ratios
+from embuddies.cuda_contact_audit import fixture
+
+w = ContactWorld(fixture(.8), count=2)
+pads = [dict(body="left", quat=[0,0,0,1]), dict(body="right")]
+w.step([[0,.019,.019]]*2, 200, observe=False)
+samples = w.sense(pads)  # two worlds x two pads x six values
+ratios = pad_shear_ratios(samples, floor=.1)
+```
+
+Each entry selects an authored body or one named part via the optional
+part key. A compound surface can span several convex cells. For each
+contact crossing the selected boundary, Rust sums the reaction impulse
+divided by dt and its moment about origin (world metres, default zero).
+The unit quaternion quat maps sensor axes into world axes in wxyz order,
+default identity. Supply the current origin and rotation for a moving
+sensor. Returned component order is Fx, Fy, Fz, Tx, Ty, Tz.
+The device batch reuses its last downloaded record, reducing in host Rust.
+No additional device readback or physics step is requested. observe=False
+skips Python state construction. The sensor API filters observations;
+it is not a sandbox for code with access to the entire world.
+
+Use local +X pointing along the compressive force on each finger.
+The ratio is the larger of the two shear magnitudes divided by their
+respective normal forces. A normal below floor on either side returns
+None. This ratio is a loading indicator, not a direct slip measurement.
+
+The grip_disturbance audit also tests four sensor-only policies. At
+5 ms intervals they increase the target from 19 to 25 mm once either
+ratio reaches 0.5 with both pads loaded above or at 0.1 N. The variants
+use the most recent reading, one additional sample of delay, rounding
+to 0.1 N, or both effects. No coefficient of friction, disturbance signal
+or object position enters this rule. The oracle baseline and scoring
+still use object pose. The MuJoCo comparison accumulates world-frame
+forces on each pad from all contacts before the same sensor transform.
+The audit replays trigger times from logged sensor traces alone.
+Each trace contains 70 pre-command samples, starting at pulse onset.
+Reported fractions are descriptive of one deterministic fixture only.

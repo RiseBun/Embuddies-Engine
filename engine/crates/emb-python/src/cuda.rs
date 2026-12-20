@@ -533,6 +533,7 @@ struct ContactSnapshot {
 }
 #[pyclass]
 pub struct CudaContacts {
+    parts: usize,
     free: Vec<bool>,
     last_read: usize,
     gpu: std::sync::Mutex<Device>,
@@ -567,6 +568,7 @@ impl CudaContacts {
             gpu: std::sync::Mutex::new(gpu),
             owner: Arc::new(()),
             stride: row.len(),
+            parts: w.part_count(),
             free: w.bodies().iter().map(|b| b.mass > 0.).collect(),
             last_read: 0,
             n,
@@ -631,6 +633,41 @@ impl CudaContacts {
         self.state.clone_from(&s.state);
         Ok(())
     }
+    fn sense(
+        &self,
+        py: Python<'_>,
+        specs: crate::articulations::SensorSpecs,
+    ) -> PyResult<Vec<Vec<[f64; 6]>>> {
+        let sensors = crate::articulations::build_sensors(specs, self.parts)?;
+        let start = 2 * self.n + 4 + self.free.len() * BODY_WORDS;
+        py.allow_threads(|| {
+            let mut hits = Vec::new();
+            self.state
+                .chunks_exact(self.stride)
+                .map(|x| {
+                    hits.clear();
+                    for a in x[start..]
+                        .chunks_exact(HIT_WORDS)
+                        .take(x[2 * self.n + 3] as usize)
+                    {
+                        hits.push(emb_dynamics::contact::Contact {
+                            a: a[0] as usize,
+                            b: a[1] as usize,
+                            point: [a[2], a[3], a[4]],
+                            normal: [a[5], a[6], a[7]],
+                            depth: a[8],
+                            impulse: [a[9], a[10], a[11]],
+                        })
+                    }
+                    sensors
+                        .iter()
+                        .map(|s| s.read(&hits, self.dt))
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .map_err(PyValueError::new_err)
+    }
     fn observe(&self) -> Vec<Observation> {
         let n = self.n;
         self.state
@@ -669,7 +706,7 @@ impl CudaContacts {
             })
             .collect()
     }
-    #[pyo3(signature=(actions,steps,efforts=None,loads=None))]
+    #[pyo3(signature=(actions,steps,efforts=None,loads=None,observe=true))]
     fn step(
         &mut self,
         py: Python<'_>,
@@ -677,6 +714,7 @@ impl CudaContacts {
         steps: u32,
         efforts: Option<Vec<Vec<f64>>>,
         loads: Option<Vec<Vec<[f64; 6]>>>,
+        observe: bool,
     ) -> PyResult<Vec<Observation>> {
         let count = self.state.len() / self.stride;
         let n = self.n;
@@ -734,7 +772,7 @@ impl CudaContacts {
             })
             .map_err(PyRuntimeError::new_err)?;
         self.tick += steps as u64;
-        Ok(self.observe())
+        Ok(if observe { self.observe() } else { vec![] })
     }
 }
 

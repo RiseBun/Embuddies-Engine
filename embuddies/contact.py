@@ -128,6 +128,15 @@ def compile_contact(scene):
     return names, labels, (dt,links,colliders,compliance)
 
 
+def pad_shear_ratios(samples, floor=.1):
+    """One ratio per pair of six-axis samples, None without bilateral preload.
+
+    Each sensor's +X must point along the compressive reaction on that pad.
+    """
+    from ._native import pad_shear_ratios as ratios
+    return ratios(samples, floor)
+
+
 class ContactWorld:
     """Transactional parallel worlds. Impulses are on B, in world coordinates."""
     def __init__(self, scene, count=1, workers=1, *, cuda=False, ordinal=0):
@@ -176,7 +185,26 @@ class ContactWorld:
     def observe(self):
         return self._decode(self._batch.observe())
 
-    def step(self, controls, steps=1, *, efforts=None, wrenches=None):
+    def sense(self, sensors):
+        """Read the last tick as [world][sensor][Fx,Fy,Fz,Tx,Ty,Tz].
+
+        Each spec requires body and optionally part, origin (world metres),
+        quat (unit wxyz, sensor to world). Origin defaults to world zero.
+        Returns contact reactions only. No target identity or pose is emitted.
+        """
+        specs = []
+        for sensor in sensors:
+            if (not isinstance(sensor, dict) or "body" not in sensor or
+                    set(sensor) - {"body", "part", "origin", "quat"}):
+                raise ValueError("invalid contact sensor specification")
+            indices = [i for i, (body, part) in enumerate(self.labels)
+                       if body == sensor["body"] and
+                       ("part" not in sensor or part == sensor["part"])]
+            specs.append((indices, sensor.get("origin", [0.]*3),
+                          sensor.get("quat", [1.,0.,0.,0.])))
+        return self._batch.sense(specs)
+
+    def step(self, controls, steps=1, *, efforts=None, wrenches=None, observe=True):
         """Hold joint efforts and optional free-body loads for this call only.
 
         wrenches is one mapping per world, keyed by free body ID.
@@ -200,7 +228,8 @@ class ContactWorld:
                         raise ValueError("expected six finite wrench components")
                     row[self._owners[key]] = w.tolist()
                 loads.append(row)
-        return self._decode(self._batch.step(controls,steps,efforts,loads))
+        rows = self._batch.step(controls,steps,efforts,loads,observe)
+        return self._decode(rows) if observe else None
 
     def _view(self):
         if self._camera is None:
