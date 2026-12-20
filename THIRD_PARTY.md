@@ -5,7 +5,7 @@ Apache License 2.0. Upstream https://github.com/google-deepmind/mujoco/tree/a209
 
 Modified for Embuddies: selected routines were translated and adapted to
 Rust fixed-size arrays and shared CPU/NVPTX execution in
-engine/crates/emb-dynamics/src/mj_port.rs and smooth.rs. Composite rigid body and recursive Newton-Euler passes use world axes and moving joint origins. The angular Jacobian uses
+engine/crates/emb-dynamics/src/mj_port.rs, smooth.rs and sparse.rs. The sparse solver uses packed row masks and symbolic fill. Composite rigid body and recursive Newton-Euler passes use world axes and moving joint origins. The angular Jacobian uses
 world-frame angular velocities. The impedance helper specializes the
 default quadratic profile. The engine uses its own impulse solve.
 

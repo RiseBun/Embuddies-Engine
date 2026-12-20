@@ -86,6 +86,7 @@ mod tree_regression {
                     })
                     .collect();
                 let e = Equations {
+                    pattern: &MassPattern::new(&links),
                     links: &links,
                     dt: 0.001,
                     gravity: [1., 2., -9.81],
@@ -97,9 +98,9 @@ mod tree_regression {
                 };
                 let (q, v, acc) = (vector(0.21), vector(1.1), vector(0.7));
                 let mut f = vec![e.root(); n];
-                let mut m = vec![0.; n * n];
+                let mut m = vec![0.; e.pattern.words];
                 let mut b = vec![0.; n];
-                let (mut a, mut c) = (m.clone(), b.clone());
+                let (mut a, mut c) = (vec![0.; n * n], b.clone());
                 e.project_reference(&q, &v, &mut f, &mut a, &mut c);
                 e.assemble(&q, &v, &mut f, &mut m, &mut b);
                 let tau = e.inverse_tree(&q, &v, &acc, &mut f);
@@ -107,15 +108,69 @@ mod tree_regression {
                     assert!((b[i] - c[i]).abs() < 1e-8);
                     let mut t = -c[i];
                     for j in 0..n {
-                        assert!((m[i * n + j] - a[i * n + j]).abs() < 1e-8);
+                        let entry = if i >= j && e.pattern.has(i, j) {
+                            m[e.pattern.index(i, j)]
+                        } else {
+                            0.
+                        };
+                        assert!((entry - a[i * n + j]).abs() < 1e-8);
                         t += a[i.max(j) * n + i.min(j)] * acc[j];
                     }
                     assert!((tau[i] - t).abs() < 1e-8);
                     b[i] += tau[i];
                 }
-                solve(&mut m, &mut b, n).unwrap();
+                e.pattern.factor(&mut m, n).unwrap();
+                e.pattern.apply(&m, &mut b);
                 for i in 0..n {
                     assert!((b[i] - acc[i]).abs() < 1e-8)
+                }
+                assert!(e.pattern.words <= n * (n + 1) / 2);
+                if topology == 1 && n == 64 {
+                    assert_eq!(e.pattern.words, 328)
+                }
+                if n < 7 {
+                    continue;
+                }
+                // Several followers share a master, including across roots.
+                let mut coupled = links.clone();
+                for i in 3..n {
+                    if i % 4 != 0 {
+                        coupled[i].coupled = Some(i % 3);
+                    }
+                }
+                let reduced = Equations {
+                    links: &coupled,
+                    pattern: &MassPattern::new(&coupled),
+                    dt: 0.,
+                    gravity: e.gravity,
+                };
+                let mut lower = vec![0.; n * n];
+                let mut rhs = vec![0.; n];
+                for i in 0..n {
+                    let row = coupled[i].coupled.unwrap_or(i);
+                    rhs[row] += c[i] - q[i] - coupled[i].damping * v[i];
+                    for j in 0..n {
+                        let col = coupled[j].coupled.unwrap_or(j);
+                        if row >= col {
+                            lower[row * n + col] += a[i.max(j) * n + i.min(j)];
+                        }
+                    }
+                    if row != i {
+                        lower[i * n + i] = 1.;
+                    }
+                }
+                solve(&mut lower, &mut rhs, n).unwrap();
+                let mut packed = vec![0.; reduced.pattern.words];
+                reduced
+                    .factor(&q, &v, &vec![0.; n], None, &mut f, &mut packed, &mut b)
+                    .unwrap();
+                for i in 0..n {
+                    assert!(
+                        (rhs[i] - b[i]).abs() < 1e-8,
+                        "n={n} topology={topology} row={i}: {} {}",
+                        rhs[i],
+                        b[i]
+                    );
                 }
             }
         }

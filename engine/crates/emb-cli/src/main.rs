@@ -1,4 +1,5 @@
 mod batch;
+mod inertia;
 mod capture;
 mod edit;
 #[cfg(feature = "research")]
@@ -12,6 +13,10 @@ fn main() {
     let mut argv = std::env::args_os().skip(1);
     let first = argv.next();
     match first.as_deref().and_then(|s| s.to_str()) {
+        Some("inertia") => {
+            if let Err(e)=inertia::run(argv){eprintln!("{e}");std::process::exit(2)}
+            return;
+        }
         Some("--licenses") => {
             println!("{}\n{}", include_str!("../../../../THIRD_PARTY.md"), include_str!("../../../../licenses/MuJoCo-3.3.1.txt"));
             return;
@@ -24,7 +29,7 @@ fn main() {
             return;
         }
         Some("-h" | "--help") => {
-            println!("Embuddies Engine / Native Rust\nRun with no arguments to open the built-in Studio. See --licenses for notices.\nemb desktop [--open] [--port N] [--cuda auto|N] [--cuda-physics N]\nemb studio SCENE.json [--open] [--actions FILE]\nCommands: simulate batch capture edit urdf urdf-normalize mesh mass");
+            println!("Embuddies Engine / Native Rust\nRun with no arguments to open the built-in Studio. See --licenses for notices.\nemb desktop [--open] [--port N] [--cuda auto|N] [--cuda-physics N]\nemb studio SCENE.json [--open] [--actions FILE]\nCommands: inertia simulate batch capture edit urdf urdf-normalize mesh mass");
             #[cfg(feature = "research")]
             println!("Research: episodes imitate ppo rollout assess (studio --policy DIR or --imitation DIR)");
             return;

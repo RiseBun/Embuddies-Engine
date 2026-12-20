@@ -72,7 +72,9 @@ impl Frame {
     }
 }
 
+include!("sparse.rs");
 struct Equations<'a> {
+    pattern: &'a MassPattern,
     links: &'a [Link],
     dt: f64,
     gravity: V,
@@ -163,7 +165,8 @@ impl Equations<'_> {
             let target = bound(ctrl[l.coupled.unwrap_or(i)], l.limits[0], l.limits[1]);
             let drive = l.kp * (target - q[i]) - l.kd * v + effort.map_or(0., |u| u[i]);
             b[i] += bound(drive, -l.effort, l.effort) - l.damping * v;
-            m[i * n + i] += h * (l.damping + if drive.abs() < l.effort { l.kd } else { 0. });
+            m[self.pattern.diagonal(i)] +=
+                h * (l.damping + if drive.abs() < l.effort { l.kd } else { 0. });
         }
         // Eliminate unit-ratio mimic coordinates using P^T M P and P^T b.
         // Keep a dummy diagonal for followers so the factor remains full size.
@@ -171,21 +174,28 @@ impl Equations<'_> {
             if let Some(j) = l.coupled {
                 b[j] += b[i];
                 b[i] = 0.;
-                m[j * n + j] += m[i * n + i] + 2. * m[i * n + j];
+                m[self.pattern.diagonal(j)] += m[self.pattern.diagonal(i)]
+                    + 2. * (if self.pattern.has(i, j) {
+                        m[self.pattern.index(i, j)]
+                    } else {
+                        0.
+                    });
                 for k in 0..n {
-                    if k == i {
+                    if k == i || !self.pattern.has(i, k) {
                         continue;
                     }
-                    let src = i.max(k) * n + i.min(k);
-                    if k != j {
-                        m[j.max(k) * n + j.min(k)] += m[src];
+                    let src = self.pattern.index(i, k);
+                    if k != j && m[src] != 0. {
+                        m[self.pattern.index(j, k)] += m[src];
                     }
                     m[src] = 0.;
                 }
-                m[i * n + i] = 1.;
+                m[self.pattern.diagonal(i)] = 1.;
             }
         }
-        solve(m, b, n)
+        self.pattern.factor(m, n)?;
+        self.pattern.apply(m, b);
+        Ok(())
     }
     // The follower is eliminated from the mass solve. Only its master
     // contributes a limit row, and both coordinates travel together.
@@ -324,7 +334,7 @@ impl Equations<'_> {
             }
             col.fill(0.);
             col[i] = 1.;
-            ld_solve(l,col,n);
+            self.pattern.apply(l, &mut col[..n]);
             if !(col[i] > 0. && col[i].is_finite()) {
                 return Err("invalid stop inertia");
             }

@@ -310,9 +310,8 @@ struct Constraint {
     softness: f64,
     hit: Contact,
 }
-fn backsolve(l: &[f64], mut x: Vec<f64>) -> Vec<f64> {
-    let n = x.len();
-    crate::ld_solve(l, &mut x, n);
+fn backsolve(model: &Equations, l: &[f64], mut x: Vec<f64>) -> Vec<f64> {
+    model.pattern.apply(l, &mut x);
     x
 }
 impl Row {
@@ -343,7 +342,7 @@ impl Row {
                 idx = link.parent;
             }
         }
-        let delta = backsolve(l, j.clone());
+        let delta = backsolve(model, l, j.clone());
         den += delta.iter().zip(j.iter()).map(|(x, y)| x * y).sum::<f64>();
         Self {
             j,
@@ -963,6 +962,7 @@ fn resolve(
                 initial[k] = v[k];
             }
             let raw = Equations {
+                pattern: m.pattern,
                 dt: 0.,
                 links: m.links,
                 gravity: m.gravity,
@@ -1242,7 +1242,7 @@ fn resolve(
                     };
                 rhs[master] += h * d * (v[master] - initial[master]);
             }
-            let correction = backsolve(l, rhs);
+            let correction = backsolve(m, l, rhs);
             for k in 0..v.len() {
                 v[k] -= correction[k];
             }

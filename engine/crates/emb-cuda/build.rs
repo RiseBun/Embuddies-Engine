@@ -13,6 +13,7 @@ fn main() {
         "tracking.rs",
         "equations.rs",
         "smooth.rs",
+        "sparse.rs",
         "device_link.rs",
         "contact.rs",
         "pins.rs",

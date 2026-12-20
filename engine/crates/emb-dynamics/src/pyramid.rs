@@ -33,7 +33,7 @@ fn inverse_weight(m: &Equations, f: &[Frame], l: &[f64], b: &Body) -> f64 {
             );
             idx = link.parent;
         }
-        let dv = backsolve(l, j.clone());
+        let dv = backsolve(m, l, j.clone());
         weight += dv.iter().zip(j.iter()).map(|(a, b)| a * b).sum::<f64>();
     }
     weight / 3.

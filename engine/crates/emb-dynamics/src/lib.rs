@@ -3,6 +3,7 @@
 pub mod camera;
 mod collision;
 pub mod contact;
+pub mod inertia;
 pub mod convex;
 pub mod mimic;
 pub mod pick;
@@ -26,6 +27,7 @@ pub struct State {
 }
 #[derive(Clone)]
 pub struct Model {
+    pattern: MassPattern,
     links: Vec<Link>,
     dt: f64,
     gravity: V,
@@ -115,18 +117,27 @@ impl Model {
             l.rest = l.rest.map(|x| x / qnorm);
             l.axis = mul(l.axis, 1. / norm);
         }
-        let model = Self { links, dt, gravity };
+        let model = Self {
+            pattern: MassPattern::new(&links),
+            links,
+            dt,
+            gravity,
+        };
         if !virtuals.is_empty() {
             let n = model.links.len();
             let s = model.zero();
-            let mut m = vec![0.; n * n];
+            let mut m = vec![0.; model.pattern.words];
             let mut b = vec![0.; n];
             model
                 .equations()
                 .assemble(&s.q, &s.v, &mut vec![model.root(); n], &mut m, &mut b);
-            solve(&mut m, &mut b, n)?;
+            model.pattern.factor(&mut m, n)?;
         }
         Ok(model)
+    }
+    /// Number of f64 values in the packed articulated mass factor.
+    pub fn mass_storage_len(&self) -> usize {
+        self.pattern.words
     }
     pub fn zero(&self) -> State {
         State {
@@ -147,6 +158,7 @@ impl Model {
     }
     fn equations(&self) -> Equations<'_> {
         Equations {
+            pattern: &self.pattern,
             links: &self.links,
             dt: self.dt,
             gravity: self.gravity,
@@ -234,7 +246,7 @@ impl Model {
         }
         let mut next = state.clone();
         let mut f = vec![self.root(); n];
-        let mut m = vec![0.; n * n];
+        let mut m = vec![0.; self.pattern.words];
         let mut b = vec![0.; n];
         let equations = self.equations();
         for _ in 0..steps {

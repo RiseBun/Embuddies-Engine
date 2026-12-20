@@ -71,12 +71,13 @@ pub unsafe extern "ptx-kernel" fn advance(
         links[j] = (*models.add(j)).decode();
     }
     let equations = Equations {
+        pattern: &MassPattern::new(&links[..n]),
         links: &links[..n],
         gravity: [0., 0., -9.81],
         dt,
     };
     let mut frames = [equations.root(); GPU_LIMIT];
-    let mut m = [0.; GPU_LIMIT * GPU_LIMIT];
+    let mut m = [0.; GPU_LIMIT * (GPU_LIMIT + 1) / 2];
     let mut b = [0.; GPU_LIMIT];
     let mut q = [0.; GPU_LIMIT];
     let mut v = [0.; GPU_LIMIT];
@@ -94,7 +95,7 @@ pub unsafe extern "ptx-kernel" fn advance(
                 u,
                 Some(effort),
                 &mut frames[..n],
-                &mut m[..n * n],
+                &mut m[..equations.pattern.words],
                 &mut b[..n],
             )
             .is_err()
@@ -103,7 +104,7 @@ pub unsafe extern "ptx-kernel" fn advance(
                     &mut q[..n],
                     &mut v[..n],
                     &mut frames[..n],
-                    &mut m[..n * n],
+                    &mut m[..equations.pattern.words],
                     &mut b[..n],
                     u,
                     Some(effort),
@@ -123,15 +124,15 @@ pub unsafe extern "ptx-kernel" fn advance(
 #[macro_use]
 mod fixed;
 use fixed::*;
-#[path="camera/kernel.rs"]
-mod imaging;
-mod reach_device;
 #[cfg(research)]
 mod actor_device;
-#[cfg(research)]
-mod learn_device;
 #[cfg(research)]
 mod bridge_device;
 mod collision;
 mod contact;
 mod convex;
+#[path = "camera/kernel.rs"]
+mod imaging;
+#[cfg(research)]
+mod learn_device;
+mod reach_device;

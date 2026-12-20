@@ -175,7 +175,7 @@ impl Block {
             for j in 0..n {
                 rhs[j] = self.jac[k][j];
             }
-            let r = backsolve(l, rhs);
+            let r = backsolve(m, l, rhs);
             for j in 0..n {
                 self.response[k][j] = r[j];
             }

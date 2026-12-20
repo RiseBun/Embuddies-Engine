@@ -102,14 +102,14 @@ impl Equations<'_> {
             let mut column = tree[i].column(l, t);
             let mut j = i;
             loop {
-                m[i * n + j] = column.project(&self.links[j], f[j]);
+                m[self.pattern.index(i, j)] = column.project(&self.links[j], f[j]);
                 let Some(parent) = self.links[j].parent else {
                     break;
                 };
                 column.shift(sub(f[j].p, f[parent].p));
                 j = parent;
             }
-            m[i * n + i] += l.armature;
+            m[self.pattern.diagonal(i)] += l.armature;
             if let Some(p) = l.parent {
                 let d = sub(t.p, f[p].p);
                 let child = tree[i];
@@ -162,8 +162,8 @@ impl Equations<'_> {
     }
 }
 
-// Port of mj_factorI / mj_solveLD. Keep the existing lower-triangle
-// stride for coupled coordinates and the Schur complement. Eliminating
+// Port of mj_factorI / mj_solveLD. Dense companion for small inertias,
+// task-space solves and the Schur complement. Eliminating
 // leaves first preserves zeros between independent subtrees.
 // A = L^T D L, where L has implicit unit diagonal.
 fn factor_ld(m: &mut [f64], n: usize) -> Result<(), &'static str> {

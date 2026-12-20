@@ -274,7 +274,7 @@ fn simulate(
         };
     }
     let mut frames = [m.root(); GPU_LIMIT];
-    let mut l = [0.; GPU_LIMIT * GPU_LIMIT];
+    let mut l = [0.; GPU_LIMIT * (GPU_LIMIT + 1) / 2];
     let mut b = [0.; GPU_LIMIT];
     let Some((q, v)) = x[..2 * n].split_at_mut_checked(n) else {
         return Err("bad joint stride");
@@ -286,7 +286,7 @@ fn simulate(
             &commands[..n],
             Some(&commands[n..]),
             &mut frames[..n],
-            &mut l[..n * n],
+            &mut l[..m.pattern.words],
             &mut b[..n],
         )?;
         resolve(
@@ -298,7 +298,7 @@ fn simulate(
             loads,
             &mut b[..n],
             &mut frames[..n],
-            &mut l[..n * n],
+            &mut l[..m.pattern.words],
             bodies,
             mounts,
             compliance,
@@ -364,6 +364,7 @@ pub unsafe extern "ptx-kernel" fn advance_contact(
         links[j] = (*models.add(j)).decode()
     }
     let m = Equations {
+        pattern: &MassPattern::new(&links[..n]),
         links: &links[..n],
         gravity: [0., 0., -9.81],
         dt,
