@@ -581,6 +581,29 @@ impl World {
         world.compliance = Response::Pyramid(time, ratio);
         Ok(world)
     }
+    /// Tight world-axis bounds of each authored part, merging its convex cells.
+    pub fn part_bounds(&self) -> Vec<[V; 2]> {
+        let mut bounds = vec![[[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]]; self.part_count()];
+        for (shape, mount) in self.shapes().iter().zip(&self.mounts[..]) {
+            let b = &mut bounds[mount.part];
+            let mut include = |p: V| {
+                for i in 0..3 {
+                    b[0][i] = b[0][i].min(p[i]);
+                    b[1][i] = b[1][i].max(p[i]);
+                }
+            };
+            if let Some(h) = &shape.hull {
+                for &p in &h.points {
+                    include(add(shape.p, rotate(shape.r, p)));
+                }
+            } else {
+                let (c, r) = shape.bounds();
+                include(sub(c, r));
+                include(add(c, r));
+            }
+        }
+        bounds
+    }
     pub fn initial_penetration(&self) -> f64 {
         let shapes = self.shapes();
         let mut depth = 0.0_f64;

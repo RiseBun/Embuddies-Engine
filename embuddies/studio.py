@@ -171,6 +171,26 @@ def create(root, endpoint="http://127.0.0.1:8000/v1", model="Qwen/Qwen3.8-27B-FP
                 return Response(status_code=413)
         d.guard(key)
         p = {} if op in ("stl","obj") else json.loads(data)
+        if op in ("edit_preview", "edit_batch"):
+            if not d.native:
+                raise ValueError("native runtime required")
+            from .scene import edit_native
+            candidate, report = await asyncio.to_thread(edit_native, d.scene, p)
+            d.guard(key)
+            if op == "edit_preview":
+                from .desk import check, task
+                from .native_studio import compile_native
+                check(candidate)
+                preview = compile_native(candidate, None)
+                try:
+                    task(preview, candidate)
+                finally:
+                    preview.world.close()
+                return report
+            d.publish(candidate, None, "EUA / " + str(report["operations"]) + " edits")
+            result = await state()
+            result["edit_report"] = report
+            return result
         if op in ("pick","move_preview","move_body"):
             if not d.native:
                 raise ValueError("native viewport required")

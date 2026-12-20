@@ -23,7 +23,7 @@ suite.addTests(unittest.defaultTestLoader.discover(str(Path(__file__).resolve().
                                                 "test_native_drives.py"))
 suite.addTests(unittest.defaultTestLoader.discover(str(Path(__file__).resolve().parents[1]/"tests"),
                                                 "test_native_cuda.py"))
-for pattern in ("test_wrenches.py", "test_tactile.py", "test_native_family.py"):
+for pattern in ("test_wrenches.py", "test_tactile.py", "test_native_family.py", "test_native_edits.py"):
     suite.addTests(unittest.defaultTestLoader.discover(
         str(Path(__file__).resolve().parents[1]/"tests"),pattern))
 if not suite.countTestCases() or not unittest.TextTestRunner().run(suite).wasSuccessful():

@@ -1,0 +1,115 @@
+{
+  "ops": [
+    {
+      "op": "part",
+      "body": "linear",
+      "part": "sled",
+      "value": {
+        "finish": "steel",
+        "rgba": [
+          0.92,
+          0.42,
+          0.085,
+          1
+        ],
+        "friction": 0.55
+      }
+    },
+    {
+      "op": "joint",
+      "body": "linear",
+      "value": {
+        "damping": 34
+      }
+    },
+    {
+      "op": "geometry",
+      "body": "linear",
+      "part": "head",
+      "value": {
+        "kind": "box",
+        "size": [
+          0.068,
+          0.06,
+          0.032
+        ]
+      }
+    },
+    {
+      "op": "place",
+      "body": "payload",
+      "anchor": "deck",
+      "side": "+z",
+      "gap": 0.005,
+      "offset": [
+        -0.19,
+        -0.13,
+        0
+      ]
+    },
+    {
+      "op": "add_body",
+      "value": {
+        "id": "carrier",
+        "joint": {
+          "type": "free"
+        },
+        "pos": [
+          0,
+          0,
+          1
+        ],
+        "parts": [
+          {
+            "id": "foot",
+            "kind": "box",
+            "size": [
+              0.115,
+              0.084,
+              0.036
+            ],
+            "rgba": [
+              0.1,
+              0.65,
+              0.57,
+              1
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "op": "add_part",
+      "body": "carrier",
+      "value": {
+        "id": "boss",
+        "kind": "cylinder",
+        "pos": [
+          0,
+          0,
+          0.038
+        ],
+        "radius": 0.027,
+        "height": 0.04,
+        "rgba": [
+          0.68,
+          0.78,
+          0.82,
+          1
+        ]
+      }
+    },
+    {
+      "op": "place",
+      "body": "carrier",
+      "anchor": "deck",
+      "side": "+z",
+      "gap": 0.04,
+      "offset": [
+        0.2,
+        -0.11,
+        0
+      ]
+    }
+  ]
+}

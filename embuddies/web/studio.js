@@ -110,7 +110,42 @@ function renderTree(){
  }
  if(first)choose(...first)
 }
+let checkedPatch=null;
+function clearPatch(){
+ checkedPatch=null;
+ $('applyPatch').disabled=true;
+ $('patchResult').textContent='';
+}
+$('patchDoc').oninput=clearPatch;
+$('makePatch').onclick=()=>{
+ if(!selected)return;
+ clearPatch();
+ $('patchDoc').value=JSON.stringify({ops:[{op:'part',body:selected.body,part:selected.id,value:{finish:'satin',rgba:[.35,.62,.76,1]}}]},null,2);
+};
+$('checkPatch').onclick=async()=>{
+ if(busy||moveDraft)return message('请先完成当前操作');
+ clearPatch();
+ const raw=$('patchDoc').value,key=S.key;
+ busy=true;
+ try{
+  const request=JSON.parse(raw);
+  if(!Array.isArray(request.ops)||!request.ops.length)throw Error('请至少填写一个操作');
+  const report=await api('/action/edit_preview?'+new URLSearchParams({key}),{method:'POST',headers:{'X-Studio':S.nonce},body:raw});
+  if(raw!==$('patchDoc').value||key!==S.key)return;
+  checkedPatch={raw,key,base:report.base};
+  $('patchResult').textContent=report.operations+' 项修改 · '+report.parts.length+' 个零件 · 最大穿透 '+(report.penetration*1000).toFixed(3)+' mm';
+  $('applyPatch').disabled=false;
+ }catch(e){$('patchResult').textContent=e.message}
+ finally{busy=false}
+};
+$('applyPatch').onclick=()=>{
+ const patch=checkedPatch;
+ if(!patch||patch.key!==S.key||patch.raw!==$('patchDoc').value)return clearPatch();
+ action('edit_batch',{...JSON.parse(patch.raw),base:patch.base},'正在提交场景修改…');
+};
 function setState(state){
+ if(!S||S.key!==state.key)clearPatch();
+ $('batchEdit').hidden=state.runtime!=='rust';
  pause();if(!S)$('worlds').value=state.default_worlds;S=state;step=0;
  const rust=S.runtime==='rust';
  clearMove(false);shown=null;$('moveTools').hidden=!rust;

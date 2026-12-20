@@ -93,6 +93,12 @@
 <h3>刚体位置 · 相对父级 · m</h3><div id="origin"></div><h3>零件位置 · 相对刚体 · m</h3><div id="position"></div>
 <label>密度 · kg/m³<input type="number" id="density" min="1" max="30000" step="50"></label>
 <label>摩擦系数<input type="number" id="friction" min="0" max="5" step=".05"></label>
+<details id="batchEdit" hidden><summary>场景批量编辑 · Rust</summary>
+<p>按顺序执行修改，校验通过后一次保存。可粘贴 EUA 的编辑请求。</p>
+<button id="makePatch" class="wide">从所选零件生成示例</button>
+<textarea id="patchDoc" aria-label="场景修改 JSON" spellcheck="false" placeholder='{"ops":[]}'></textarea>
+<div class="row"><button id="checkPatch">检查修改</button><button id="applyPatch" class="primary" disabled>保存新版本</button></div>
+<p id="patchResult" role="status"></p></details>
 <details id="modeling" hidden><summary>实体建模 · Rust</summary>
 <p>零件局部坐标，单位为米。可编辑下方配方，或添加操作数。保存时重新计算碰撞体和质量。</p>
 <label>运算<select id="operation"><option value="difference">差集 · 切除</option><option value="union">并集 · 合并</option><option value="intersection">交集 · 保留重叠</option></select></label>

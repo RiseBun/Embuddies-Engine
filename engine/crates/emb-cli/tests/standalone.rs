@@ -65,3 +65,53 @@ fn simulate_without_interpreter() {
     fs::remove_dir(frames).unwrap();
     fs::remove_dir(dir).unwrap();
 }
+
+#[test]
+fn edit_is_atomic_and_standalone() {
+    let dir = std::env::temp_dir().join(format!(
+        "emb-edits-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&dir).unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples");
+    let input = root.join("linear.json");
+    let patch = root.join("workcell-edit.json");
+    let output = dir.join("edited.json");
+    let invalid = dir.join("invalid.json");
+    fs::write(
+        &invalid,
+        r#"{"ops":[{"op":"goal","value":[0.15]},{"op":"remove_body","body":"missing"}]}"#,
+    )
+    .unwrap();
+    let run = |p: &Path, commit: bool| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_emb"));
+        cmd.env("EMB_PYTHON", dir.join("missing"))
+            .arg("edit")
+            .arg(&input)
+            .arg(p);
+        if commit {
+            cmd.arg(&output);
+        }
+        cmd.output().unwrap()
+    };
+    assert!(!run(&invalid, true).status.success());
+    assert!(!output.exists());
+    let dry = run(&patch, false);
+    assert!(dry.status.success());
+    assert!(!output.exists());
+    let done = run(&patch, true);
+    assert!(done.status.success());
+    assert_eq!(dry.stdout, done.stdout);
+    let bytes = fs::read(&output).unwrap();
+    assert!(!run(&patch, true).status.success());
+    assert_eq!(bytes, fs::read(&output).unwrap());
+    let doc: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(doc["bodies"][3]["id"], "carrier");
+    fs::remove_file(output).unwrap();
+    fs::remove_file(invalid).unwrap();
+    fs::remove_dir(dir).unwrap();
+}

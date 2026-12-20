@@ -14,6 +14,20 @@ GEOMETRY = ("kind", "size", "height", "radius", "vertices", "faces", "profile",
             "sectors", "path", "operands", "source", "segments")
 
 
+def edit_native(scene, request):
+    """Return a new checked scene and an edit report, leaving the input unchanged."""
+    from ._native import edit_scene
+
+    def convert(x):
+        if isinstance(x, (np.ndarray, np.generic)):
+            return x.tolist()
+        raise TypeError(f"unsupported value {type(x).__name__}")
+
+    doc, report = edit_scene(json.dumps(scene, allow_nan=False, default=convert),
+                             json.dumps(request, allow_nan=False, default=convert))
+    return json.loads(doc), json.loads(report)
+
+
 def replace_geometry(scene, part_id, recipe):
     """Replace local geometry, retaining identity, pose, material and revision input."""
     if not isinstance(recipe, dict) or recipe.get("kind") not in SHAPES or set(recipe)-set(GEOMETRY):

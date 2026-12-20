@@ -117,6 +117,24 @@ class NativeStudio(unittest.TestCase):
         self.post("restore",dict(revision=key))
         self.assertEqual(self.state["bodies"][1]["pos"],[0,0,.25])
 
+    def test_batch_editor(self):
+        import json
+        root = Path(__file__).resolve().parents[1] / "examples"
+        self.post("json", json.loads((root/"linear.json").read_bytes()))
+        key = self.state["key"]
+        patch = json.loads((root/"workcell-edit.json").read_bytes())
+        response = self.client.post("/action/edit_preview",params={"key":key},
+            headers={"X-Studio":self.state["nonce"]},json=patch)
+        self.assertEqual(response.status_code,200,response.content[:200])
+        report = response.json()
+        self.assertEqual(self.client.get("/state").json()["key"],key)
+        self.post("edit_batch",dict(patch,base="stale"),422)
+        self.post("edit_batch",dict(patch,base=report["base"]))
+        self.assertEqual(self.state["edit_report"],report)
+        self.assertEqual(self.state["bodies"][-1]["id"],"carrier")
+        self.post("restore",dict(revision=key))
+        self.assertEqual(len(self.state["bodies"]),3)
+
     def test_transactions(self):
         original = self.state["key"]
         self.post("edit",dict(id="cover1",pos=[0,-0.053,0],density=1120,

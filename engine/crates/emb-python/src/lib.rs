@@ -246,6 +246,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(joint_spec, m)?)?;
     m.add_function(wrap_pyfunction!(compose_pose, m)?)?;
     m.add_function(wrap_pyfunction!(mug, m)?)?;
+    m.add_function(wrap_pyfunction!(edit_scene, m)?)?;
     m.add_function(wrap_pyfunction!(sample_scene, m)?)?;
     m.add_function(wrap_pyfunction!(scene_transaction, m)?)?;
     m.add_function(wrap_pyfunction!(install_asset, m)?)?;
@@ -271,6 +272,11 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<articulations::Articulations>()?;
     m.add_class::<Manipulation>()?;
     Ok(())
+}
+#[pyfunction]
+fn edit_scene(py: Python<'_>, source: String, request: String) -> PyResult<(String, String)> {
+    py.allow_threads(|| emb_world::edit::edit(&source, &request))
+        .map_err(PyValueError::new_err)
 }
 #[pyfunction]
 fn sample_scene(source: &str, seed: u64, index: u64, attempt: u64) -> PyResult<String> {

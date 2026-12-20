@@ -36,6 +36,31 @@ does not establish lateral, joint-force, or real-hardware accuracy.
 新功能见 [机器人训练与实拍数据工作流](ROBOTICS.md) 和 [L40S 验证报告](VALIDATION.md)。
 用于具身研究的环境编译、编辑、仿真和轨迹采集工具。输入是带稳定 ID 的零件和关节描述，输出是可编辑场景、可执行 MJCF、批量评测和控制步对齐的 HDF5 数据。
 
+## Rust 场景批量编辑
+
+```bash
+emb edit examples/linear.json examples/workcell-edit.json
+emb edit examples/linear.json examples/workcell-edit.json edited.json
+emb simulate edited.json examples/linear-actions.json --stride 10 --frames after
+```
+
+第一条命令只检查。第二条命令发布到新路径，已有文件不会被覆盖。输出目录需存在且支持硬链接。第三条命令在编辑后的初始状态重新仿真。输入场景和旧回放不变。
+
+Python 入口为 `from embuddies.scene import edit_native`，调用 `candidate, report = edit_native(scene, request)`。原生 Studio 的「属性 → 场景批量编辑」可以粘贴请求并先检查再提交。对应接口为 `POST /action/edit_preview?key=...` 与 `POST /action/edit_batch?key=...`，沿用 Studio 当前版本 key 及 X-Studio 请求头。预览返回检查报告，提交成功后在新状态的 edit_report 中返回该报告。Studio 额外执行工作台大小限制与场景编译检查。可通过历史版本恢复。
+
+请求为包含 ops 数组的对象。每次最多 128 项，按顺序执行。可填写 base，值为编辑前的规范 JSON 修订号。获取当前编号可提交空 ops 的预览，读取 report.base。变更后使用 report.revision 作为后续请求的 base。max_penetration 是允许的最大初始穿透，单位米，默认 0.002，可调小至 0。检查针对参与求解的碰撞对，不验证任务成功或运动过程的无碰撞性。
+
+| op | 目标与参数 |
+|---|---|
+| add_body / remove_body | 新增时 value 是完整刚体，删除时传 body ID |
+| add_part / remove_part | body 指定所属刚体，新增传 value，删除传 part ID |
+| body / part | 用 value 修改位置、四元数等属性。part 还支持密度、摩擦、缩放、颜色和表面处理 |
+| geometry | body 和 part 指定零件。value 整体替换局部几何，保留原有位姿与材质 |
+| joint / goal | joint 修改已有驱动的参数。goal 的 value 按驱动顺序设置位置目标 |
+| place | body 为固定或自由根刚体，anchor 是另一个零件的 ID。side 为 +x、-x、+y、-y、+z 或 -z。gap 是非负间距，offset 为与该轴垂直的三维偏移 |
+
+place 按初始姿态下的世界坐标轴包围盒对齐，使用所选刚体自身所有碰撞零件，不含子节点。非平面和凹形几何即使间距为零也不保证支撑接触。编辑器沿用 Studio 全局唯一 ID 规则。显式惯量锁定的刚体不能更改质量或局部形状。删除节点后若父级、耦合关节、任务目标或随机化声明失效，整批拒绝。编辑只作用于源场景，仿真中的状态不跨版本迁移。
+
 ## 独立 Rust 场景编译与采集
 
 ```bash

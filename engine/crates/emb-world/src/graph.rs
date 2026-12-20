@@ -65,7 +65,11 @@ pub fn transaction(source: &str, edits: &str) -> Result<(String, String), String
             return Err("invalid dt".into());
         }
     }
-    for b in doc["bodies"].as_array_mut().ok_or("expected bodies")? {
+    for b in doc
+        .get_mut("bodies")
+        .and_then(Value::as_array_mut)
+        .ok_or("expected bodies")?
+    {
         let name = check_id(b, &mut ids)?;
         apply(b)?;
         let kind = b["joint"]["type"].as_str().unwrap_or("fixed");
@@ -162,4 +166,11 @@ fn reject_bad_parent() {
         "{}"
     )
     .is_err());
+}
+
+#[test]
+fn malformed_document_is_a_validation_error() {
+    for input in ["1", "[]", "null", "true", "{}", r#"{"bodies":4}"#] {
+        assert_eq!(transaction(input, "{}").unwrap_err(), "expected bodies");
+    }
 }
