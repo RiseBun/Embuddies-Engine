@@ -222,3 +222,129 @@ macro_rules! rollout {
 }
 rollout!(CudaBatch);
 rollout!(CudaContacts);
+
+impl Device {
+    fn learn(&mut self, trainer: &mut emb_agent::ppo::Ppo, lr: f64) -> ResultD<[f64; 4]> {
+        let _guard = self.enter()?;
+        trainer.update_device(lr, |data, output, n, lanes, d, std, step| {
+            self.launch_update(data, output, n, lanes, d, std, step, lr)
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn launch_update(
+        &mut self,
+        data: &mut [f64],
+        output: usize,
+        n: usize,
+        lanes: usize,
+        d: usize,
+        std: f64,
+        mut step: i32,
+        lr: f64,
+    ) -> ResultD<()> {
+        // Slots 7..=10 are private to this actor-capable batch. A resident
+        // tensor environment constructs its own separate Device.
+        const UPDATE: usize = 10;
+        let count = (output - 4) / 3;
+        let batch = 256.max(2 * lanes).min(n);
+        // advantages + returns, reduction, per-sample activations, gradients + 16 splits
+        let words = data.len() + 2 * n + 258 + batch * (4 * d + 517) + count * 17;
+        self.reserve_actor(UPDATE, words * 8)?;
+        let api = &self.api;
+        let ptr = self.buffers[UPDATE];
+        let mut kernel = null_mut();
+        unsafe {
+            api.check(
+                (api.cuModuleGetFunction)(&mut kernel, self.module, c"ppo_step".as_ptr()),
+                "load PPO",
+            )?;
+            api.check(
+                (api.cuMemcpyHtoD_v2)(ptr, data.as_ptr().cast(), std::mem::size_of_val(data)),
+                "upload optimizer",
+            )?;
+            let (samples, worlds, dof) = (n as u32, lanes as u32, d as u32);
+            let launch = |phase: u32,
+                          threads: usize,
+                          offset: u32,
+                          size: u32,
+                          bc1: f64,
+                          bc2: f64| {
+                macro_rules! args {($($v:expr),*)=>{[ $(std::ptr::addr_of!($v).cast_mut().cast::<c_void>()),* ]}}
+                let mut args =
+                    args![ptr, samples, worlds, dof, offset, size, phase, lr, std, bc1, bc2];
+                api.check(
+                    (api.cuLaunchKernel)(
+                        kernel,
+                        threads.div_ceil(128) as u32,
+                        1,
+                        1,
+                        128,
+                        1,
+                        1,
+                        0,
+                        null_mut(),
+                        args.as_mut_ptr(),
+                        null_mut(),
+                    ),
+                    "launch PPO",
+                )
+            };
+            for (phase, threads) in [lanes, 256, 1, 256, 1].into_iter().enumerate() {
+                launch(phase as u32, threads, 0, 0, 0., 0.)?;
+            }
+            for epoch in 0..4 {
+                for first in (0..n).step_by(batch) {
+                    let m = batch.min(n - first);
+                    step += 1;
+                    let (bc1, bc2) = (1. - 0.9f64.powi(step), 1. - 0.999f64.powi(step));
+                    for (phase, threads) in [
+                        128 * m,
+                        128 * m,
+                        m,
+                        128 * m,
+                        128 * m,
+                        count * 16,
+                        256,
+                        1,
+                        count,
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        launch(
+                            5 + phase as u32,
+                            threads,
+                            (epoch * n + first) as u32,
+                            m as u32,
+                            bc1,
+                            bc2,
+                        )?;
+                    }
+                }
+            }
+            api.check(
+                (api.cuMemcpyDtoH_v2)(data.as_mut_ptr().cast(), ptr, output * 8),
+                "download optimizer",
+            )
+        }
+    }
+}
+macro_rules! learner {
+    ($batch:ty) => {
+        impl $batch {
+            pub(crate) fn learn(
+                &mut self,
+                trainer: &mut emb_agent::ppo::Ppo,
+                lr: f64,
+            ) -> ResultD<[f64; 4]> {
+                self.gpu
+                    .get_mut()
+                    .map_err(|_| "GPU lock")?
+                    .learn(trainer, lr)
+            }
+        }
+    };
+}
+learner!(CudaBatch);
+learner!(CudaContacts);

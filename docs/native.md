@@ -280,7 +280,15 @@ world state never returns to Python. The host still submits the kernels.
 At the boundary Rust reads the rollout buffer and final physics frame.
 Evaluation normally downloads just reward totals, terminal positions,
 last-five indicators and the final frame. Training transfers more bytes
-than evaluation. The Rust CPU computes likelihoods, GAE, gradients and Adam.
+than evaluation. Rust on the CPU computes the old log likelihood, shuffles
+indices and submits a second transaction with the trajectory, optimizer
+state and four permutations. Rust CUDA computes per-world GAE, sample
+normalization, the new likelihoods, clipped losses, both backpropagations,
+global norm clipping and Adam. Parameters and moments return once per
+update. Only finite results commit. The CPU holds the authoritative copy.
+No transfers occur between mini-batches. The learner allocation is separate
+from the actor counters and includes a scratch area proportional to the
+mini-batch size (max of 256 and twice the world count, capped by samples).
 Neither training nor replay requires Torch. Keep enough memory for both
 mirrors of the training history, (H+1)*N*(5*D+3)*8 bytes each, plus physics.
 
@@ -296,7 +304,10 @@ rather than binary equality between CPU and GPU actors.
 
 For one matched PPO update including optimization run
 `python scripts/benchmark_actor_update.py timing.json`. Each trial starts
-from a fresh seeded trainer and fixed goals. The two paths share the CUDA
+from a fresh seeded trainer and fixed goals. By default only inference
+changes and the optimizer stays on CPU. Append `--learner` to keep inference
+on CUDA and compare CPU and GPU updates. Use `python scripts/verify_learner.py`
+for three successive updates including odd batch tails and retry checks. The two paths share the CUDA
 physics backend. Results include medians and individual timings in milliseconds
 for sampling, updating and the total, excluding scene setup, reset, fresh
 trainer construction and file I/O. These are not time-to-convergence figures.

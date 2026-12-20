@@ -117,6 +117,7 @@ use fixed::*;
 mod imaging;
 mod reach_device;
 mod actor_device;
+mod learn_device;
 mod collision;
 mod contact;
 mod convex;

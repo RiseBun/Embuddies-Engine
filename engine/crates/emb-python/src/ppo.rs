@@ -22,6 +22,30 @@ impl RustPpo {
         py.allow_threads(|| self.0.update(lr))
             .map_err(PyValueError::new_err)
     }
+    fn update_cuda(
+        &mut self,
+        py: Python<'_>,
+        batch: &Bound<'_, PyAny>,
+        lr: f64,
+    ) -> PyResult<[f64; 4]> {
+        let p = &mut self.0;
+        macro_rules! dispatch {
+            ($ty:ty) => {
+                if batch.is_instance_of::<$ty>() {
+                    let mut batch = batch.extract::<PyRefMut<'_, $ty>>()?;
+                    let x = &mut *batch;
+                    return py
+                        .allow_threads(|| x.learn(p, lr))
+                        .map_err(PyValueError::new_err);
+                }
+            };
+        }
+        dispatch!(crate::cuda::CudaBatch);
+        dispatch!(crate::cuda::CudaContacts);
+        Err(PyValueError::new_err(
+            "expected CUDA joint or contact batch",
+        ))
+    }
     fn critic_weights(&self) -> Vec<f64> {
         self.0.critic_weights().to_vec()
     }

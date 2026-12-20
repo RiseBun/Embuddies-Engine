@@ -85,6 +85,12 @@ def run(out,dof=3,updates=240,seed=7,mode="rust_ppo",device="auto",train=None,
             held=np.frombuffer(bytes(tail),dtype="u1").reshape(5,n).all(axis=0)
             final=np.asarray(positions).reshape(n,d)
             return dict(held5=int(held.sum()),mae=float(abs(final-targets).mean()))
+        def optimize(rate):
+            if gpu_actor:
+                batch=env.batch._batch if contacts else env.batch
+                return trainer.update_cuda(batch,rate)
+            return trainer.update(rate)
+
         init=RustPolicy(trainer.checkpoint())
         before=evaluate(init)
         if course:
@@ -104,7 +110,7 @@ def run(out,dof=3,updates=240,seed=7,mode="rust_ppo",device="auto",train=None,
                 wins=course.finish(bytes(tail))
                 history.append(dict(round=k+1,levels=levels,held5=wins,timeouts=n-sum(wins),next_levels=course.levels))
             stats=dict(zip(("policy_loss","value_loss","approx_kl","clip_fraction"),
-                           trainer.update(.003*(1-.9*k/updates))))
+                           optimize(.003*(1-.9*k/updates))))
             write(out/"progress.json",dict(done=k+1,total=updates,reward=reward,**stats))
         raw=trainer.checkpoint()
         write(out/"policy.emb",raw)
@@ -117,7 +123,7 @@ def run(out,dof=3,updates=240,seed=7,mode="rust_ppo",device="auto",train=None,
                     physics_device=getattr(env,"physics_device","cpu"),exchange="host" if cuda_physics else None,
                     contact_response=getattr(env,"contact_response",None),
                     collision_proxies=getattr(env,"collision_proxies",{}))
-        result.update(policy_device="cuda" if gpu_actor else "cpu",optimizer_device="cpu")
+        result.update(policy_device="cuda" if gpu_actor else "cpu",optimizer_device="cuda" if gpu_actor else "cpu")
         if gpu_actor:
             result.update(rollout="rust-cuda",exchange="horizon",tracking_transfer=transfer)
         elif contacts and cuda_physics:

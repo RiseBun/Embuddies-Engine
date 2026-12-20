@@ -608,3 +608,115 @@ mod device_tests {
         assert_eq!(p.buf.obs[12], 4.);
     }
 }
+
+// Pack optimizer state and sample order once. The callback writes only into
+// staging memory. Do not consume a rollout, shuffle seed or Adam step on errors.
+impl Ppo {
+    pub fn update_device<F>(&mut self, lr: f64, run: F) -> std::result::Result<[f64; 4], String>
+    where
+        F: FnOnce(
+            &mut [f64],
+            usize,
+            usize,
+            usize,
+            usize,
+            f64,
+            i32,
+        ) -> std::result::Result<(), String>,
+    {
+        let n = self.len;
+        let d = self.policy().dof();
+        let b = &self.buf;
+        if b.rewards.len() != n || b.old.len() != n || !(1e-8..=0.1).contains(&lr) || d > 12 {
+            return Err(
+                "CUDA update needs a complete rollout, 1-12 joints and valid learning rate".into(),
+            );
+        }
+        let t = &mut self.learner;
+        let count = t.actor.0.w.len() + t.critic.w.len();
+        let output = 4 + 3 * count;
+        let mut data = Vec::with_capacity(output + n * (4 * d + 7));
+        data.resize(4, 0.);
+        for v in [
+            &t.actor.0.w,
+            &t.critic.w,
+            &t.pi_opt.m,
+            &t.v_opt.m,
+            &t.pi_opt.v,
+            &t.v_opt.v,
+            &b.obs,
+            &b.z,
+            &b.old,
+            &b.values,
+            &b.rewards,
+        ] {
+            data.extend_from_slice(v);
+        }
+        let mut rng = t.rng.clone();
+        let mut order: Vec<_> = (0..n).collect();
+        for _ in 0..4 {
+            for i in (1..n).rev() {
+                let j = (rng.uniform() * (i + 1) as f64) as usize;
+                order.swap(i, j);
+            }
+            data.extend(order.iter().map(|&i| i as f64));
+        }
+        if data.len() != output + n * (4 * d + 7) || !valid(&data) {
+            return Err("invalid update payload".into());
+        }
+        let step = t
+            .pi_opt
+            .step
+            .checked_add((4 * n.div_ceil(256.max(2 * self.worlds))) as i32)
+            .ok_or("Adam step overflow")?;
+        run(&mut data, output, n, self.worlds, d, b.std, t.pi_opt.step)?;
+        if !valid(&data[..output]) || data[4 + 2 * count..output].iter().any(|x| *x < 0.) {
+            return Err("CUDA optimizer diverged".into());
+        }
+        let mut off = 4;
+        for v in [
+            &mut t.actor.0.w,
+            &mut t.critic.w,
+            &mut t.pi_opt.m,
+            &mut t.v_opt.m,
+            &mut t.pi_opt.v,
+            &mut t.v_opt.v,
+        ] {
+            let end = off + v.len();
+            v.copy_from_slice(&data[off..end]);
+            off = end;
+        }
+        t.pi_opt.step = step;
+        t.v_opt.step = step;
+        t.rng = rng;
+        self.buf = Buffer::default();
+        Ok(std::array::from_fn(|i| data[i] / (4 * n) as f64))
+    }
+}
+#[cfg(test)]
+#[test]
+fn device_retry_is_transactional() {
+    let mut trainer = Ppo::new(2, 3, 2, 14).unwrap();
+    for _ in 0..2 {
+        trainer.act(&[0.; 18], 0.3).unwrap();
+        trainer.reward(&[1.; 3]).unwrap();
+    }
+    let mut saved = vec![];
+    let before = trainer.policy().encode();
+    assert!(trainer
+        .update_device(0.001, |data, _, _, _, _, _, _| {
+            saved = data.to_vec();
+            data[5] = 0.;
+            Err("launch failed".into())
+        })
+        .is_err());
+    assert!(trainer
+        .update_device(0.001, |data, m, _, _, _, _, _| {
+            assert_eq!(data, saved);
+            data[m - 1] = f64::NAN;
+            Ok(())
+        })
+        .is_err());
+    assert_eq!(before, trainer.policy().encode());
+    trainer.update(0.001).unwrap();
+}
