@@ -21,7 +21,12 @@ to world-space rigid bodies and articulated Jacobians.
 
 inertia.rs adapts position actuator damping ratios to joint-space gains.
 
+emb-core2 adapts engine_support.c state operations and joint position
+arithmetic, engine_util_spatial.c quaternion operations and the public
+MuJoCo header declarations (generated Rust layouts and constants).
+
 Upstream files and Git blob IDs:
+- src/engine/engine_support.c 4f5d06af3a353b32c12f31cbf3cfbbd55d34255a
 - src/engine/engine_setconst.c eece506c164b1abed8ad625e7025a655517b8156
 - src/engine/engine_derivative.c deb2c0c9316c6049f8b257665427fe3defe4d6fd
 - src/user/user_mesh.cc f999fc9a746124582c9b8fd77c487db68b85931b

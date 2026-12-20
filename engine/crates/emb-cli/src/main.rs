@@ -1,3 +1,4 @@
+mod core2;
 mod batch;
 mod capture;
 mod edit;
@@ -13,6 +14,13 @@ fn main() {
     let mut argv = std::env::args_os().skip(1);
     let first = argv.next();
     match first.as_deref().and_then(|s| s.to_str()) {
+        Some("core2") => {
+            if let Err(e) = core2::run() {
+                eprintln!("emb core2: {e}");
+                std::process::exit(2);
+            }
+            return;
+        }
         Some("mjcf") => {
             if let Err(e) = mjcf(argv) {
                 eprintln!("emb mjcf: {e}");
@@ -43,7 +51,7 @@ fn main() {
             return;
         }
         Some("-h" | "--help") => {
-            println!("Embuddies Engine / Native Rust\nRun with no arguments to open the built-in Studio. See --licenses for notices.\nemb desktop [--open] [--port N] [--cuda auto|N] [--cuda-physics N]\nemb studio SCENE.json [--open] [--actions FILE]\nCommands: mjcf inertia simulate batch capture edit urdf urdf-normalize mesh mass");
+            println!("Embuddies Engine / Native Rust\nRun with no arguments to open the built-in Studio. See --licenses for notices.\nemb desktop [--open] [--port N] [--cuda auto|N] [--cuda-physics N]\nemb studio SCENE.json [--open] [--actions FILE]\nCommands: core2 mjcf inertia simulate batch capture edit urdf urdf-normalize mesh mass");
             #[cfg(feature = "research")]
             println!("Research: episodes imitate ppo rollout assess (studio --policy DIR or --imitation DIR)");
             return;

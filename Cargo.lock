@@ -100,6 +100,7 @@ name = "emb-cli"
 version = "0.3.0"
 dependencies = [
  "emb-agent",
+ "emb-core2",
  "emb-cuda",
  "emb-dynamics",
  "emb-geometry",
@@ -111,6 +112,10 @@ dependencies = [
 
 [[package]]
 name = "emb-core"
+version = "0.3.0"
+
+[[package]]
+name = "emb-core2"
 version = "0.3.0"
 
 [[package]]
