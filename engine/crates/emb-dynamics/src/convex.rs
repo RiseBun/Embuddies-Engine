@@ -446,11 +446,77 @@ fn manifold(a: &Poly, b: &Poly, normal: V, mid: f64, depth: f64) -> Vec<Hit> {
     b.clip_edges(a, |p| points.push(p));
     patch(points, normal, mid, depth)
 }
-fn sphere(ball: &Shape, solid: &Shape) -> Vec<Hit> {
-    let Some(h) = solid.hull.as_ref() else {
-        return vec![];
+
+// Support-plane conservative advancement of a sphere against a convex solid.
+// Use the same exact closest-feature test as the discrete manifold.
+fn cast_ball(ball: &Shape, solid: &Shape, u: V) -> Option<f64> {
+    let mut t = 0.;
+    for _ in 0..32 {
+        let (normal, dist) = closest_solid(add(ball.p, mul(u, t)), solid)?;
+        let gap = dist - ball.half[0];
+        if gap <= 0. || (t > 0. && gap < 1e-13) {
+            return (t > 0.).then_some(t);
+        }
+        let closing = -dot(normal, u);
+        if closing <= 0. {
+            return None;
+        }
+        t += gap / closing;
+        if t >= 1. {
+            return None;
+        }
+    }
+    None
+}
+
+// Clip the common interval of overlap on every face normal and edge
+// cross product. The discrete solver constructs the patch at entry.
+pub(super) fn cast(a: &Shape, b: &Shape, u: V) -> Option<f64> {
+    if a.sphere {
+        return cast_ball(a, b, u);
+    }
+    if b.sphere {
+        return cast_ball(b, a, mul(u, -1.));
+    }
+    #[cfg(target_arch = "nvptx64")]
+    let (a, b) = (Poly::new(a)?, Poly::new(b)?);
+    #[cfg(not(target_arch = "nvptx64"))]
+    let (a, b) = (Poly::new(a), Poly::new(b));
+    let mut lo = 0f64;
+    let mut hi = 1f64;
+    let mut clip = |n: V| {
+        let (la, ha) = a.project(n);
+        let (lb, hb) = b.project(n);
+        let speed = dot(n, u);
+        if speed == 0. {
+            return la <= hb && lb <= ha;
+        }
+        let enter = (lb - ha) / speed;
+        let exit = (hb - la) / speed;
+        lo = lo.max(enter.min(exit));
+        hi = hi.min(enter.max(exit));
+        lo < hi
     };
-    let p = solid.r.map(|e| dot(e, sub(ball.p, solid.p)));
+    for (n, _) in a.planes().chain(b.planes()) {
+        if !clip(n) {
+            return None;
+        }
+    }
+    for x in a.dirs() {
+        for y in b.dirs() {
+            if let Some(n) = unit(cross(x, y)) {
+                if !clip(n) {
+                    return None;
+                }
+            }
+        }
+    }
+    (lo > 0.).then_some(lo)
+}
+
+fn closest_solid(center: V, solid: &Shape) -> Option<(V, f64)> {
+    let h = solid.hull.as_ref()?;
+    let p = solid.r.map(|e| dot(e, sub(center, solid.p)));
     let (outward, dist) = if h.cylinder {
         let radial = crate::contact::tangent_norm(p[0], p[1]);
         let dr = radial - solid.half[0];
@@ -513,11 +579,17 @@ fn sphere(ball: &Shape, solid: &Shape) -> Vec<Hit> {
             (unit(delta).unwrap_or(normal), root64(best))
         }
     };
+    Some((rotate(solid.r, outward), dist))
+}
+fn sphere(ball: &Shape, solid: &Shape) -> Vec<Hit> {
+    let Some((outward, dist)) = closest_solid(ball.p, solid) else {
+        return vec![];
+    };
     let depth = ball.half[0] - dist;
     if depth < 0. {
         return vec![];
     }
-    let n = mul(rotate(solid.r, outward), -1.);
+    let n = mul(outward, -1.);
     vec![(add(ball.p, mul(n, ball.half[0] - 0.5 * depth)), n, depth)]
 }
 

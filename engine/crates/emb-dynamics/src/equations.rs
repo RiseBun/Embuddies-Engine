@@ -170,6 +170,25 @@ impl Equations<'_> {
         m: &mut [f64],
         b: &mut [f64],
     ) -> Result<(), &'static str> {
+        self.factor(q, v, ctrl, effort, f, m, b)?;
+        for i in 0..self.links.len() {
+            v[i] += self.dt * b[i];
+        }
+        Ok(())
+    }
+
+    // Re-evaluate the effective inertia after a split drift. Only velocity()
+    // applies the actuator and gravity kick, exactly once per outer tick.
+    fn factor(
+        &self,
+        q: &[f64],
+        v: &[f64],
+        ctrl: &[f64],
+        effort: Option<&[f64]>,
+        f: &mut [Frame],
+        m: &mut [f64],
+        b: &mut [f64],
+    ) -> Result<(), &'static str> {
         let n = self.links.len();
         let h = self.dt;
         self.assemble(q, v, f, m, b);
@@ -200,12 +219,7 @@ impl Equations<'_> {
                 m[i * n + i] = 1.;
             }
         }
-        solve(m, b, n)?;
-        for i in 0..n {
-            v[i] += h * b[i];
-        }
-
-        Ok(())
+        solve(m, b, n)
     }
     fn position(&self, q: &mut [f64], v: &mut [f64]) -> Result<(), &'static str> {
         let h = self.dt;

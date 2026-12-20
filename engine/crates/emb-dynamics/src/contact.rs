@@ -468,12 +468,16 @@ impl World {
         let mut shapes = Vec::with_capacity(bodies.len());
         let mut constraints = Vec::new();
         let m = &self.model;
-        m.integrate(&mut self.state, u, effort, steps, |f, l, v| {
+        m.integrate(&mut self.state, u, effort, steps, |eq, q, v, f, l, b| {
             resolve(
-                &m.equations(),
+                eq,
+                q,
+                v,
+                u,
+                effort,
+                b,
                 f,
                 l,
-                v,
                 &mut bodies,
                 &self.mounts,
                 self.compliance,
@@ -665,9 +669,13 @@ fn islands(rows: &mut [Constraint], mounts: &[Mount], bodies: &[Body]) -> [u64; 
 }
 fn resolve(
     m: &Equations,
-    f: &[Frame],
-    l: &[f64],
+    q: &mut [f64],
     v: &mut [f64],
+    ctrl: &[f64],
+    effort: Option<&[f64]>,
+    scratch: &mut [f64],
+    f: &mut [Frame],
+    l: &mut [f64],
     bodies: &mut [Body],
     mounts: &[Mount],
     compliance: Response,
@@ -683,8 +691,12 @@ fn resolve(
         }
     }
     let mut remaining = h;
-    for event in 0..=16 {
+    let mut impacts = 0;
+    for event in 0..=272 {
         let impact = event != 0;
+        if impact && !q.is_empty() {
+            m.factor(q, v, ctrl, effort, f, l, scratch)?;
+        }
         place(bodies, mounts, f, shapes);
         constraints.clear();
         broadphase(shapes, bodies, mounts, proxies);
@@ -693,11 +705,7 @@ fn resolve(
                 let [i, j] = [mounts[a].owner, mounts[b].owner];
                 let x = &bodies[i];
                 let y = &bodies[j];
-                if (impact && (x.link.is_some() || y.link.is_some()))
-                    || i == j
-                    || excluded(mounts, bodies, a, b)
-                    || ignored(m, x, y)
-                {
+                if i == j || excluded(mounts, bodies, a, b) || ignored(m, x, y) {
                     continue;
                 }
                 for (point, n, depth) in hits(&shapes[a], &shapes[b]) {
@@ -836,63 +844,240 @@ fn resolve(
             contacts.push(c.hit.clone())
         }
 
-        let time = if matches!(compliance, Response::Rigid) {
-            first_impact(shapes, bodies, mounts, remaining)
+        let rigid = matches!(compliance, Response::Rigid);
+        let (window, fast) = if rigid {
+            drift_window(m, f, q, v, shapes, bodies, mounts, remaining)
+        } else {
+            (remaining, false)
+        };
+        let time = if fast {
+            first_impact(m, f, v, shapes, bodies, mounts, window)
         } else {
             None
         };
-        let advance = time.unwrap_or(remaining);
+        if time.is_some() {
+            impacts += 1;
+            if impacts > 16 {
+                return Err("too many impacts within one tick");
+            }
+        }
+        let advance = time.unwrap_or(window);
+        if advance <= 0. || !advance.is_finite() {
+            return Err("invalid collision interval");
+        }
+        Equations { dt: advance, ..*m }.position(q, v)?;
+        // A drift that lands exactly on a hard stop must not project
+        // through the stop when casting the next interval.
+        if advance < remaining {
+            for (i, joint) in m.links.iter().enumerate() {
+                if (v[i] > 0. && q[i] >= joint.limits[1]) || (v[i] < 0. && q[i] <= joint.limits[0])
+                {
+                    v[i] = 0.;
+                }
+            }
+        }
         for b in bodies.iter_mut() {
             if b.mass > 0. {
                 b.integrate(advance)?
             }
         }
         remaining -= advance;
-        if time.is_none() {
+        if remaining <= 0. {
             return Ok(());
         }
     }
-    Err("too many impacts within one tick")
+    Err("too many motion subdivisions")
 }
 
-// Use post-impulse velocity. Slow, already touching and articulated pairs
-// stay on the ordinary discrete path. This pass also sees pairs outside
-// the current sweep-and-prune AABBs, including separate cells on one owner.
-fn first_impact(shapes: &[Shape], bodies: &[Body], mounts: &[Mount], h: f64) -> Option<f64> {
+// Post-impulse velocity of the shape center and a bound on the
+// motion due to changing orientation along its kinematic chain.
+fn motion(m: &Equations, f: &[Frame], v: &[f64], b: &Body, s: &Shape) -> (V, f64) {
+    let (velocity, turn, _) = motion_until(m, f, v, b, s, None);
+    (velocity, turn)
+}
+fn motion_until(
+    m: &Equations,
+    f: &[Frame],
+    v: &[f64],
+    b: &Body,
+    s: &Shape,
+    stop: Option<usize>,
+) -> (V, f64, V) {
+    let mut linear = b.v;
+    let radius = if s.sphere {
+        0.
+    } else {
+        root64(dot(s.half, s.half))
+    };
+    let mut velocity = b.v;
+    let mut turn = 0.;
+    if b.mass > 0. && b.w != [0.; 3] {
+        let arm = sub(s.p, b.center());
+        let spin = cross(b.w, arm);
+        velocity = add(velocity, spin);
+        turn = root64(dot(spin, spin)) + radius * root64(dot(b.w, b.w));
+    }
+    let mut link = b.link;
+    while let Some(k) = link {
+        if Some(k) == stop {
+            break;
+        }
+        let joint = &m.links[k];
+        let speed = v[joint.coupled.unwrap_or(k)];
+        let axis = mul(f[k].axis, speed);
+        if joint.slide {
+            velocity = add(velocity, axis);
+            linear = add(linear, axis);
+        } else {
+            let spin = cross(axis, sub(s.p, f[k].p));
+            velocity = add(velocity, spin);
+            turn += root64(dot(spin, spin)) + radius * speed.abs();
+        }
+        link = joint.parent;
+    }
+    (velocity, turn, linear)
+}
+
+// A rigid transform shared by both colliders cannot change their separation.
+// Links are topologically ordered. Strip the common prefix before bounding
+// relative translation and the total chord length of all remaining hinges.
+fn common_link(m: &Equations, mut a: Option<usize>, mut b: Option<usize>) -> Option<usize> {
+    while let (Some(x), Some(y)) = (a, b) {
+        if x == y {
+            return Some(x);
+        }
+        if x > y {
+            a = m.links[x].parent;
+        } else {
+            b = m.links[y].parent;
+        }
+    }
+    None
+}
+
+// A linear cast handles translating primitives. Bound the distance between
+// actual pose evaluations for rotating shapes. A change
+// of direction at a joint limit must invalidate extrapolation beyond it.
+fn drift_window(
+    m: &Equations,
+    f: &[Frame],
+    q: &[f64],
+    v: &[f64],
+    shapes: &[Shape],
+    bodies: &[Body],
+    mounts: &[Mount],
+    h: f64,
+) -> (f64, bool) {
+    let mut window = h;
+    let mut fast = false;
+    for (i, a) in shapes.iter().enumerate() {
+        let b = &bodies[mounts[i].owner];
+        if b.mass == 0. && b.link.is_none() {
+            continue;
+        }
+        let (u, turn) = motion(m, f, v, b, a);
+        let r = extent(a);
+        let speed = root64(dot(u, u));
+        fast |= speed * m.dt >= 0.5 * r;
+        if turn * h < 0.5 * r {
+            continue;
+        }
+        let (pa, ra) = a.bounds();
+        for (j, other) in shapes.iter().enumerate() {
+            let y = &bodies[mounts[j].owner];
+            if mounts[i].owner == mounts[j].owner
+                || ignored(m, b, y)
+                || excluded(mounts, bodies, i, j)
+            {
+                continue;
+            }
+            let common = common_link(m, b.link, y.link);
+            let (_, arc, va) = motion_until(m, f, v, b, a, common);
+            if arc * h < 0.5 * r {
+                continue;
+            }
+            let (_, other_arc, vb) = motion_until(m, f, v, y, other, common);
+            let (pb, rb) = other.bounds();
+            let delta = mul(sub(va, vb), h);
+            let margin = (arc + other_arc) * h + 1e-10;
+            if (0..3).all(|k| {
+                (pb[k] - pa[k] - 0.5 * delta[k]).abs()
+                    <= ra[k] + rb[k] + 0.5 * delta[k].abs() + margin
+            }) {
+                window = window.min(0.125 * r / arc);
+            }
+        }
+    }
+    if fast || window < h {
+        for (i, joint) in m.links.iter().enumerate() {
+            let k = joint.coupled.unwrap_or(i);
+            let speed = v[k];
+            if speed != 0. {
+                let t = (joint.limits[usize::from(speed > 0.)] - q[k]) / speed;
+                if t > 0. && t < window {
+                    window = t;
+                }
+            }
+        }
+    }
+    (window, fast)
+}
+fn extent(a: &Shape) -> f64 {
+    if a.sphere {
+        a.half[0]
+    } else {
+        a.half[0].min(a.half[1]).min(a.half[2])
+    }
+}
+
+fn first_impact(
+    m: &Equations,
+    f: &[Frame],
+    v: &[f64],
+    shapes: &[Shape],
+    bodies: &[Body],
+    mounts: &[Mount],
+    h: f64,
+) -> Option<f64> {
     let mut first = None;
     let mut end = h;
     for (i, a) in shapes.iter().enumerate() {
         let x = &bodies[mounts[i].owner];
-        if x.mass == 0. || a.complex() {
+        if x.mass == 0. && x.link.is_none() {
             continue;
         }
-        let r = if a.sphere {
-            a.half[0]
-        } else {
-            a.half[0].min(a.half[1]).min(a.half[2])
-        };
-        if dot(x.v, x.v) * h * h < r * r * 0.25 {
+        let (velocity, _) = motion(m, f, v, x, a);
+        let r = extent(a);
+        // Eligibility uses the full tick, even when a curved path has
+        // shortened this trial interval. Recast from each updated pose.
+        if dot(velocity, velocity) * m.dt * m.dt < r * r * 0.25 {
             continue;
         }
         let (p, ra) = a.bounds();
         for (j, b) in shapes.iter().enumerate() {
-            if mounts[i].owner == mounts[j].owner || b.complex() {
+            if mounts[i].owner == mounts[j].owner {
                 continue;
             }
             let y = &bodies[mounts[j].owner];
-            if y.link.is_some() || excluded(mounts, bodies, i, j) {
+            if ignored(m, x, y) || excluded(mounts, bodies, i, j) {
                 continue;
             }
-            let u = mul(sub(x.v, y.v), h);
+            let relative = sub(velocity, motion(m, f, v, y, b).0);
+            let u = mul(relative, h);
             let length2 = dot(u, u);
-            if length2 < r * r * 0.25 {
+            if length2 == 0. || dot(relative, relative) * m.dt * m.dt < r * r * 0.25 {
                 continue;
             }
             let (q, rb) = b.bounds();
             if (0..3).any(|k| (q[k] - p[k] - 0.5 * u[k]).abs() > ra[k] + rb[k] + 0.5 * u[k].abs()) {
                 continue;
             }
-            if let Some(t) = super::collision::cast(a, b, u) {
+            let entry = if a.complex() || b.complex() {
+                super::convex::cast(a, b, u)
+            } else {
+                super::collision::cast(a, b, u)
+            };
+            if let Some(t) = entry {
                 // Move a sub-nanometre inside to let the regular narrow phase
                 // build the full contact patch, even at a face/face impact.
                 let dt = h * (t + 1e-10 / root64(length2));

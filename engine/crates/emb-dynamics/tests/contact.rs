@@ -345,3 +345,122 @@ fn swept_event_limit_rolls_back() {
     assert_eq!(w.bodies()[1].p, initial);
     assert!(w.contacts.is_empty());
 }
+
+fn striker(hinge: bool) -> World {
+    let mut drive = slide(
+        if hinge { [0., 0., 1.] } else { [1., 0., 0.] },
+        if hinge { [0.; 3] } else { [-0.03, 0., 0.] },
+    );
+    drive.slide = !hinge;
+    drive.kp = 0.;
+    drive.damping = 0.;
+    drive.limits = [-1., 1.];
+    let mut jaw = block(if hinge { [0.1, 0., 0.] } else { [0.; 3] }, [0.003; 3], 0.);
+    jaw.sphere = hinge;
+    jaw.link = Some(0);
+    let wall = block(
+        if hinge { [0.1, 0.03, 0.] } else { [0.; 3] },
+        if hinge {
+            [0.05, 0.0005, 0.05]
+        } else {
+            [0.0005, 0.05, 0.05]
+        },
+        0.,
+    );
+    let mut w = World::new(model(vec![drive]), vec![jaw, wall]).unwrap();
+    w.state.v[0] = if hinge { 750. } else { 75. };
+    w
+}
+#[test]
+fn slide_sweep_stops_and_transfers_momentum() {
+    let mut w = striker(false);
+    w.advance(&[0.], 1).unwrap();
+    assert!((w.state.q[0] - 0.0265).abs() < 1e-8, "{:?}", w.state);
+    assert!(w.state.v[0].abs() < 1e-6);
+    assert!((w.contacts.iter().map(|c| c.impulse[0]).sum::<f64>() - 15.).abs() < 1e-6);
+    let mut payload = block([0.; 3], [0.003; 3], 0.1);
+    payload.friction = 0.;
+    let mut drive = slide([1., 0., 0.], [-0.03, 0., 0.]);
+    drive.damping = 0.;
+    drive.kp = 0.;
+    let mut w = World::new(model(vec![drive]), vec![w.bodies()[0].clone(), payload]).unwrap();
+    w.state.v[0] = 75.;
+    w.advance(&[0.], 1).unwrap();
+    assert!((w.bodies()[1].v[0] - 50.).abs() < 1e-5);
+    assert!((w.state.v[0] - 50.).abs() < 1e-5);
+    assert!((w.bodies()[1].p[0] - 0.034).abs() < 1e-7);
+}
+#[test]
+fn hinge_sweep_uses_moving_frame() {
+    let mut w = striker(true);
+    w.advance(&[0.], 1).unwrap();
+    let y = 0.1 * w.state.q[0].sin();
+    assert!((y - 0.0265).abs() < 0.0004, "{y}");
+    assert!(w.state.v[0].abs() < 1e-5);
+    assert!(!w.contacts.is_empty());
+}
+
+#[test]
+fn sweep_accounts_for_ancestor_and_limit() {
+    for limit in [0.02, 0.2] {
+        let mut root = slide([1., 0., 0.], [-0.03, 0., 0.]);
+        root.limits[1] = limit;
+        root.damping = 0.;
+        root.kp = 0.;
+        let mut child = slide([0., 1., 0.], [0.; 3]);
+        child.parent = Some(0);
+        let mut tool = block([0.; 3], [0.003; 3], 0.);
+        tool.link = Some(1);
+        let wall = block([0.; 3], [0.0005, 0.05, 0.05], 0.);
+        let mut w = World::new(model(vec![root, child]), vec![tool, wall]).unwrap();
+        w.state.v[0] = 75.;
+        w.advance(&[0.; 2], 1).unwrap();
+        assert!((w.state.q[0] - limit.min(0.0265)).abs() < 1e-8);
+        assert!(w.state.v[0].abs() < 1e-6);
+        assert_eq!(w.contacts.is_empty(), limit < 0.0265);
+    }
+}
+#[test]
+fn sweep_does_not_duplicate_actuation_on_miss() {
+    let mut drive = slide([0., 0., 1.], [0.; 3]);
+    drive.slide = false;
+    drive.kp = 0.;
+    drive.damping = 0.;
+    drive.limits = [-1., 1.];
+    let mut tool = block([0.1, 0., 0.], [0.003; 3], 0.);
+    tool.link = Some(0);
+    let mut w = World::new(model(vec![drive]), vec![tool]).unwrap();
+    w.advance_drive(&[0.], Some(&[750.]), 1).unwrap();
+    assert!((w.state.q[0] - 0.75).abs() < 1e-10);
+    assert!((w.state.v[0] - 750.).abs() < 1e-9);
+    assert_eq!(w.state.tick, 1);
+    assert!(w.contacts.is_empty());
+}
+
+#[test]
+fn remote_and_corotating_colliders_do_not_split_drift() {
+    // A tiny rotating tool would require thousands of subdivisions if the
+    // rotating base were counted twice for two fingers on the same wrist.
+    let mut drive = slide([0., 0., 1.], [0.; 3]);
+    drive.slide = false;
+    drive.kp = 0.;
+    drive.damping = 0.;
+    drive.limits = [-1., 1.];
+    let mut finger = slide([0., 0., 1.], [0.; 3]);
+    finger.parent = Some(0);
+    let mut a = block([0.1, 0., 0.], [0.0001; 3], 0.);
+    a.link = Some(1);
+    let mut b = a.clone();
+    b.link = Some(2);
+    b.p[0] = 0.11;
+    let obstacle = block([3., 0., 0.], [0.1; 3], 0.);
+    let mut w = World::new(
+        model(vec![drive, finger.clone(), finger]),
+        vec![a, b, obstacle],
+    )
+    .unwrap();
+    w.state.v[0] = 750.;
+    w.advance(&[0.; 3], 1).unwrap();
+    assert_eq!(w.state.q[0], 0.75);
+    assert!(w.contacts.is_empty());
+}

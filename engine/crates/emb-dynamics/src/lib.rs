@@ -97,7 +97,9 @@ impl Model {
         ctrl: &[f64],
         steps: usize,
     ) -> Result<(), &'static str> {
-        self.integrate(state, ctrl, None, steps, |_, _, _| Ok(()))
+        self.integrate(state, ctrl, None, steps, |m, q, v, _, _, _| {
+            m.position(q, v)
+        })
     }
     fn equations(&self) -> Equations<'_> {
         Equations {
@@ -170,7 +172,14 @@ impl Model {
         ctrl: &[f64],
         effort: Option<&[f64]>,
         steps: usize,
-        mut contact: impl FnMut(&[Frame], &[f64], &mut [f64]) -> Result<(), &'static str>,
+        mut drift: impl FnMut(
+            &Equations,
+            &mut [f64],
+            &mut [f64],
+            &mut [Frame],
+            &mut [f64],
+            &mut [f64],
+        ) -> Result<(), &'static str>,
     ) -> Result<(), &'static str> {
         let n = self.links.len();
         if steps == 0
@@ -195,8 +204,7 @@ impl Model {
         let equations = self.equations();
         for _ in 0..steps {
             equations.velocity(&next.q, &mut next.v, ctrl, effort, &mut f, &mut m, &mut b)?;
-            contact(&f, &m, &mut next.v)?;
-            equations.position(&mut next.q, &mut next.v)?;
+            drift(&equations, &mut next.q, &mut next.v, &mut f, &mut m, &mut b)?;
             next.tick += 1;
         }
         *state = next;
@@ -240,7 +248,7 @@ pub fn batch_drive(
                         &controls[k],
                         efforts.map(|e| e[k].as_slice()),
                         steps,
-                        |_, _, _| Ok(()),
+                        |m, q, v, _, _, _| m.position(q, v),
                     )
                 })
             };

@@ -234,9 +234,13 @@ fn simulate(
         )?;
         resolve(
             m,
-            &frames[..n],
-            &l[..n * n],
+            q,
             v,
+            &commands[..n],
+            Some(&commands[n..]),
+            &mut b[..n],
+            &mut frames[..n],
+            &mut l[..n * n],
             bodies,
             mounts,
             compliance,
@@ -245,7 +249,6 @@ fn simulate(
             shapes,
             constraints,
         )?;
-        m.position(q, v)?;
     }
     x[2 * n + 3] = contacts.len() as f64;
     for (j, b) in bodies.iter().enumerate() {

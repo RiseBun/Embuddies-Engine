@@ -253,32 +253,58 @@ with `python scripts/grip_audit.py pressure.json --require-force-success --refer
 and EMB_PANDA_XML set. The gate covers both native force modes on this fixture.
 Reference feedback and action replay are reported separately.
 
-### High-speed passive contacts
+### High-speed rigid contacts
 
-The rigid CPU and CUDA paths share a translational sweep for spheres and
-oriented boxes. The initial contact solve and gravity kick run once. A movable
-primitive travelling at least half its smallest half-extent tests relative
-motion over the remaining tick against passive primitives, including thin
-static obstacles. Both absolute and relative travel must clear that threshold.
-Swept bounds prune pairs before a 15-axis interval test or a piecewise quadratic
-distance test against the rounded box. The search costs O(fast shapes × shapes).
-The earliest new impact splits drift, then the usual manifold solver handles
-passive contacts, including simultaneous hits. Remaining time uses the new
-velocities. A tick can split at up to 16 impact times. Exceeding this limit
-fails the step. Reduce dt if the event or GPU contact budget is exhausted.
+The CPU and CUDA paths share collision detection and response. Each tick
+applies gravity, servo and external efforts once. The solver casts shapes
+using post-impulse relative speed, including each ancestor joint and the
+master speed for coupled fingers. It advances rigid poses and joint coordinates
+together to the earliest impact. At a new pose it rebuilds the kinematic
+frames and effective mass factor without applying a second velocity kick.
+A fast drift also splits at joint limits. One successful tick still advances
+the clock by exactly one, regardless of the number of impact events.
+
+Linear casts start at half the smallest half-extent of travel, for both the
+moving shape and relative displacement over an outer tick. The swept bounds
+search is O(fast shapes × shapes). Sphere and box pairs use interval tests
+or a piecewise quadratic rounded-box test. Convex polyhedra use swept face
+normals and edge cross products. Sphere versus convex solid uses up to 32
+closest-feature projections. Cylinder versus polyhedron uses the prism
+approximation. The manifold solver checks the actual pose before applying
+any impulse, including simultaneous hits on a linked mechanism.
+
+For fast rotation, discard pairs outside the swept bounds after removing
+shared ancestor motion. For the remaining pairs, recompute the tangent prediction on smaller intervals
+using instantaneous orbital and surface speeds. The target travel per
+interval is one eighth of the smallest half-extent while angular travel
+exceeds the activation threshold. This is a sampled approximation, not
+exact rotational CCD. Grazing contacts, extreme aspect ratios, geometry
+offset far from its origin, rapidly changing velocities and tiny features
+can require a smaller dt. Spring and relaxation modes still use discrete
+contacts. The rigid solver allows up to 16 predicted impacts and 273 total
+drift iterations per tick. A budget failure rejects the step. Reduce dt
+for this or the GPU contact buffer limit.
 
 A contact list can contain multiple impulses for a part pair during one tick.
-Sum them for total impulse. Reported force is impulse divided by the full
-physics dt, not peak impact force. Only the final tick is returned by a
-multi-tick call.
+Sum them for total impulse. Reported force divides impulse by the full
+physics dt. Only the final tick is returned by a multi-tick call.
 
-The sweep assumes fixed orientation during prediction. Rotation is integrated
-during drift. Fast spinning bodies, offset compound parts, moving joint links,
-general convex hulls, contacts already overlapping at tick start and compliant
-response still require small timesteps. Near-grazing collisions below numerical
-resolution can be missed. This is not a general continuous solver for robot links.
+Run the following against installed wheels from outside the checkout. Both
+native checks accept `--cpu-only` without CUDA. Use `--baseline` only when
+measuring historical versions. Both compare scripts use MuJoCo 3.3.1. The timing and hold scripts require CUDA.
 
-Run `python scripts/verify_impact.py impacts.json` against an installed native
-wheel. Use `--cpu-only` without CUDA. The analytic benchmark includes eight
-world replicas, snapshot replay, a 1 mm barrier, near misses, varying orientations,
-speeds and broadphase sizes. Use `--baseline` only to measure older versions.
+```sh
+python "$SRC/scripts/verify_impact.py" impact.json
+python "$SRC/scripts/compare_impact.py" .
+python "$SRC/scripts/verify_servo_impact.py" servo.json
+python "$SRC/scripts/compare_servo_impact.py" .
+python "$SRC/scripts/stress_servo_impact.py" extra.json
+python "$SRC/scripts/bench_servo_impact.py" bench.json
+python "$SRC/scripts/verify_servo_hold.py" hold.json
+```
+
+The servo benchmark uses eight world replicas, snapshot replay, a 1 mm
+barrier, near misses, varied orientation, contact time and speed. It checks
+the final coordinate against an analytic, perfectly inelastic stop for a
+single unconstrained servo kick. The synthetic high speeds stress the
+integrator and do not specify achievable hardware speeds.
