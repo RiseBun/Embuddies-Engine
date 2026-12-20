@@ -22,7 +22,11 @@ def main():
     g.add_argument("folder", type=Path)
     g.add_argument("--count", type=int, default=8)
     g.add_argument("--seed", type=int, default=0)
+    g.add_argument("--backend", choices=["rust", "mujoco"], default="rust")
+    g.add_argument("--attempts", type=int, default=20)
     r = sub.add_parser("collect")
+    r.add_argument("--backend", choices=["auto", "rust", "mujoco"], default="auto")
+    r.add_argument("--no-render", action="store_true")
     r.add_argument("folder", type=Path)
     r.add_argument("out", type=Path)
     r.add_argument("--episodes", type=int, default=3)
@@ -74,11 +78,11 @@ def main():
     elif a.op == "generate":
         from .generate import generate
         generate(
-            json.loads(a.scene.read_text()), a.folder, a.count, a.seed, a.scene.parent
+            json.loads(a.scene.read_text()), a.folder, a.count, a.seed, a.scene.parent, a.attempts, backend=a.backend
         )
     else:
         from .dataset import collect
-        collect(a.folder, a.out, a.episodes, a.seed)
+        collect(a.folder, a.out, a.episodes, a.seed, render=not a.no_render, backend=a.backend)
 
 
 if __name__ == "__main__":

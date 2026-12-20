@@ -36,7 +36,23 @@ does not establish lateral, joint-force, or real-hardware accuracy.
 新功能见 [机器人训练与实拍数据工作流](ROBOTICS.md) 和 [L40S 验证报告](VALIDATION.md)。
 用于具身研究的环境编译、编辑、仿真和轨迹采集工具。输入是带稳定 ID 的零件和关节描述，输出是可编辑场景、可执行 MJCF、批量评测和控制步对齐的 HDF5 数据。
 
-## 快速运行
+## 原生场景生成与采集
+
+安装原生 wheel 后，从源码目录外运行。将下方的 REPO 替换为仓库路径。示例中的固定台面、驱动滑台和自由刚体均由 Engine JSON 定义。
+
+```bash
+python -m embuddies generate REPO/examples/linear.json line --count 8 --seed 42
+python -m embuddies collect line linear.h5 --episodes 8 --seed 17
+python REPO/scripts/audit_family.py linear.h5
+```
+
+- CLI 的 generate 默认走 Rust。Python 的 generate 在双后端构建中为兼容旧代码默认生成 MJCF，可显式传入 backend="rust"。两种采样器和地面规则不同，同一 seed 不保证产生相同场景。原生场景需要显式台面或地面、至少一个驱动关节以及内联几何。接触检测只拒绝参与碰撞的初始穿透超过 10 微米的样本。
+- Rust 使用 seed、世界序号、尝试次数、目标字段和通道决定取值。可随机化刚体或零件的 pos、零件的 scale、density、friction、rgba 和适用的 size、radius、height。不能重复声明一个字段。每个场景保留采样信息。整个批次成功后才发布目录。改动单个场景后，请直接向 collect 传入该场景目录，原批次会检查哈希。
+- collect 接受 family.json 所在目录或单个世界目录。单个目录同时有 world.xml 时优先使用参考路径，可传 --backend rust。原生采集按顺序轮转世界，以位置目标为默认策略。成功后难度增加 0.25，失败后降低 0.25，范围为 0 到 1。难度控制摩擦倍率与非耦合驱动初始位置的随机幅度。复位穿透会终止采集。原生输出要求新文件名及支持硬链接的文件系统。
+- 每个 data/demo_i 含实际复位后的 scene.json、关节与刚体顺序、T 条动作和 T+1 条状态。contact_force 是最后一个物理子步各刚体所受的合接触力。默认记录 160×120 的 RGB、深度、零件编号、法线及相机参数，可用 --no-render 关闭。audit_family.py 重建每轮环境，逐帧比对状态和图像。
+- Rust 负责随机参数、碰撞、物理步进和成像。Python 负责场景装配、策略、课程调度及 HDF5 写入。此采集器按轮串行执行，未使用 GPU 批量训练器。位置跟踪成功不代表抓取成功或真机精度。
+
+## MuJoCo 对照流程
 
 在 Linux、Python 3.12、Rust 1.88、C 编译器及可用 EGL 环境中运行。以下为源码工作流。CPU 物理接口按 MuJoCo 3.3.1 双精度头文件编译，不能加载 Warp 环境的动态库。
 
@@ -46,7 +62,7 @@ export PYTHONPATH=$PWD MUJOCO_GL=egl
 export BLENDER=/path/to/blender  # 可选，不设置时跳过 Blender 测试
 bash verify.sh
 python examples/demo.py runs/base
-python -m embuddies generate runs/base/scene.json runs/family --seed 9 --count 8
+python -m embuddies generate runs/base/scene.json runs/family --seed 9 --count 8 --backend mujoco
 python -m embuddies collect runs/family/world_0000 runs/train.h5 --episodes 3
 ```
 
@@ -59,7 +75,7 @@ python -m embuddies collect runs/family/world_0000 runs/train.h5 --episodes 3
 - [scene.py](embuddies/scene.py) 提供 edit、bake、compile_scene。支持 box、sphere、cylinder、外部 file、内联三角 mesh、沿递增 Z 路径平移截面的 Rust sweep、Manifold 并交差。外部资产相对于输入文件目录，需闭合且绕序正确。重新编译 file 类型时需保留外部文件，也可直接使用 baked.json。
 - 关节支持 fixed、free、slide、hinge。给标量关节设置 kp 和 range 即创建位置驱动。Rust 原生路径用闭合表面计算惯量并分割凸单元，支持多零件自由刚体，见 [原生接触](docs/dynamics.md)。在 MuJoCo 对照路径中，视觉网格无质量且禁碰撞，碰撞体采用凸包或 CoACD 分解，MuJoCo 按密度估算惯量。近似分解及重叠零件可能引入质量误差，需按任务校准。
 - [generate.py](embuddies/generate.py) 按 variations 声明的字段范围独立采样，记录种子和重试次数，筛掉初始穿透。仅检查能产生接触的碰撞对，不能保证可达性或任务成功。复用已有批次路径会报错。
-- [World](embuddies/__init__.py) 提供 load、step、observe、snapshot、branch、restore 和 close。示例见 [八分支串并行一致性测试](tests/test_engine.py)。Rust 负责 CPU 世界、快照和分支。数据采集使用独立的 Python MuJoCo 实例。
+- [World](embuddies/__init__.py) 提供 load、step、observe、snapshot、branch、restore 和 close。示例见 [八分支串并行一致性测试](tests/test_engine.py)。Rust 负责 CPU 世界、快照和分支。原生采集使用 Rust World，MJCF 对照采集使用独立的 Python MuJoCo 实例。
 
 ```bash
 "$BLENDER" -b -P embuddies/blender.py -- build runs/base

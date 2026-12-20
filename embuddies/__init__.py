@@ -296,6 +296,13 @@ class World:
             name,count,size=camera.stats()
             return dict(device=name,uploads=count,buffer_bytes=size)
 
+    def initial_penetration(self):
+        """Maximum initial collider penetration in metres, without advancing time."""
+        if self.backend != "rust":
+            raise ValueError("requires Rust dynamics")
+        with self.lock:
+            return self._native.initial_penetration()
+
     def contacts(self):
         """Last Rust substep. Force is the mean force on B over this substep."""
         if self.backend != "rust":

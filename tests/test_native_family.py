@@ -1,0 +1,93 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import h5py
+import numpy as np
+from embuddies import World
+from embuddies.dataset import collect
+from embuddies.generate import generate
+
+
+def scene():
+    return dict(
+        bodies=[
+            dict(id="carriage", pos=[0,0,.1], parts=[dict(id="p", kind="box", size=[.08]*3)],
+                 joint=dict(type="slide", axis=[1,0,0], range=[0,.3], kp=120, damping=18)),
+            dict(id="ground", pos=[0,0,-.025], parts=[dict(id="table", kind="box", size=[1,1,.05])]),
+            dict(id="prop", pos=[-.2,0,.05], joint=dict(type="free"),
+                 parts=[dict(id="ball", kind="sphere", radius=.04)])],
+        variations=[dict(body="carriage", part="p", field="density", min=300, max=500)],
+        task=dict(goal=[.1], horizon=4, tolerance=.01, decimation=10))
+
+
+class Family(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.batch = self.root / "batch"
+        self.out = self.root / "episodes.h5"
+
+    def test_replay(self):
+        s = scene()
+        first = generate(s, self.batch, 2, 12, backend="rust")
+        self.assertEqual(first, generate(s, self.root / "again", 2, 12, backend="rust"))
+        self.assertFalse((self.batch / "world_0000/world.xml").exists())
+        collect(self.batch, self.out, 3)
+        with h5py.File(self.out) as f:
+            self.assertEqual(f.attrs["backend"], "rust")
+            for i in range(3):
+                d = f[f"data/demo_{i}"]
+                self.assertEqual(d.attrs["world_index"], i % 2)
+                w = World.load(json.loads(d["scene.json"][()]), backend="rust")
+                try:
+                    obs = d["observations"]
+                    self.assertEqual(obs["rgb"].shape, (5,120,160,3))
+                    np.testing.assert_array_equal(obs["tick"], np.arange(5)*10)
+                    np.testing.assert_allclose(obs["contact_force"][:].sum(axis=1), 0, atol=1e-10)
+                    self.assertGreater(max(obs["ncon"]), 0)
+                    for n, u in enumerate(d["actions"], 1):
+                        for _ in range(10):
+                            w.step(u.tolist())
+                        np.testing.assert_allclose(w.observe().qpos, obs["qpos"][n], atol=1e-12, rtol=0)
+                    np.testing.assert_array_equal(w.render(160,120)["part_id"], obs["part_id"][-1])
+                finally:
+                    w.close()
+        with self.assertRaises(FileExistsError):
+            collect(self.batch, self.out)
+
+    def test_reject_overlap(self):
+        s = scene()
+        s["bodies"][2]["pos"] = [0,0,.11]
+        with self.assertRaisesRegex(ValueError, "penetration"):
+            generate(s, self.batch, 2, 1, attempts=2, backend="rust")
+        self.assertFalse(self.batch.exists())
+
+    def test_bad_policy_and_tampering(self):
+        generate(scene(), self.batch, 1, 1, backend="rust")
+        with self.assertRaisesRegex(ValueError, "invalid action"):
+            collect(self.batch, self.out, policy=lambda *_: [np.nan], render=False)
+        self.assertFalse(self.out.exists())
+        (self.batch / "world_0000/scene.json").write_bytes(b"{}")
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            collect(self.batch, self.out)
+        self.assertFalse(self.out.exists())
+
+    def test_curriculum(self):
+        s = scene()
+        s["task"]["tolerance"] = 2
+        generate(s, self.batch, 1, 1, backend="rust")
+        collect(self.batch, self.out, 2, render=False)
+        with h5py.File(self.out) as f:
+            d = f["data/demo_1"]
+            self.assertEqual(d.attrs["level"], .25)
+            self.assertNotIn("rgb", d["observations"])
+            home = json.loads(d["scene.json"][()])["bodies"][0]["joint"]["home"]
+            self.assertGreater(home, 0)
+            self.assertAlmostEqual(home, d["observations/qpos"][0,0])
+
+
+if __name__ == "__main__":
+    unittest.main()

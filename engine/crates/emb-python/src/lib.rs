@@ -246,6 +246,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(joint_spec, m)?)?;
     m.add_function(wrap_pyfunction!(compose_pose, m)?)?;
     m.add_function(wrap_pyfunction!(mug, m)?)?;
+    m.add_function(wrap_pyfunction!(sample_scene, m)?)?;
     m.add_function(wrap_pyfunction!(scene_transaction, m)?)?;
     m.add_function(wrap_pyfunction!(install_asset, m)?)?;
     m.add("HAS_CUDA_KERNEL", cuda::COMPILED)?;
@@ -269,6 +270,10 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<articulations::Articulations>()?;
     m.add_class::<Manipulation>()?;
     Ok(())
+}
+#[pyfunction]
+fn sample_scene(source: &str, seed: u64, index: u64, attempt: u64) -> PyResult<String> {
+    emb_world::family::sample(source, seed, index, attempt).map_err(PyValueError::new_err)
 }
 #[pyfunction]
 fn scene_transaction(source: &str, edits: &str) -> PyResult<(String, String)> {

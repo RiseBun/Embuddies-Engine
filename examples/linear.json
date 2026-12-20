@@ -1,0 +1,199 @@
+{
+  "dt": 0.002,
+  "camera": [
+    0.04,
+    -0.8,
+    0.64
+  ],
+  "axes": [
+    1,
+    0,
+    0,
+    0,
+    0.65,
+    0.76
+  ],
+  "bodies": [
+    {
+      "id": "base",
+      "pos": [
+        0,
+        0,
+        -0.02
+      ],
+      "parts": [
+        {
+          "id": "deck",
+          "kind": "box",
+          "size": [
+            0.86,
+            0.55,
+            0.04
+          ],
+          "rgba": [
+            0.3,
+            0.34,
+            0.39,
+            1
+          ]
+        },
+        {
+          "id": "rail",
+          "kind": "box",
+          "size": [
+            0.58,
+            0.085,
+            0.022
+          ],
+          "pos": [
+            0,
+            0.08,
+            0.031
+          ],
+          "rgba": [
+            0.68,
+            0.72,
+            0.79,
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "id": "linear",
+      "pos": [
+        -0.17,
+        0.08,
+        0.058
+      ],
+      "joint": {
+        "type": "slide",
+        "axis": [
+          1,
+          0,
+          0
+        ],
+        "range": [
+          0,
+          0.34
+        ],
+        "kp": 380,
+        "damping": 27
+      },
+      "parts": [
+        {
+          "id": "sled",
+          "kind": "box",
+          "size": [
+            0.105,
+            0.125,
+            0.06
+          ],
+          "rgba": [
+            0.2,
+            0.65,
+            0.83,
+            1
+          ]
+        },
+        {
+          "id": "head",
+          "kind": "cylinder",
+          "radius": 0.032,
+          "height": 0.032,
+          "pos": [
+            0,
+            0,
+            0.046
+          ],
+          "rgba": [
+            0.84,
+            0.88,
+            0.91,
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "id": "payload",
+      "joint": {
+        "type": "free"
+      },
+      "pos": [
+        0,
+        -0.12,
+        0.08
+      ],
+      "parts": [
+        {
+          "id": "disc",
+          "kind": "cylinder",
+          "radius": 0.052,
+          "height": 0.061,
+          "rgba": [
+            0.94,
+            0.55,
+            0.16,
+            1
+          ]
+        }
+      ]
+    }
+  ],
+  "variations": [
+    {
+      "body": "linear",
+      "part": "sled",
+      "field": "density",
+      "min": 430,
+      "max": 870
+    },
+    {
+      "body": "linear",
+      "part": "sled",
+      "field": "rgba",
+      "min": [
+        0.12,
+        0.36,
+        0.51,
+        1
+      ],
+      "max": [
+        0.66,
+        0.79,
+        0.97,
+        1
+      ]
+    },
+    {
+      "body": "payload",
+      "field": "pos",
+      "min": [
+        -0.24,
+        -0.17,
+        0.04
+      ],
+      "max": [
+        0.24,
+        -0.08,
+        0.12
+      ]
+    },
+    {
+      "body": "payload",
+      "part": "disc",
+      "field": "radius",
+      "min": 0.032,
+      "max": 0.061
+    }
+  ],
+  "task": {
+    "goal": [
+      0.27
+    ],
+    "horizon": 40,
+    "tolerance": 0.03,
+    "decimation": 10
+  }
+}
