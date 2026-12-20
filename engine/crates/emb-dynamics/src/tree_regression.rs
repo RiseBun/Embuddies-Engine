@@ -87,6 +87,7 @@ mod tree_regression {
                     })
                     .collect();
                 let e = Equations {
+                    integrator: Integrator::Euler,
                     pattern: &MassPattern::new(&links),
                     links: &links,
                     dt: 0.001,
@@ -140,6 +141,7 @@ mod tree_regression {
                     }
                 }
                 let reduced = Equations {
+                    integrator: Integrator::Euler,
                     links: &coupled,
                     pattern: &MassPattern::new(&coupled),
                     dt: 0.,

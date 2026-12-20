@@ -399,12 +399,21 @@ pub fn compile(raw: &[u8]) -> R<Scene> {
     if joints.iter().collect::<HashSet<_>>().len() != joints.len() {
         return Err("ambiguous joint names".into());
     }
+    use emb_dynamics::Integrator;
+    let mode = match doc.get("integrator").map(Value::as_str) {
+        None | Some(Some("Euler")) => Integrator::Euler,
+        Some(Some("implicit")) => Integrator::Implicit,
+        Some(Some("implicitfast")) => Integrator::ImplicitFast,
+        Some(Some("RK4")) => Integrator::Rk4,
+        _ => return Err("expected Euler, implicit, implicitfast or RK4 integrator".into()),
+    };
     let model = Model::with_virtual_axes(
         links,
         dt,
         array(&doc, "gravity", [0., 0., -9.81])?,
         &virtuals,
-    )?;
+    )?
+    .with_integrator(mode);
     let world = response(
         World::new(model, bodies)?.with_mounts(mounts)?,
         &doc["contact_response"],

@@ -738,31 +738,48 @@ impl World {
         let mut shapes = Vec::with_capacity(bodies.len());
         let mut constraints = Vec::new();
         let m = &self.model;
-        m.integrate(&mut self.state, u, effort, steps, |eq, q, v, f, l, b| {
-            resolve(
-                eq,
-                q,
-                v,
-                u,
-                effort,
-                loads,
-                b,
-                f,
-                l,
-                &mut bodies,
-                &self.mounts,
-                self.compliance,
-                &self.pins,
-                self.max_friction,
-                self.impratio,
-                self.euler,
-                &mut contacts,
-                &mut proxies,
-                &mut shapes,
-                &mut constraints,
-            )?;
-            sample(&contacts)
-        })?;
+        let mut rk = if matches!(m.integrator, Integrator::Rk4 | Integrator::Implicit) {
+            vec![RkBody::default(); bodies.len()]
+        } else {
+            Vec::new()
+        };
+        m.integrate(
+            &mut self.state,
+            u,
+            effort,
+            steps,
+            |eq, stage, q, v, f, l, b| {
+                resolve(
+                    eq,
+                    q,
+                    v,
+                    u,
+                    effort,
+                    loads,
+                    b,
+                    f,
+                    l,
+                    &mut bodies,
+                    &self.mounts,
+                    self.compliance,
+                    &self.pins,
+                    self.max_friction,
+                    self.impratio,
+                    self.euler,
+                    stage,
+                    &mut rk,
+                    &mut contacts,
+                    &mut proxies,
+                    &mut shapes,
+                    &mut constraints,
+                )?;
+                if stage == 3 {
+                    sample(&contacts)
+                } else {
+                    Ok(())
+                }
+            },
+        )?;
         self.bodies = bodies;
         self.contacts = contacts;
         Ok(())
@@ -804,6 +821,7 @@ enum Response {
     Pyramid(f64, f64),
 }
 include!("broadphase.rs");
+include!("contact/rk.rs");
 include!("mj_port.rs");
 include!("pins.rs");
 include!("pyramid.rs");
@@ -965,12 +983,30 @@ fn resolve(
     max_friction: bool,
     impratio: f64,
     euler: bool,
+    stage: usize,
+    rk: &mut [RkBody],
     contacts: &mut SceneList<Contact, MAX_HITS>,
     proxies: &mut SceneList<Proxy>,
     shapes: &mut SceneList<Shape>,
     constraints: &mut SceneList<Constraint, MAX_HITS>,
 ) -> Result<(), &'static str> {
     let h = m.dt;
+    let fourth = m.integrator == Integrator::Rk4;
+    let full = m.integrator == Integrator::Implicit;
+    let euler = euler || fourth || full;
+    if full {
+        for (state, b) in rk.iter_mut().zip(bodies.iter()) {
+            state.stage_w = b.w;
+        }
+    }
+    if fourth {
+        contacts.clear();
+        for (state, b) in rk.iter_mut().zip(bodies.iter()) {
+            if b.mass > 0. {
+                state.prepare(b, stage);
+            }
+        }
+    }
     let pyramidal = matches!(compliance, Response::Pyramid(..));
     // Capture endpoint velocities before any external force, gyro or warm start.
     let mut old_omega = [[[0.; 3]; 2]; MAX_PINS];
@@ -1011,8 +1047,15 @@ fn resolve(
         // Acceleration constraints use the undamped mass matrix. Integrate
         // the resulting net joint impulse implicitly after the solve.
         let mut initial = [0.; STOP_CAPACITY];
-        let implicit = ((pins.is_empty() && pyramidal)
-            || (!pins.is_empty() && pins.iter().all(|p| p.soft.is_some())))
+        if full && !impact {
+            for k in 0..v.len() {
+                initial[k] = v[k] - h * scratch[k];
+            }
+        }
+        let implicit = !fourth
+            && !full
+            && ((pins.is_empty() && pyramidal)
+                || (!pins.is_empty() && pins.iter().all(|p| p.soft.is_some())))
             && !impact
             && !q.is_empty()
             && m.stops(q, true) == 0;
@@ -1022,6 +1065,7 @@ fn resolve(
                 initial[k] = v[k];
             }
             let raw = Equations {
+                integrator: m.integrator,
                 pattern: m.pattern,
                 dt: 0.,
                 links: m.links,
@@ -1356,6 +1400,14 @@ fn resolve(
         if stops != 0 {
             m.enforce_stops(q, v, l, scratch, false)?;
         }
+        if full && !impact {
+            m.implicit_kick(q, &initial[..v.len()], v, ctrl, effort, f, l, scratch)?;
+            for (b, state) in bodies.iter_mut().zip(rk.iter()) {
+                if b.mass > 0. {
+                    b.implicit_spin(state.stage_w, h)?;
+                }
+            }
+        }
         if implicit {
             // (M+hD)^-1 M dv = dv - (M+hD)^-1 hD dv.
             m.factor(q, &initial[..v.len()], ctrl, effort, f, l, scratch)?;
@@ -1364,7 +1416,7 @@ fn resolve(
                 let master = link.coupled.unwrap_or(k);
                 let drive =
                     link.drive(ctrl[master], q[k], initial[k]) + effort.map_or(0., |u| u[k]);
-                let d = link.implicit_damping(drive);
+                let d = link.implicit_damping(drive, m.integrator);
                 rhs[master] += h * d * (v[master] - initial[master]);
             }
             let correction = backsolve(m, l, rhs);
@@ -1408,6 +1460,15 @@ fn resolve(
             contacts.push(c.hit.clone())
         }
 
+        if fourth {
+            for (state, b) in rk.iter_mut().zip(bodies.iter_mut()) {
+                if b.mass > 0. {
+                    state.finish(b, stage, h)?;
+                }
+            }
+            m.sync_followers(q, v);
+            return Ok(());
+        }
         if remaining <= 0. {
             // Exact end-of-tick stops must still exchange reactions with supports.
             m.sync_followers(q, v);

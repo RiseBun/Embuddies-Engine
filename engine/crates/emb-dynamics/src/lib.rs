@@ -27,6 +27,7 @@ pub struct State {
 }
 #[derive(Clone)]
 pub struct Model {
+    integrator: Integrator,
     pattern: MassPattern,
     links: Vec<Link>,
     dt: f64,
@@ -120,6 +121,7 @@ impl Model {
             l.axis = mul(l.axis, 1. / norm);
         }
         let model = Self {
+            integrator: Integrator::Euler,
             pattern: MassPattern::new(&links),
             links,
             dt,
@@ -141,6 +143,13 @@ impl Model {
     pub fn mass_storage_len(&self) -> usize {
         self.pattern.words
     }
+    pub fn with_integrator(mut self, mode: Integrator) -> Self {
+        self.integrator = mode;
+        self
+    }
+    pub fn integrator(&self) -> Integrator {
+        self.integrator
+    }
     pub fn zero(&self) -> State {
         State {
             q: self.links.iter().map(|l| l.home).collect(),
@@ -154,12 +163,13 @@ impl Model {
         ctrl: &[f64],
         steps: usize,
     ) -> Result<(), &'static str> {
-        self.integrate(state, ctrl, None, steps, |m, q, v, f, l, scratch| {
+        self.integrate(state, ctrl, None, steps, |m, _, q, v, f, l, scratch| {
             m.position(q, v, f, l, scratch, ctrl, None)
         })
     }
     fn equations(&self) -> Equations<'_> {
         Equations {
+            integrator: self.integrator,
             pattern: &self.pattern,
             links: &self.links,
             dt: self.dt,
@@ -223,6 +233,7 @@ impl Model {
         steps: usize,
         mut drift: impl FnMut(
             &Equations,
+            usize,
             &mut [f64],
             &mut [f64],
             &mut [Frame],
@@ -252,8 +263,16 @@ impl Model {
         let mut b = vec![0.; n];
         let equations = self.equations();
         for _ in 0..steps {
-            equations.velocity(&next.q, &mut next.v, ctrl, effort, &mut f, &mut m, &mut b)?;
-            drift(&equations, &mut next.q, &mut next.v, &mut f, &mut m, &mut b)?;
+            equations.step(
+                &mut next.q,
+                &mut next.v,
+                ctrl,
+                effort,
+                &mut f,
+                &mut m,
+                &mut b,
+                |stage, q, v, f, m, b| drift(&equations, stage, q, v, f, m, b),
+            )?;
             next.tick += 1;
         }
         *state = next;
@@ -297,7 +316,7 @@ pub fn batch_drive(
                         &controls[k],
                         efforts.map(|e| e[k].as_slice()),
                         steps,
-                        |m, q, v, f, l, scratch| {
+                        |m, _, q, v, f, l, scratch| {
                             m.position(
                                 q,
                                 v,

@@ -71,6 +71,7 @@ pub unsafe extern "ptx-kernel" fn advance(
         links[j] = (*models.add(j)).decode();
     }
     let equations = Equations {
+        integrator: Integrator::decode((*models).slide >> 1),
         pattern: &MassPattern::new(&links[..n]),
         links: &links[..n],
         gravity: [0., 0., -9.81],
@@ -89,27 +90,17 @@ pub unsafe extern "ptx-kernel" fn advance(
     let effort = core::slice::from_raw_parts(commands.add(2 * base + n), n);
     for _ in 0..steps {
         if equations
-            .velocity(
-                &q[..n],
+            .step(
+                &mut q[..n],
                 &mut v[..n],
                 u,
                 Some(effort),
                 &mut frames[..n],
                 &mut m[..equations.pattern.words],
                 &mut b[..n],
+                |_, q, v, f, l, b| equations.position(q, v, f, l, b, u, Some(effort)),
             )
             .is_err()
-            || equations
-                .position(
-                    &mut q[..n],
-                    &mut v[..n],
-                    &mut frames[..n],
-                    &mut m[..equations.pattern.words],
-                    &mut b[..n],
-                    u,
-                    Some(effort),
-                )
-                .is_err()
         {
             *candidate.add(2 * base) = f64::NAN;
             return;

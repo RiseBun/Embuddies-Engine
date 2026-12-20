@@ -73,9 +73,14 @@ impl Link {
             self.kp * (bound(u, self.limits[0], self.limits[1]) - q) - self.kd * v
         }
     }
-    fn implicit_damping(&self, force: f64) -> f64 {
+    fn implicit_damping(&self, force: f64, mode: Integrator) -> f64 {
+        if matches!(mode, Integrator::Rk4 | Integrator::Implicit) {
+            return 0.;
+        }
         self.damping
-            + if self.input.is_none() && force.abs() < self.effort {
+            + if (self.input.is_none() || mode == Integrator::ImplicitFast)
+                && force.abs() < self.effort
+            {
                 self.kd
             } else {
                 0.
@@ -98,7 +103,9 @@ impl Frame {
 }
 
 include!("sparse.rs");
+include!("integration.rs");
 struct Equations<'a> {
+    integrator: Integrator,
     pattern: &'a MassPattern,
     links: &'a [Link],
     dt: f64,
@@ -190,7 +197,7 @@ impl Equations<'_> {
             let drive =
                 l.drive(ctrl[l.coupled.unwrap_or(i)], q[i], v) + effort.map_or(0., |u| u[i]);
             b[i] += bound(drive, -l.effort, l.effort) - l.damping * v;
-            m[self.pattern.diagonal(i)] += h * l.implicit_damping(drive);
+            m[self.pattern.diagonal(i)] += h * l.implicit_damping(drive, self.integrator);
         }
         // Eliminate unit-ratio mimic coordinates using P^T M P and P^T b.
         // Keep a dummy diagonal for followers so the factor remains full size.
@@ -418,8 +425,20 @@ impl Equations<'_> {
         ctrl: &[f64],
         effort: Option<&[f64]>,
     ) -> Result<(), &'static str> {
+        if self.integrator == Integrator::Rk4 {
+            return self.enforce_stops(q, v, l, scratch, true);
+        }
         let mut h = self.dt;
-        self.enforce_stops(q, v, l, scratch, true)?;
+        if self.integrator == Integrator::Implicit {
+            let mut initial = [0.; TREE_CAP];
+            for i in 0..q.len() {
+                initial[i] = v[i] - h * scratch[i];
+            }
+            self.enforce_stops(q, v, l, scratch, true)?;
+            self.implicit_kick(q, &initial[..q.len()], v, ctrl, effort, f, l, scratch)?;
+        } else {
+            self.enforce_stops(q, v, l, scratch, true)?;
+        }
         for _ in 0..=128 {
             let hit = self.stop_time(q, v, h);
             let step = hit.unwrap_or(h);

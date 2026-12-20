@@ -7,7 +7,7 @@ pub const BODY_WORDS: usize = 43;
 pub const HIT_WORDS: usize = 12;
 const SETTINGS: usize = 7 + MAX_PINS * 23;
 const FIXED: usize = 96 * 1024;
-const PER_BODY: usize = 704;
+const PER_BODY: usize = 704 + core::mem::size_of::<RkBody>();
 pub fn scratch_bytes(n: usize, stride: usize) -> Option<usize> {
     let words = stride.checked_sub(width(n, 0))?;
     let count = words / BODY_WORDS;
@@ -21,7 +21,11 @@ const _: () = {
     use core::mem::size_of;
     assert!((size_of::<Contact>() + size_of::<Constraint>()) * MAX_HITS <= FIXED);
     assert!(
-        size_of::<Body>() + size_of::<Mount>() + size_of::<Shape>() + size_of::<Proxy>()
+        size_of::<Body>()
+            + size_of::<Mount>()
+            + size_of::<Shape>()
+            + size_of::<Proxy>()
+            + size_of::<RkBody>()
             <= PER_BODY
     );
 };
@@ -143,7 +147,7 @@ impl World {
         x.resize(end - SETTINGS, 0.);
         x.extend([self.max_friction as u8 as f64, self.pins.len() as f64]);
         x.push(self.impratio);
-        x.push(self.euler as u8 as f64);
+        x.push((self.euler as u8 | ((self.model.integrator as u8) << 1)) as f64);
         x.extend(self.model.gravity);
         for e in self.pins.iter() {
             let p = e.pin;
@@ -201,6 +205,15 @@ fn simulate(
     } else {
         Response::Rigid
     };
+    let nrk = if matches!(m.integrator, Integrator::Rk4 | Integrator::Implicit) {
+        count
+    } else {
+        0
+    };
+    let rk = &mut ws.take::<RkBody, MAX_COLLIDERS>(nrk)?;
+    for _ in 0..nrk {
+        rk.push(RkBody::default());
+    }
     let bodies = &mut ws.take::<Body, MAX_COLLIDERS>(count)?;
     let mounts = &mut ws.take::<Mount, MAX_COLLIDERS>(count)?;
     let shapes = &mut ws.take::<Shape, MAX_COLLIDERS>(count)?;
@@ -253,7 +266,7 @@ fn simulate(
         return Err("invalid closures");
     }
     let impratio = extra[2];
-    let euler = extra[3] != 0.;
+    let euler = extra[3] as i64 & 1 != 0;
     let mut pins = [Equality::default(); MAX_PINS];
     for i in 0..num {
         let row = &extra[7 + 23 * i..];
@@ -304,7 +317,7 @@ fn simulate(
         return Err("bad joint stride");
     };
     for _ in 0..steps {
-        m.velocity(
+        m.step(
             q,
             v,
             &commands[..n],
@@ -312,28 +325,32 @@ fn simulate(
             &mut frames[..n],
             &mut l[..m.pattern.words],
             &mut b[..n],
-        )?;
-        resolve(
-            m,
-            q,
-            v,
-            &commands[..n],
-            Some(&commands[n..]),
-            loads,
-            &mut b[..n],
-            &mut frames[..n],
-            &mut l[..m.pattern.words],
-            bodies,
-            mounts,
-            compliance,
-            &pins[..num],
-            max_friction,
-            impratio,
-            euler,
-            contacts,
-            proxies,
-            shapes,
-            constraints,
+            |stage, q, v, frames, l, b| {
+                resolve(
+                    m,
+                    q,
+                    v,
+                    &commands[..n],
+                    Some(&commands[n..]),
+                    loads,
+                    b,
+                    frames,
+                    l,
+                    bodies,
+                    mounts,
+                    compliance,
+                    &pins[..num],
+                    max_friction,
+                    impratio,
+                    euler,
+                    stage,
+                    rk,
+                    contacts,
+                    proxies,
+                    shapes,
+                    constraints,
+                )
+            },
         )?;
     }
     x[2 * n + 3] = contacts.len() as f64;
@@ -409,6 +426,7 @@ pub unsafe extern "ptx-kernel" fn advance_contact(
         return;
     };
     let m = Equations {
+        integrator: Integrator::decode((x[x.len() - SETTINGS + 3] as i64) >> 1),
         pattern: &MassPattern::new(&links[..n]),
         links: &links[..n],
         gravity: triple(x, x.len() - SETTINGS + 4),

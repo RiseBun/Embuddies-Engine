@@ -692,6 +692,7 @@ fn compile(xml: &str, read: &dyn Fn(&str) -> R<Vec<u8>>) -> R<String> {
         ..Default::default()
     };
     let mut dt = 0.002;
+    let mut integrator = "Euler";
     let mut magnetic = [0., -0.5, 0.];
     let mut gravity = [0., 0., -9.81];
     let mut ratio = 1.;
@@ -722,11 +723,12 @@ fn compile(xml: &str, read: &dyn Fn(&str) -> R<Vec<u8>>) -> R<String> {
                     &n.a,
                     "timestep magnetic gravity integrator cone impratio iterations tolerance solver",
                 )?;
-                if get(&n.a, "integrator", "Euler") != "Euler"
-                    || get(&n.a, "cone", "pyramidal") != "pyramidal"
-                    || !n.kids.is_empty()
-                {
-                    return Err("requires Euler and pyramidal contact options".into());
+                integrator = get(&n.a, "integrator", "Euler");
+                if !matches!(integrator, "Euler" | "RK4" | "implicitfast" | "implicit") {
+                    return Err(format!("unsupported integrator {integrator}"));
+                }
+                if get(&n.a, "cone", "pyramidal") != "pyramidal" || !n.kids.is_empty() {
+                    return Err("requires pyramidal contact options".into());
                 }
                 if ["solver", "iterations", "tolerance"]
                     .iter()
@@ -864,7 +866,7 @@ fn compile(xml: &str, read: &dyn Fn(&str) -> R<Vec<u8>>) -> R<String> {
         .collect();
     c.sensor_frames
         .retain(|name, _| used.contains(name.as_str()));
-    let mut doc = json!({"magnetic":magnetic,"sensors":sensors,"sensor_frames":c.sensor_frames,"name":get(&root.a,"model","MJCF"),"dt":dt,"gravity":gravity,"bodies":c.bodies,
+    let mut doc = json!({"integrator":integrator,"magnetic":magnetic,"sensors":sensors,"sensor_frames":c.sensor_frames,"name":get(&root.a,"model","MJCF"),"dt":dt,"gravity":gravity,"bodies":c.bodies,
  "mjcf":{"joints":c.joints,"warnings":c.warnings},"rotation_integrator":"euler","friction_mix":"max",
  "contact_response":{"time_constant":0.02_f64.max(2.*dt),"damping_ratio":1.,"cone":"pyramid"},"impratio":ratio,
  "task":{"goal":c.goal,"horizon":100,"tolerance":0.01},"collision_proxies":proxies});

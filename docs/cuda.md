@@ -118,7 +118,7 @@ convex cells as CPU. Cylinders use the same 48-sided fallback and analytic
 face/sphere cases as CPU. A scene can explicitly request cylinder_proxy="box".
 Counts refer to convex cells after decomposition, not the number of objects.
 Invalid input or contact overflow aborts the batch. Use 1–4096 worlds and
-1–512 ticks per call. Scratch storage is allocated per world as 96 KiB plus 704 bytes
+1–512 ticks per call. Scratch storage is allocated per world as 96 KiB plus 952 bytes (including 248 bytes for integrator stages)
 per collision cell. ContactWorld.cuda_scratch_bytes reports the aggregate
 arena allocation, excluding models, geometry, states and transfer buffers.
 The count and world limits are independent caps. Check device memory before

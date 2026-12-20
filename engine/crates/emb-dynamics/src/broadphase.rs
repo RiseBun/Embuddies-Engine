@@ -151,7 +151,7 @@ mod broadphase_tests {
             for count in [0, 1, 32, 50, 512] {
                 assert_eq!(
                     scratch_bytes(n, width(n, count)),
-                    Some(96 * 1024 + 704 * count)
+                    Some(96 * 1024 + (704 + 31 * 8) * count)
                 );
                 assert_eq!(scratch_bytes(n, width(n, count) + 1), None);
             }

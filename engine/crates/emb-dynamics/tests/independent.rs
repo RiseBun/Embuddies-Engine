@@ -169,3 +169,37 @@ fn compliant_stop_validation() {
     follower.limit_response = Some([0.01, 1.]);
     assert!(Model::new(vec![slider(), follower], 0.002, [0.; 3]).is_err());
 }
+
+#[test]
+fn hybrid_time_steps_and_deterministic_workers() {
+    use emb_dynamics::Integrator::*;
+    let modes = [Euler, Rk4, ImplicitFast, Implicit];
+    let models: Vec<_> = modes
+        .iter()
+        .map(|&mode| {
+            let mut link = slider();
+            link.input = Some([1., -100., 100.]);
+            link.kd = 8.;
+            link.damping = 2.;
+            Model::new(vec![link], 0.01, [0.; 3])
+                .unwrap()
+                .with_integrator(mode)
+        })
+        .collect();
+    let mut states: Vec<_> = models.iter().map(Model::zero).collect();
+    let u = vec![vec![1.]; 4];
+    batch(&models, &mut states, &u, 1, 3).unwrap();
+    let rk = 0.01 * (1. - 0.1 / 2. + 0.01 / 6. - 0.001 / 24.);
+    for (s, expected) in states.iter().zip([0.01 / 1.02, rk, 0.01 / 1.1, 0.01 / 1.1]) {
+        assert!((s.v[0] - expected).abs() < 1e-14);
+        assert_eq!(s.tick, 1);
+    }
+    let mut serial = states.clone();
+    batch(&models, &mut states, &u, 100, 4).unwrap();
+    batch(&models, &mut serial, &u, 100, 1).unwrap();
+    assert_eq!(serial, states);
+    let mut bad = u;
+    bad[3][0] = f64::NAN;
+    assert!(batch(&models, &mut states, &bad, 1, 4).is_err());
+    assert_eq!(serial, states);
+}

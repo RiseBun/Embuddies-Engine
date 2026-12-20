@@ -31,7 +31,7 @@ impl DeviceLink {
         Link {
             input: (self.input[1] < self.input[2]).then_some(self.input),
             parent: (self.parent >= 0).then_some(self.parent as usize),
-            slide: self.slide != 0,
+            slide: self.slide & 1 != 0,
             coupled: (self.coupled >= 0).then_some(self.coupled as usize),
             offset: self.offset,
             axis: self.axis,
@@ -76,7 +76,8 @@ impl Model {
             .map(|l| DeviceLink {
                 input: l.input.unwrap_or([0.; 3]),
                 parent: l.parent.map_or(-1, |i| i as i64),
-                slide: l.slide as i64,
+                // Low bit identifies a slide. Upper bits carry the lane integrator.
+                slide: l.slide as i64 | ((self.integrator as i64) << 1),
                 coupled: l.coupled.map_or(-1, |i| i as i64),
                 offset: l.offset,
                 axis: l.axis,

@@ -61,7 +61,7 @@ def many():
             times.append(perf_counter()-start)
             assert rows==first
         size=gpu.cuda_scratch_bytes
-        assert size==count*(96*1024+704*n)
+        assert size==count*(96*1024+952*n)
         results.append(dict(colliders=n,worlds=count,points=len(active),peak_delta=error,
             workspace_bytes_per_world=size//count,elapsed_s=times,device=gpu.device))
     return results

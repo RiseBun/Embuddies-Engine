@@ -22,6 +22,8 @@ def verify(binary, root):
         cpu, gpu = [list(map(json.loads, cli(*args, *mode).splitlines())) for mode in ([], cuda)]
         assert cpu[0].pop("backend") == "cpu" and gpu[0].pop("backend") == "cuda"
         assert cpu[0].pop("device") is None and gpu[0].pop("device") == 0
+        assert 1 <= cpu[0].pop("cpu_workers") <= min(n, 64)
+        assert gpu[0].pop("cpu_workers") == 0
         assert cpu[0] == gpu[0] and len(cpu) == len(gpu) == 2 + len(json.loads(commands.read_text()))
         errors = dict(qpos=0, qvel=0, impulse=0)
         total = 0
