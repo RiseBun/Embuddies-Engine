@@ -27,6 +27,9 @@ impl Session {
     pub fn world(&self) -> &World {
         &self.world
     }
+    pub fn lineage(&self) -> std::sync::Weak<()> {
+        Arc::downgrade(&self.identity)
+    }
     pub fn epoch(&self) -> u64 {
         self.epoch
     }

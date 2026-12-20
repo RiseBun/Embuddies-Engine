@@ -28,6 +28,12 @@ class ControlInterval:
     first: tuple
     active_steps: tuple
 
+    @classmethod
+    def _decode(cls, end, rows):
+        return cls(end, tuple(tuple(x) for x, _, _ in rows),
+                   tuple(first for _, first, _ in rows),
+                   tuple(count for _, _, count in rows))
+
     def arrays(self):
         import numpy as np
         return dict(part_impulse=np.asarray(self.impulse, dtype=float).reshape(-1, 3),
@@ -360,9 +366,7 @@ class World:
             frame, rows = self._native.control_interval(
                 action, steps, self._epoch if epoch is None else epoch, until, effort)
             end = self._record("control_interval", frame)
-            return ControlInterval(end, tuple(tuple(x) for x, _, _ in rows),
-                                   tuple(first for _, first, _ in rows),
-                                   tuple(count for _, _, count in rows))
+            return ControlInterval._decode(end, rows)
 
     def pause(self, paused=True):
         with self.lock:

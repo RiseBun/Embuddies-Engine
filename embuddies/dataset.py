@@ -1,5 +1,6 @@
 """Position-actuator reaching tasks, with aligned control-rate dataset samples."""
 
+from dataclasses import dataclass
 from pathlib import Path
 import json, os, tempfile
 import h5py
@@ -77,45 +78,56 @@ class Environment:
 
 
 
+@dataclass(frozen=True)
+class PositionTrial:
+    cumulative_reward: float
+    final_reward: float
+    success: bool
+    truncated: bool
+    steps: int
+    joints: tuple
+
+
 class NativeEnvironment:
     """Position goals in Rust joint order. No implicit floor or MJCF conversion."""
     def __init__(self, scene, seed, level):
+        from copy import deepcopy
         from . import ControlInterval, World
-        self.scene = scene
+        self.scene = scene = deepcopy(scene)
         self.seed, self.level, self.n = seed, level, 0
         self.task = task = scene["task"]
         self.goal = np.asarray(task["goal"], dtype=float)
         self.decimation = task.get("decimation", 10)
-        if any(type(x) is not int or x < 1 for x in (self.decimation, task["horizon"])):
+        hold = task.get("hold_steps", 1)
+        if any(type(x) is not int or x < 1 for x in (self.decimation, task["horizon"], hold)):
             raise ValueError("positive horizon and decimation required")
-        if not np.isfinite(task["tolerance"]) or task["tolerance"] < 0:
-            raise ValueError("invalid tolerance")
+        if not np.isfinite(level) or not 0 <= level <= 1:
+            raise ValueError("invalid curriculum level")
+        self.next_level = level
         rng = np.random.default_rng(seed)
         self.factor = rng.uniform(1 - .25 * level, 1 + .25 * level)
         self.ids = {}
-        self.limits = []
         for i, body in enumerate(scene["bodies"]):
             self.ids[body["id"]] = i
             for part in body["parts"]:
                 part["friction"] = part.get("friction", .7) * self.factor
             j = body.get("joint", {})
             if j.get("type") in ("slide", "hinge"):
-                lo, hi = j["range"]
-                self.limits.append((lo, hi))
+                _, hi = j["range"]
                 if level and "coupled" not in j:
                     start = j.get("home", 0.)
                     j["home"] = start + (hi - start) * rng.uniform(0, .25 * level)
-        if not self.limits or self.goal.shape != (len(self.limits),):
-            raise ValueError("one goal per driven joint")
-        self.lo, self.hi = np.asarray(self.limits).T
-        self.validate(self.goal)
-        if self.decimation > 100000:
-            raise ValueError("decimation exceeds native control interval")
+        if self.goal.ndim != 1:
+            raise ValueError("expected goal vector")
+        self.goal.setflags(write=False)
         self.world = World.load(scene, backend="rust")
         parts = len(self.world.labels)
         self.interval = ControlInterval(self.world.observe(), ((0., 0., 0.),)*parts,
                                         (None,)*parts, (0,)*parts)
         try:
+            self.world._native.begin_position(self.goal.tolist(), task["tolerance"],
+                                              task["horizon"], self.decimation, level,
+                                              hold, task.get("velocity_tolerance"))
             depth = self.world.initial_penetration()
             if not np.isfinite(depth) or depth > 1e-5:
                 raise ValueError("initial penetration after reset")
@@ -123,9 +135,20 @@ class NativeEnvironment:
             self.world.close()
             raise
 
-    def validate(self, u):
-        if u.shape != self.goal.shape or not np.all((self.lo <= u) & (u <= self.hi)):
-            raise ValueError("invalid action or unreachable goal")
+    def propose(self, lookahead=8, workers=4):
+        """Return the first command, selected index and (return, success) per path."""
+        if type(lookahead) is not int or lookahead < 1 or type(workers) is not int or workers < 1:
+            raise ValueError("expected positive integer lookahead and workers")
+        with self.world.lock:
+            return self.world._native.propose_position(lookahead, workers)
+
+    def evaluate(self, paths, *, workers=4):
+        """Score position-action paths on independent CPU copies in input order."""
+        if type(workers) is not int or not 1 <= workers <= 64:
+            raise ValueError("expected 1..64 workers")
+        with self.world.lock:
+            results = self.world._native.evaluate_position(paths, workers)
+        return [PositionTrial(*row[:-1], tuple(row[-1])) for row in results]
 
     def observe(self, renderer=None):
         x = self.world.observe()
@@ -148,13 +171,15 @@ class NativeEnvironment:
 
     def step(self, u):
         u = np.asarray(u, dtype=float)
-        self.validate(u)
-        self.interval = self.world.control_interval(u.tolist(), self.decimation)
-        x = self.interval.end
-        self.n += 1
-        error = (x.qpos[:len(u)] - self.goal) / np.maximum(np.abs(self.goal), 1e-6)
-        return (-float(np.linalg.norm(error)), bool(np.max(abs(error)) <= self.task["tolerance"]),
-                self.n >= self.task["horizon"])
+        if u.ndim != 1:
+            raise ValueError("invalid action")
+        from . import ControlInterval
+        with self.world.lock:
+            (frame, rows), score = self.world._native.position_step(u.tolist())
+            end = self.world._record("position_step", frame)
+            self.interval = ControlInterval._decode(end, rows)
+            reward, success, truncated, self.n, self.next_level = score
+            return reward, success, truncated
 
 
 def _sources(folder):
@@ -204,7 +229,13 @@ def record(env, group, policy, render=True):
         while True:
             for k, v in state.items():
                 append(obs, k, v)
-            action = policy(state, env.goal.copy())
+            if isinstance(policy, str) and policy == "shooting":
+                action, choice, candidates = env.propose()
+                append(group, "proposal_index", choice)
+                append(group, "proposal_returns", [x[0] for x in candidates])
+                append(group, "proposal_success", [x[1] for x in candidates])
+            else:
+                action = policy(state, env.goal.copy())
             reward, success, timeout = env.step(action)
             for name, v in dict(
                 actions=action,
@@ -242,6 +273,8 @@ def collect(
     if backend not in ("rust", "mujoco"):
         raise ValueError("unknown backend")
     native = backend == "rust"
+    if not callable(policy) and not (native and isinstance(policy, str) and policy == "shooting"):
+        raise ValueError("expected a callable or the Rust shooting policy")
     if native:
         if out.exists():
             raise FileExistsError(out)
@@ -273,7 +306,12 @@ def collect(
                                            bodies=json.dumps(list(env.ids)),
                                            free_bodies=json.dumps(env.world.free_bodies))
                         group["scene.json"] = json.dumps(env.scene, allow_nan=False)
-                        ok = record(env, group, policy, render)
+                        if isinstance(policy, str):
+                            group.attrs.update(planner="rust.shooting.v1", lookahead=8)
+                        record(env, group, policy, render)
+                        level = env.next_level
+                        group.attrs.update(next_level=env.next_level,
+                                           task_runtime="rust.position.v1")
                         if render:
                             group.create_group("camera").attrs.update(env.camera)
                     finally:
@@ -281,7 +319,7 @@ def collect(
                 else:
                     env = Environment(folder, seed + i, level)
                     ok = record(env, group, policy, render)
-                level = float(np.clip(level + (0.25 if ok else -0.25), 0, 1))
+                    level = float(np.clip(level + (0.25 if ok else -0.25), 0, 1))
         if native:
             os.link(tmp, out)
         else:

@@ -91,6 +91,99 @@ class Family(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ticket.commit(0)
 
+    def test_position_forks(self):
+        from embuddies.dataset import NativeEnvironment
+        s = scene()
+        env = NativeEnvironment(s, 0, .25)
+        self.addCleanup(env.world.close)
+        env.step([.05])
+        paths = [[[x]]*5 for x in (0., .2, .3, .1, .25, .23, .08, .075)]
+        start = env.world.observe()
+        trials = env.evaluate(paths, workers=4)
+        self.assertEqual(trials, env.evaluate(paths, workers=1))
+        self.assertEqual(env.propose(workers=4), env.propose(workers=1))
+        with self.assertRaises(ValueError):
+            env.evaluate(paths + [[[.4]]])
+        self.assertEqual(env.world.observe().qpos, start.qpos)
+        self.assertEqual(env.world.observe().tick, start.tick)
+        self.assertEqual(env.n, 1)
+        self.assertEqual(env.next_level, .25)
+        for path, row in zip(paths, trials):
+            w = World.load(env.scene)
+            try:
+                w.control_interval([.05], 10)
+                total = 0.
+                for n, action in enumerate(path, 1):
+                    x = w.control_interval(action, 10).end
+                    error = abs((x.qpos[0]-.1)/.1)
+                    total -= error
+                    if error <= .01 or n == 3:
+                        break
+                self.assertAlmostEqual(row.cumulative_reward, total)
+                self.assertEqual(row.steps, n)
+                self.assertEqual(row.joints, x.qpos[:1])
+                self.assertEqual(row.success, error <= .01)
+                self.assertEqual(row.truncated, error > .01)
+            finally:
+                w.close()
+        self.assertNotIn("home", s["bodies"][0]["joint"])
+        env.world.restore(env.world.snapshot())
+        with self.assertRaisesRegex(ValueError, "stale"):
+            env.step([.1])
+
+    def test_position_boundaries(self):
+        from embuddies.dataset import NativeEnvironment
+        s = scene()
+        s["task"].update(horizon=1, tolerance=2.)
+        env = NativeEnvironment(s, 0, .75)
+        self.addCleanup(env.world.close)
+        with self.assertRaises(ValueError):
+            env.step([float("nan")])
+        self.assertEqual(env.n, 0)
+        self.assertEqual(env.world.observe().tick, 0)
+        self.assertEqual(env.step([.1])[1:], (True, False))
+        self.assertEqual(env.next_level, 1.)
+        with self.assertRaisesRegex(ValueError, "finished"):
+            env.propose()
+        with self.assertRaisesRegex(ValueError, "finished"):
+            env.step([.1])
+        s["task"]["goal"] = [.35]
+        with self.assertRaisesRegex(ValueError, "reachable"):
+            NativeEnvironment(s, 0, 0.)
+
+    def test_settling(self):
+        from embuddies.dataset import NativeEnvironment
+        s = scene()
+        s["task"].update(goal=[0.], hold_steps=2, velocity_tolerance=[.001])
+        env = NativeEnvironment(s, 0, 0)
+        self.addCleanup(env.world.close)
+        self.assertFalse(env.step([0.])[1])
+        self.assertTrue(env.evaluate([[[0.]]])[0].success)
+        self.assertFalse(env.step([.1])[1])
+        self.assertFalse(env.step([0.])[1])
+        self.assertEqual(env.step([0.])[1:], (False, True))
+        s["task"].update(goal=[.1], tolerance=10., hold_steps=1, velocity_tolerance=[0.])
+        env = NativeEnvironment(s, 0, 0)
+        self.addCleanup(env.world.close)
+        self.assertFalse(env.step([.1])[1])
+        for bad in [[], [-.1], [float("nan")]]:
+            s["task"]["velocity_tolerance"] = bad
+            with self.assertRaisesRegex(ValueError, "velocity"):
+                NativeEnvironment(s, 0, 0)
+
+    def test_shooting_data(self):
+        generate(scene(), self.batch, 1, 1, backend="rust")
+        collect(self.batch, self.out, episodes=2, render=False, policy="shooting")
+        with h5py.File(self.out) as f:
+            for d in f["data"].values():
+                self.assertEqual(d.attrs["task_runtime"], "rust.position.v1")
+                self.assertEqual(d["proposal_returns"].shape, (len(d["actions"]), 8))
+                for i, idx in enumerate(d["proposal_index"]):
+                    flags = d["proposal_success"][i]
+                    values = d["proposal_returns"][i]
+                    self.assertEqual(idx, max(range(8), key=lambda j: (flags[j], values[j])))
+                self.assertEqual(d.attrs["next_level"], .25 if d.attrs["success"] else 0.)
+
     def test_replay(self):
         s = scene()
         first = generate(s, self.batch, 2, 12, backend="rust")

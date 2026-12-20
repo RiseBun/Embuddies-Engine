@@ -623,6 +623,9 @@ impl ContactBatch {
 }
 
 use emb_runtime::native::NativeRuntime as Session;
+use emb_runtime::task::PositionTask;
+type ScoreRow = (f64, bool, bool, u64, f64);
+type TrialRow = (f64, f64, bool, bool, usize, Vec<f64>);
 use emb_world::native::{coordinates, Snapshot};
 
 #[pyclass(frozen)]
@@ -631,6 +634,7 @@ pub struct Checkpoint(Snapshot);
 #[pyclass]
 pub struct Dynamics {
     session: Option<Session>,
+    task: Option<PositionTask>,
     dt: f64,
 }
 type Frame = (u64, u64, f64, Vec<f64>, Vec<f64>);
@@ -659,6 +663,7 @@ impl Dynamics {
             .worlds
             .remove(0);
         Ok(Self {
+            task: None,
             session: Some(Session::new(w)),
             dt,
         })
@@ -715,6 +720,101 @@ impl Dynamics {
                 .map(|p| (p.impulse, p.first, p.active_steps))
                 .collect(),
         ))
+    }
+    #[pyo3(signature=(goal,tolerance,horizon,decimation,level,hold=1,velocity=None))]
+    fn begin_position(
+        &mut self,
+        goal: Vec<f64>,
+        tolerance: f64,
+        horizon: u64,
+        decimation: usize,
+        level: f64,
+        hold: u64,
+        velocity: Option<Vec<f64>>,
+    ) -> PyResult<()> {
+        let task = PositionTask::new(self.get()?, goal, tolerance, horizon, decimation, level)
+            .and_then(|task| task.settling(hold, velocity))
+            .map_err(PyValueError::new_err)?;
+        self.task = Some(task);
+        Ok(())
+    }
+    fn position_step(
+        &mut self,
+        py: Python<'_>,
+        action: Vec<f64>,
+    ) -> PyResult<(Interval, ScoreRow)> {
+        let runtime = self.session.as_mut().ok_or_else(closed)?;
+        let task = self
+            .task
+            .as_mut()
+            .ok_or_else(|| PyValueError::new_err("no position task"))?;
+        let (row, parts) = py
+            .allow_threads(|| task.step(runtime, &action))
+            .map_err(PyValueError::new_err)?;
+        let data = parts
+            .into_iter()
+            .map(|p| (p.impulse, p.first, p.active_steps))
+            .collect();
+        Ok((
+            (self.observe()?, data),
+            (
+                row.reward,
+                row.success,
+                row.truncated,
+                row.count,
+                row.next_level,
+            ),
+        ))
+    }
+    fn propose_position(
+        &self,
+        py: Python<'_>,
+        lookahead: usize,
+        workers: usize,
+    ) -> PyResult<(Vec<f64>, usize, Vec<(f64, bool)>)> {
+        let runtime = self.get()?;
+        let task = self
+            .task
+            .as_ref()
+            .ok_or_else(|| PyValueError::new_err("no position task"))?;
+        let (command, choice, rows) = py
+            .allow_threads(|| task.propose(runtime, lookahead, workers))
+            .map_err(PyValueError::new_err)?;
+        Ok((
+            command,
+            choice,
+            rows.into_iter()
+                .map(|t| (t.cumulative, t.last.success))
+                .collect(),
+        ))
+    }
+    fn evaluate_position(
+        &self,
+        py: Python<'_>,
+        paths: Vec<Vec<Vec<f64>>>,
+        workers: usize,
+    ) -> PyResult<Vec<TrialRow>> {
+        let runtime = self.get()?;
+        let task = self
+            .task
+            .as_ref()
+            .ok_or_else(|| PyValueError::new_err("no position task"))?;
+        let trials = py
+            .allow_threads(|| task.evaluate(runtime, &paths, workers))
+            .map_err(PyValueError::new_err)?;
+        Ok(trials
+            .into_iter()
+            .map(|t| {
+                (
+                    t.cumulative,
+                    t.last.reward,
+                    t.last.success,
+                    t.last.truncated,
+                    t.steps,
+                    t.q,
+                )
+            })
+            .collect())
     }
     fn pause(&mut self, paused: bool) -> PyResult<Frame> {
         self.edit()?.pause(paused);
@@ -859,6 +959,7 @@ impl Dynamics {
     }
     fn detached(&self) -> PyResult<Self> {
         Ok(Self {
+            task: None,
             session: Some(self.get()?.clone()),
             dt: self.dt,
         })
@@ -870,6 +971,7 @@ impl Dynamics {
             .replay(&q)
             .map_err(PyValueError::new_err)?;
         Ok(Self {
+            task: None,
             session: Some(Session::new(world)),
             dt: self.dt,
         })

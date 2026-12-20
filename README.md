@@ -52,6 +52,21 @@ python REPO/scripts/audit_family.py linear.h5
 - 每个 data/demo_i 含实际复位后的 scene.json、关节与刚体顺序、T 条动作和 T+1 条状态。contact_force 是最后一个物理子步各刚体所受的合接触力。默认记录 160×120 的 RGB、深度、零件编号、法线及相机参数，可用 --no-render 关闭。audit_family.py 重建每轮环境，逐帧比对状态和图像。
 - Rust 负责随机参数、碰撞、物理步进和成像。Python 负责场景装配、策略、课程调度及 HDF5 写入。此采集器按轮串行执行，未使用 GPU 批量训练器。位置跟踪成功不代表抓取成功或真机精度。
 
+## Rust 位置任务与并行试动作
+
+原生 collect 的位置跟踪、动作边界检查、终止判定和下一轮难度计算由 emb-runtime 执行。Python 负责按种子扰动复位参数、传入策略、组织图像和保存 HDF5。MuJoCo 对照采集和 PPO 跟踪奖励不变。
+
+```bash
+python -m embuddies collect line shooting.h5 --episodes 8 --seed 17 --shooting
+python REPO/scripts/audit_family.py shooting.h5
+python REPO/scripts/audit_position.py line position.json
+```
+
+- 默认直接提交目标。--shooting 会让 4 个 CPU 工作线程比较 8 条候选轨迹，每条最多向前模拟 8 个控制周期，每次只执行选中的第一个动作。候选首步在当前位置和目标之间插值或外推，增益依次为 1、0、0.25、0.5、0.75、1.25、1.5、2，按关节范围裁剪。后续各步直接跟踪目标。先选预测成功的路径，再按累计奖励从高到低选择，同分优先靠前的候选。训练文件包含 proposal_index、proposal_returns 和 proposal_success。这是基于当前仿真状态的确定性规划，尚无传感器估计或模型不确定性处理。
+- 对第 i 个驱动关节，误差为 (q_i - goal_i) / max(abs(goal_i), 1e-6)。奖励为误差向量二范数的负值。默认各维绝对误差不超过 tolerance 时成功。可在 task 中设置 hold_steps 和 velocity_tolerance，例如单滑轨使用 `"hold_steps": 3, "velocity_tolerance": [0.05]`。此时需要连续三个控制周期末都达标，速度上限按关节顺序填写，单位 m/s 或 rad/s。周期内的每个物理子步没有单独检查。达到 horizon 时成功优先，否则记作截断。
+- NativeEnvironment.evaluate(paths, workers=4) 接受最多 64 条非空位置指令序列，每条不超过 100000 个物理步。返回顺序与输入相同，包含累计奖励、末步奖励、成功、截断、实际步数和最终驱动关节位置。评估期间释放 GIL，持有当前世界写锁。其他代码推进或恢复世界后，旧任务拒绝继续。结束后请关闭 env.world。
+- audit_position.py 用 examples/linear.json 生成的批次配对比较直接跟踪与滚动规划，使用相同种子和预定难度，独立核查奖励和成功条件。分别记录首次进入与稳定保持两种标准。时间只覆盖决策和控制调用，排除复位、图像和文件写入。控制步数减少不保证计算耗时减少。
+
 ## 控制周期与短时接触
 
 原生 CPU 世界支持一次提交多个物理步。用同一位置目标保持 10 步，按需传入 effort 叠加驱动力或力矩。

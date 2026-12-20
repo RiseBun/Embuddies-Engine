@@ -26,6 +26,7 @@ def main():
     g.add_argument("--attempts", type=int, default=20)
     r = sub.add_parser("collect")
     r.add_argument("--backend", choices=["auto", "rust", "mujoco"], default="auto")
+    r.add_argument("--shooting", action="store_true", help="compare eight position paths per control step on Rust CPU")
     r.add_argument("--no-render", action="store_true")
     r.add_argument("folder", type=Path)
     r.add_argument("out", type=Path)
@@ -82,7 +83,8 @@ def main():
         )
     else:
         from .dataset import collect
-        collect(a.folder, a.out, a.episodes, a.seed, render=not a.no_render, backend=a.backend)
+        options = {"policy": "shooting"} if a.shooting else {}
+        collect(a.folder, a.out, a.episodes, a.seed, render=not a.no_render, backend=a.backend, **options)
 
 
 if __name__ == "__main__":

@@ -498,6 +498,24 @@ impl World {
     pub fn part(&self, collider: usize) -> usize {
         self.mounts[collider].part
     }
+    pub fn clamp_target(&self, u: &mut [f64]) -> Result<(), &'static str> {
+        if self.model.links.len() != u.len() || u.iter().any(|x| !x.is_finite()) {
+            return Err("invalid target");
+        }
+        for (link, x) in self.model.links.iter().zip(u) {
+            *x = x.clamp(link.limits[0], link.limits[1]);
+        }
+        Ok(())
+    }
+    pub fn valid_target(&self, u: &[f64]) -> bool {
+        self.model.links.len() == u.len()
+            && self
+                .model
+                .links
+                .iter()
+                .zip(u)
+                .all(|(link, x)| x.is_finite() && link.limits[0] <= *x && *x <= link.limits[1])
+    }
     pub fn part_count(&self) -> usize {
         self.mounts.last().map_or(0, |m| m.part + 1)
     }
